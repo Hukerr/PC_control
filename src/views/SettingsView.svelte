@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
   import {
     AlertTriangle,
     ArrowUpCircle,
@@ -8,20 +9,29 @@
     Database,
     Download,
     ExternalLink,
+    FolderOpen,
     Globe,
     Lock,
     Minimize2,
     Palette,
     RefreshCw,
+    RotateCcw,
     Shield,
+    ShieldCheck,
     Unlock,
     Upload,
+    X,
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
   import { api, formatApiError } from '../lib/api';
   import { formatBytes, formatCountdown } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
-  import type { AppSettings, ElevationMode } from '../lib/types';
+  import type {
+    AppSettings,
+    ElevationMode,
+    ReleaseAssetInfo,
+    UpdateDownloadStatus,
+  } from '../lib/types';
 
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
   let backupBusy = $state(false);
@@ -32,17 +42,165 @@
   let updateChecking = $state(false);
   let updateError = $state<string | null>(null);
   let showReleaseNotes = $state(false);
+  let dlStatus = $state<UpdateDownloadStatus | null>(null);
+  let applyBusy = $state(false);
+  let dlPollTimer: ReturnType<typeof setInterval> | null = null;
+  let lastNotifiedPhase = '';
 
   let currentVersion = $derived(
-    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.1',
+    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.2',
   );
   let updateResult = $derived(appStore.lastUpdateCheck);
-  let installerAsset = $derived(
-    updateResult?.assets.find((a) => a.kind === 'installer') ?? null,
+  let checksumAsset = $derived(
+    updateResult?.assets.find((a) => a.kind === 'checksum') ?? null,
   );
-  let portableAsset = $derived(
-    updateResult?.assets.find((a) => a.kind === 'portable') ?? null,
+  let recommendedAsset = $derived.by(() => {
+    if (!updateResult) return null;
+    if (updateResult.recommendedAssetName) {
+      const exact = updateResult.assets.find((a) => a.name === updateResult.recommendedAssetName);
+      if (exact) return exact;
+    }
+    return (
+      updateResult.assets.find((a) => a.kind === 'portable' || a.kind === 'installer') ?? null
+    );
+  });
+  let alternateExeAsset = $derived.by(() => {
+    if (!updateResult || !recommendedAsset) return null;
+    return (
+      updateResult.assets.find(
+        (a) =>
+          a.name !== recommendedAsset.name && (a.kind === 'portable' || a.kind === 'installer'),
+      ) ?? null
+    );
+  });
+  let isDownloading = $derived(
+    !!dlStatus && ['fetching_checksum', 'downloading', 'verifying'].includes(dlStatus.phase),
   );
+  let dlPercent = $derived.by(() => {
+    if (!dlStatus || dlStatus.totalBytes <= 0) return 0;
+    return Math.min(100, Math.round((dlStatus.downloadedBytes / dlStatus.totalBytes) * 100));
+  });
+
+  function stopDlPolling() {
+    if (dlPollTimer !== null) {
+      clearInterval(dlPollTimer);
+      dlPollTimer = null;
+    }
+  }
+
+  function phaseLabel(phase: string): string {
+    if (phase === 'fetching_checksum') return '正在获取 SHA-256 校验文件…';
+    if (phase === 'downloading') return '正在应用内下载更新包…';
+    if (phase === 'verifying') return '正在校验文件完整性与 SHA-256…';
+    if (phase === 'ready') return '下载完成且校验通过';
+    if (phase === 'cancelled') return '已取消下载';
+    if (phase === 'failed') return '下载失败';
+    return '';
+  }
+
+  async function pollDownloadOnce() {
+    if (!appStore.inTauri) return;
+    try {
+      const st = await api.getUpdateDownloadStatus();
+      dlStatus = st.phase === 'idle' ? null : st;
+      if (!['fetching_checksum', 'downloading', 'verifying'].includes(st.phase)) {
+        stopDlPolling();
+        if (st.phase !== lastNotifiedPhase) {
+          lastNotifiedPhase = st.phase;
+          if (st.phase === 'ready') {
+            appStore.pushToast(
+              'ok',
+              st.sha256Verified
+                ? `更新包下载完成且 SHA-256 校验通过，点击「立即安装并重启」即可更新`
+                : `更新包下载完成，点击「立即安装并重启」即可更新`,
+            );
+          } else if (st.phase === 'failed' && st.error) {
+            appStore.pushToast('warn', `更新下载失败：${st.error}`);
+          }
+        }
+      }
+    } catch {
+      stopDlPolling();
+    }
+  }
+
+  function startDlPolling() {
+    stopDlPolling();
+    dlPollTimer = setInterval(() => {
+      void pollDownloadOnce();
+    }, 220);
+  }
+
+  async function beginInAppDownload(asset: ReleaseAssetInfo) {
+    if (!appStore.inTauri || !updateResult || isDownloading) return;
+    lastNotifiedPhase = '';
+    try {
+      const st = await api.startUpdateDownload({
+        tag: updateResult.latestTag,
+        assetName: asset.name,
+        downloadUrl: asset.downloadUrl,
+        checksumUrl: checksumAsset?.downloadUrl ?? null,
+        expectedSize: asset.sizeBytes,
+      });
+      dlStatus = st;
+      startDlPolling();
+    } catch (err) {
+      appStore.pushToast('warn', formatApiError(err));
+    }
+  }
+
+  async function cancelInAppDownload() {
+    if (!appStore.inTauri) return;
+    try {
+      lastNotifiedPhase = 'cancelled';
+      dlStatus = await api.cancelUpdateDownload();
+      stopDlPolling();
+      appStore.pushToast('info', '已取消更新包下载');
+    } catch (err) {
+      appStore.pushToast('error', formatApiError(err));
+    }
+  }
+
+  async function applyUpdateNow() {
+    if (!appStore.inTauri || applyBusy || !dlStatus?.canApply) return;
+    applyBusy = true;
+    try {
+      const msg = await api.applyDownloadedUpdate();
+      appStore.pushToast('ok', msg);
+    } catch (err) {
+      applyBusy = false;
+      appStore.pushToast('error', formatApiError(err));
+    }
+  }
+
+  async function revealDownloadedFile() {
+    if (!appStore.inTauri || !dlStatus?.savedPath) return;
+    try {
+      await api.revealInExplorer(dlStatus.savedPath);
+    } catch (err) {
+      appStore.pushToast('error', formatApiError(err));
+    }
+  }
+
+  onMount(() => {
+    if (!appStore.inTauri) return;
+    void api
+      .getUpdateDownloadStatus()
+      .then((st) => {
+        if (st.phase !== 'idle') {
+          dlStatus = st;
+          lastNotifiedPhase = st.phase;
+          if (['fetching_checksum', 'downloading', 'verifying'].includes(st.phase)) {
+            startDlPolling();
+          }
+        }
+      })
+      .catch(() => {});
+  });
+
+  onDestroy(() => {
+    stopDlPolling();
+  });
 
   async function checkForUpdate() {
     if (!appStore.inTauri || updateChecking) return;
@@ -53,7 +211,7 @@
       appStore.lastUpdateCheck = res;
       if (res.hasUpdate) {
         showReleaseNotes = true;
-        appStore.pushToast('info', `发现新版本 ${res.latestTag}，可点击下载更新`);
+        appStore.pushToast('info', `发现新版本 ${res.latestTag}，可直接应用内下载更新`);
       } else if (res.isAhead) {
         appStore.pushToast('ok', `当前 v${res.currentVersion} 较线上最新 ${res.latestTag} 更新`);
       } else {
@@ -351,8 +509,8 @@
         </div>
         <p class="text-[12px] text-ink-subtle">
           {isSimple
-            ? '平时绝不偷偷联网；仅在你点击“检查更新”时查询 GitHub 官方最新版本，下载后会通过浏览器获取。'
-            : '零后台自动请求；仅手动点击时通过 WinHTTP 访问官方白名单 GitHub Releases Latest 接口（自动遵循系统代理）。'}
+            ? '平时绝不偷偷联网；点击“检查更新”后若有新版，可直接在软件内下载、校验安全性并一键重启完成更新（保留全部配置）。'
+            : '零后台自动请求；支持 WinHTTP 白名单直连下载（自动遵循系统代理）、SHA-256 完整性校验，以及便携版自动备份替换重启 / NSIS 安装包拉起。'}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -431,24 +589,34 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          {#if updateResult.hasUpdate && installerAsset}
+          {#if updateResult.hasUpdate && recommendedAsset}
             <button
               type="button"
-              onclick={() => void openExternalRelease(installerAsset.downloadUrl)}
-              class="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-ink hover:opacity-90 cursor-pointer"
+              onclick={() => void beginInAppDownload(recommendedAsset)}
+              disabled={isDownloading || applyBusy}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium text-accent-ink hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               <Download size={13.5} />
-              <span>下载安装包 ({formatBytes(installerAsset.sizeBytes)})</span>
+              <span>
+                {recommendedAsset.kind === 'installer'
+                  ? `直接下载安装包 (${formatBytes(recommendedAsset.sizeBytes)})`
+                  : `直接下载更新 (${formatBytes(recommendedAsset.sizeBytes)})`}
+              </span>
             </button>
           {/if}
-          {#if updateResult.hasUpdate && portableAsset}
+          {#if updateResult.hasUpdate && alternateExeAsset}
             <button
               type="button"
-              onclick={() => void openExternalRelease(portableAsset.downloadUrl)}
-              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent hover:text-accent cursor-pointer"
+              onclick={() => void beginInAppDownload(alternateExeAsset)}
+              disabled={isDownloading || applyBusy}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-ink hover:border-accent hover:text-accent disabled:opacity-50 cursor-pointer"
             >
-              <Download size={13.5} />
-              <span>下载便携版 ({formatBytes(portableAsset.sizeBytes)})</span>
+              <Download size={12.5} />
+              <span>
+                {alternateExeAsset.kind === 'installer'
+                  ? `改下安装包 (${formatBytes(alternateExeAsset.sizeBytes)})`
+                  : `改下便携版 (${formatBytes(alternateExeAsset.sizeBytes)})`}
+              </span>
             </button>
           {/if}
           <button
@@ -457,7 +625,7 @@
             class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink cursor-pointer"
           >
             <ExternalLink size={12.5} />
-            <span>打开发行版页面</span>
+            <span>发行版页面</span>
           </button>
           {#if updateResult.releaseNotes}
             <button
@@ -476,6 +644,16 @@
           {/if}
         </div>
 
+        <p class="text-[11.5px] text-ink-subtle">
+          {#if updateResult.hasUpdate}
+            {updateResult.installMode === 'nsis'
+              ? '检测到当前为标准安装版：下载并校验 SHA-256 后，将自动退出并启动新版安装向导。'
+              : '检测到当前为便携运行模式：下载并校验 SHA-256 后，将自动备份旧程序、替换新版并重启（本地配置与快照完整保留）。'}
+          {:else}
+            运行模式：{updateResult.installMode === 'nsis' ? '标准安装版 (NSIS)' : '便携单文件版'} · 后续有新版本时可在此直接应用内下载并一键重启更新。
+          {/if}
+        </p>
+
         {#if showReleaseNotes && updateResult.releaseNotes}
           <pre class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface/85 px-3.5 py-2.5 font-sans text-[12px] leading-relaxed text-ink-muted select-text">{updateResult.releaseNotes}</pre>
         {/if}
@@ -485,24 +663,153 @@
             <div class="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
               <span>API: {updateResult.sourceUrl}</span>
               <span>Tag: {updateResult.latestTag}</span>
+              <span>Mode: {updateResult.installMode}</span>
             </div>
             {#if updateResult.assets.length > 0}
               <div class="flex flex-wrap gap-1.5 pt-0.5">
                 {#each updateResult.assets as asset (asset.name)}
-                  <button
-                    type="button"
-                    onclick={() => void openExternalRelease(asset.downloadUrl)}
-                    title={asset.downloadUrl}
-                    class="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink-muted hover:border-accent hover:text-accent cursor-pointer"
-                  >
-                    <Download size={10.5} />
-                    <span>{asset.name}</span>
-                    <span class="opacity-70">({formatBytes(asset.sizeBytes)})</span>
-                  </button>
+                  {#if asset.kind === 'installer' || asset.kind === 'portable'}
+                    <button
+                      type="button"
+                      disabled={isDownloading || applyBusy}
+                      onclick={() => void beginInAppDownload(asset)}
+                      title={`应用内直接下载并校验 ${asset.name}`}
+                      class="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink-muted hover:border-accent hover:text-accent disabled:opacity-50 cursor-pointer"
+                    >
+                      <Download size={10.5} />
+                      <span>{asset.name}</span>
+                      <span class="opacity-70">({formatBytes(asset.sizeBytes)})</span>
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      onclick={() => void openExternalRelease(asset.downloadUrl)}
+                      title={asset.downloadUrl}
+                      class="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink-muted hover:border-border-strong hover:text-ink cursor-pointer"
+                    >
+                      <ExternalLink size={10} />
+                      <span>{asset.name}</span>
+                      <span class="opacity-70">({formatBytes(asset.sizeBytes)})</span>
+                    </button>
+                  {/if}
                 {/each}
               </div>
             {/if}
           </div>
+        {/if}
+      </div>
+    {/if}
+
+    {#if dlStatus && dlStatus.phase !== 'idle'}
+      <div
+        class="space-y-2.5 rounded-xl border px-4 py-3 text-[12px] {dlStatus.phase === 'ready'
+          ? 'border-ok/45 bg-ok/10'
+          : dlStatus.phase === 'failed'
+            ? 'border-warn/45 bg-warn/10'
+            : 'border-border bg-surface/80'}"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 font-medium text-ink">
+            {#if dlStatus.phase === 'ready'}
+              <ShieldCheck size={15.5} class="shrink-0 text-ok" />
+              <span>
+                {dlStatus.assetName ?? '更新包'} · {dlStatus.sha256Verified
+                  ? '已下载并通过 SHA-256 校验'
+                  : '下载完成'}
+              </span>
+            {:else if dlStatus.phase === 'failed'}
+              <AlertTriangle size={15} class="shrink-0 text-warn" />
+              <span>{dlStatus.error ?? '下载失败'}</span>
+            {:else if dlStatus.phase === 'cancelled'}
+              <span class="text-ink-muted">{dlStatus.assetName ?? '更新包'} · 已取消下载</span>
+            {:else}
+              <RefreshCw size={14} class="shrink-0 animate-spin text-accent" />
+              <span>{phaseLabel(dlStatus.phase)}</span>
+              {#if dlStatus.assetName}
+                <span class="hidden font-mono text-[11px] text-ink-subtle sm:inline">
+                  {dlStatus.assetName}
+                </span>
+              {/if}
+            {/if}
+          </div>
+
+          <div class="flex items-center gap-2">
+            {#if isDownloading}
+              <span class="font-mono text-[11px] text-ink-muted tabular-nums">
+                {formatBytes(dlStatus.downloadedBytes)}
+                {#if dlStatus.totalBytes > 0}
+                  / {formatBytes(dlStatus.totalBytes)} ({dlPercent}%)
+                {/if}
+                {#if dlStatus.speedBytesPerSec > 0}
+                  · {formatBytes(dlStatus.speedBytesPerSec)}/s
+                {/if}
+              </span>
+              <button
+                type="button"
+                onclick={() => void cancelInAppDownload()}
+                class="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2 py-0.5 text-[11px] text-ink-muted hover:border-danger/50 hover:text-danger cursor-pointer"
+              >
+                <X size={11.5} />
+                <span>取消</span>
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        {#if isDownloading}
+          <div class="h-2 w-full overflow-hidden rounded-full bg-border">
+            <div
+              class="h-full rounded-full bg-accent transition-[width] duration-150 ease-out"
+              style="width: {dlStatus.phase === 'fetching_checksum'
+                ? 8
+                : dlStatus.phase === 'verifying'
+                  ? 100
+                  : Math.max(4, dlPercent)}%"
+            ></div>
+          </div>
+        {/if}
+
+        {#if dlStatus.phase === 'ready' && dlStatus.canApply}
+          <div class="flex flex-wrap items-center gap-2 pt-0.5">
+            <button
+              type="button"
+              onclick={() => void applyUpdateNow()}
+              disabled={applyBusy}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-ok px-3.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCcw size={13.5} class={applyBusy ? 'animate-spin' : ''} />
+              <span>
+                {#if applyBusy}
+                  正在退出并应用更新…
+                {:else if dlStatus.applyMode === 'nsis'}
+                  立即退出并启动安装向导
+                {:else}
+                  立即替换并重启 WinDeck
+                {/if}
+              </span>
+            </button>
+            {#if dlStatus.savedPath}
+              <button
+                type="button"
+                onclick={() => void revealDownloadedFile()}
+                disabled={applyBusy}
+                class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink disabled:opacity-50 cursor-pointer"
+              >
+                <FolderOpen size={12.5} />
+                <span>打开所在文件夹</span>
+              </button>
+            {/if}
+          </div>
+          {#if !isSimple && (dlStatus.sha256Actual || dlStatus.savedPath)}
+            <div class="space-y-0.5 pt-1 font-mono text-[10.5px] text-ink-subtle select-text break-all">
+              {#if dlStatus.sha256Actual}
+                <div>SHA-256: {dlStatus.sha256Actual}</div>
+              {/if}
+              {#if dlStatus.savedPath}
+                <div>Path: {dlStatus.savedPath}</div>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </div>
     {/if}

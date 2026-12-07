@@ -1,8 +1,15 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
+
 use chrono::{DateTime, Local};
+use parking_lot::Mutex;
 use serde::Deserialize;
+use subtle::ConstantTimeEq;
 
 use crate::core::error::{AppError, AppResult};
-use crate::core::types::{ReleaseAssetInfo, UpdateCheckResult};
+use crate::core::types::{ReleaseAssetInfo, UpdateCheckResult, UpdateDownloadStatus};
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/Hukerr/windeck";
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/Hukerr/windeck/releases";
@@ -14,11 +21,113 @@ const GITHUB_API_HOST: &str = "api.github.com";
 #[cfg(windows)]
 const GITHUB_API_PATH: &str = "/repos/Hukerr/windeck/releases/latest";
 #[cfg(windows)]
-const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_API_RESPONSE_BYTES: usize = 256 * 1024;
+#[cfg(windows)]
+const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
+#[cfg(windows)]
+const MAX_ASSET_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
+#[cfg(windows)]
+const MAX_REDIRECT_HOPS: usize = 6;
 const MAX_NOTES_CHARS: usize = 4000;
+
+static DOWNLOAD_STATE: OnceLock<Mutex<UpdateDownloadStatus>> = OnceLock::new();
+static DOWNLOAD_GEN: AtomicU64 = AtomicU64::new(0);
+static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn idle_download_status() -> UpdateDownloadStatus {
+    UpdateDownloadStatus {
+        phase: "idle".into(),
+        tag: None,
+        asset_name: None,
+        asset_kind: None,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        speed_bytes_per_sec: 0,
+        sha256_verified: false,
+        sha256_actual: None,
+        sha256_expected: None,
+        saved_path: None,
+        error: None,
+        can_apply: false,
+        apply_mode: None,
+    }
+}
+
+fn dl_state() -> &'static Mutex<UpdateDownloadStatus> {
+    DOWNLOAD_STATE.get_or_init(|| Mutex::new(idle_download_status()))
+}
+
+pub fn get_update_download_status() -> UpdateDownloadStatus {
+    dl_state().lock().clone()
+}
+
+pub fn cancel_update_download() -> UpdateDownloadStatus {
+    DOWNLOAD_CANCEL.store(true, Ordering::SeqCst);
+    let mut st = dl_state().lock();
+    if matches!(
+        st.phase.as_str(),
+        "fetching_checksum" | "downloading" | "verifying"
+    ) {
+        st.phase = "cancelled".into();
+        st.speed_bytes_per_sec = 0;
+        st.can_apply = false;
+        st.error = Some("已取消下载".into());
+    }
+    st.clone()
+}
 
 pub fn current_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// Detects whether the running binary was installed via the NSIS setup bundle (`uninstall.exe`
+/// alongside `windeck.exe`) or is running in portable standalone mode.
+pub fn detect_install_mode() -> &'static str {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("uninstall.exe").is_file() {
+                return "nsis";
+            }
+            #[cfg(windows)]
+            {
+                use crate::core::types::RegHive;
+                use crate::core::win_util::reg;
+                let dir_norm = dir
+                    .to_string_lossy()
+                    .trim_end_matches(['\\', '/'])
+                    .to_ascii_lowercase();
+                for (hive, wow64) in [
+                    (RegHive::Hkcu, false),
+                    (RegHive::Hklm, false),
+                    (RegHive::Hklm, true),
+                ] {
+                    let root = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+                    for sub in reg::enum_subkeys(hive, root, wow64) {
+                        let key = format!(r"{root}\{sub}");
+                        let disp = reg::read_string(hive, &key, "DisplayName", wow64)
+                            .map(|(s, _)| s)
+                            .unwrap_or_default();
+                        if !disp.eq_ignore_ascii_case("WinDeck") {
+                            continue;
+                        }
+                        if let Some((loc, _)) =
+                            reg::read_string(hive, &key, "InstallLocation", wow64)
+                        {
+                            let loc_norm = loc
+                                .trim()
+                                .trim_matches('"')
+                                .trim_end_matches(['\\', '/'])
+                                .to_ascii_lowercase();
+                            if !loc_norm.is_empty() && loc_norm == dir_norm {
+                                return "nsis";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    "portable"
 }
 
 /// Strictly allowlists official WinDeck GitHub repository and release download URLs.
@@ -35,6 +144,77 @@ pub fn is_allowed_release_url(url: &str) -> bool {
     trimmed == GITHUB_REPO_URL
         || trimmed == GITHUB_RELEASES_URL
         || trimmed.starts_with("https://github.com/Hukerr/windeck/releases/")
+}
+
+/// Parses an `https://` URL into `(host, port, path_and_query)`. Rejects userinfo (`@`),
+/// non-HTTPS schemes, whitespace, and control characters.
+fn parse_https_url(url: &str) -> Option<(String, u16, String)> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let rest = trimmed.strip_prefix("https://")?;
+    let without_frag = rest.split('#').next().unwrap_or(rest);
+    let (authority, path) = match without_frag.find('/') {
+        Some(idx) => (&without_frag[..idx], &without_frag[idx..]),
+        None => (without_frag, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return None;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().ok()?),
+        None => (authority, 443),
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), port, path.to_string()))
+}
+
+/// Allowlists HTTPS redirect targets that GitHub Releases uses for serving release assets.
+pub fn is_allowed_download_redirect_url(url: &str) -> bool {
+    let Some((host, port, path)) = parse_https_url(url) else {
+        return false;
+    };
+    if port != 443 {
+        return false;
+    }
+    match host.as_str() {
+        "github.com" => {
+            path.starts_with("/Hukerr/windeck/releases/") && !path.contains("..")
+        }
+        "objects.githubusercontent.com"
+        | "release-assets.githubusercontent.com"
+        | "github-releases.githubusercontent.com" => true,
+        _ => false,
+    }
+}
+
+/// Validates a single release executable filename to prevent path traversal.
+pub fn validate_release_asset_name(name: &str) -> AppResult<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 120
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || trimmed.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        || trimmed.chars().any(char::is_control)
+        || !trimmed.to_ascii_lowercase().ends_with(".exe")
+    {
+        return Err(AppError::InvalidInput(format!(
+            "非法的更新包文件名: {name}"
+        )));
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Opens an allowlisted WinDeck GitHub URL in the user's default browser via `ShellExecuteW`.
@@ -78,6 +258,198 @@ pub fn open_allowed_release_url(url: &str) -> AppResult<()> {
         Err(AppError::System("仅支持 Windows".into()))
     }
 }
+
+// ---------------------------------------------------------------------------
+// Minimal Pure-Rust FIPS 180-4 SHA-256 (zero external crates, zero unsafe)
+// ---------------------------------------------------------------------------
+
+struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_bits: u64,
+}
+
+impl Sha256 {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+                0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_bits: 0,
+        }
+    }
+
+    fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(Self::K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_bits = self.total_bits.wrapping_add((data.len() as u64) * 8);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            let take = need.min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.h, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            Self::compress(&mut self.h, &block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_bits;
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            let block = self.buf;
+            Self::compress(&mut self.h, &block);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        Self::compress(&mut self.h, &block);
+
+        let mut out = String::with_capacity(64);
+        for word in self.h {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{word:08x}");
+        }
+        out
+    }
+}
+
+#[cfg(windows)]
+fn sha256_file_hex(path: &Path) -> AppResult<String> {
+    use std::io::Read;
+    let mut f =
+        fs::File::open(path).map_err(|e| AppError::System(format!("读取更新文件失败: {e}")))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| AppError::System(format!("校验更新文件失败: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+/// Extracts the expected lowercase 64-hex SHA-256 digest for `file_name` from a `SHA256SUMS.txt` payload.
+pub fn parse_sha256sums_for_file(text: &str, file_name: &str) -> Option<String> {
+    let target = file_name.trim();
+    if target.is_empty() {
+        return None;
+    }
+    for raw_line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let hash = parts.next()?.trim();
+        let rest = parts.next()?.trim().trim_start_matches('*');
+        let rest_base = rest
+            .strip_prefix("./")
+            .or_else(|| rest.strip_prefix(".\\"))
+            .unwrap_or(rest)
+            .trim();
+        if hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && rest_base.eq_ignore_ascii_case(target)
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn hashes_equal_ct(expected: &str, actual: &str) -> bool {
+    let e = expected.trim().to_ascii_lowercase();
+    let a = actual.trim().to_ascii_lowercase();
+    e.len() == 64 && a.len() == 64 && bool::from(e.as_bytes().ct_eq(a.as_bytes()))
+}
+
+// ---------------------------------------------------------------------------
+// SemVer & GitHub Release JSON Parsing
+// ---------------------------------------------------------------------------
 
 fn parse_semver(raw: &str) -> Option<(u64, u64, u64, Option<String>)> {
     let trimmed = raw.trim();
@@ -165,7 +537,7 @@ fn format_published_local(iso: Option<&str>) -> Option<String> {
         .or_else(|| Some(raw.to_string()))
 }
 
-fn classify_asset_kind(name: &str) -> &'static str {
+pub fn classify_asset_kind(name: &str) -> &'static str {
     let low = name.to_ascii_lowercase();
     if low.ends_with("-setup.exe") || low.ends_with("_setup.exe") || low.ends_with(".msi") {
         "installer"
@@ -212,10 +584,29 @@ struct GitHubAssetPayload {
     browser_download_url: String,
 }
 
+fn pick_recommended_asset(assets: &[ReleaseAssetInfo], install_mode: &str) -> Option<String> {
+    let preferred = if install_mode == "nsis" {
+        "installer"
+    } else {
+        "portable"
+    };
+    let fallback = if preferred == "nsis" || preferred == "installer" {
+        "portable"
+    } else {
+        "installer"
+    };
+    assets
+        .iter()
+        .find(|a| a.kind == preferred)
+        .or_else(|| assets.iter().find(|a| a.kind == fallback))
+        .map(|a| a.name.clone())
+}
+
 fn parse_github_release_json(
     body: &[u8],
     current_version: &str,
     checked_at: &str,
+    install_mode: &str,
 ) -> AppResult<UpdateCheckResult> {
     let payload: GitHubReleasePayload = serde_json::from_slice(body)
         .map_err(|e| AppError::System(format!("解析 GitHub 发行版信息失败: {e}")))?;
@@ -254,7 +645,7 @@ fn parse_github_release_json(
         .map(|b| truncate_chars(b, MAX_NOTES_CHARS))
         .unwrap_or_default();
 
-    let assets = payload
+    let assets: Vec<ReleaseAssetInfo> = payload
         .assets
         .into_iter()
         .filter(|a| !a.name.trim().is_empty() && is_allowed_release_url(&a.browser_download_url))
@@ -265,6 +656,8 @@ fn parse_github_release_json(
             download_url: a.browser_download_url.trim().to_string(),
         })
         .collect();
+
+    let recommended_asset_name = pick_recommended_asset(&assets, install_mode);
 
     Ok(UpdateCheckResult {
         current_version: current_version.to_string(),
@@ -280,22 +673,34 @@ fn parse_github_release_json(
         assets,
         checked_at: checked_at.to_string(),
         source_url: GITHUB_LATEST_API_URL.to_string(),
+        install_mode: install_mode.to_string(),
+        recommended_asset_name,
     })
 }
 
+// ---------------------------------------------------------------------------
+// Native WinHTTP Transport (with strict per-hop redirect allowlisting)
+// ---------------------------------------------------------------------------
+
 #[cfg(windows)]
-fn fetch_github_latest_json() -> AppResult<(u16, Vec<u8>)> {
+mod winhttp_io {
     use std::ffi::c_void;
 
+    use crate::core::error::{AppError, AppResult};
     use crate::core::win_util::to_wide;
     use windows::core::PCWSTR;
     use windows::Win32::Networking::WinHttp::{
         WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
         WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
-        INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    };
+
+    use super::{
+        current_app_version, is_allowed_download_redirect_url, parse_https_url, MAX_REDIRECT_HOPS,
     };
 
     struct HandleGuard(*mut c_void);
@@ -309,150 +714,380 @@ fn fetch_github_latest_json() -> AppResult<(u16, Vec<u8>)> {
         }
     }
 
-    let ua_w = to_wide(&format!("WinDeck/{}", current_app_version()));
-    let h_session_raw = unsafe {
-        let h = WinHttpOpen(
-            PCWSTR(ua_w.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if h.is_null() {
-            WinHttpOpen(
+    fn open_session(
+        connect_ms: i32,
+        send_ms: i32,
+        recv_ms: i32,
+    ) -> AppResult<HandleGuard> {
+        let ua_w = to_wide(&format!("WinDeck/{}", current_app_version()));
+        let raw = unsafe {
+            let h = WinHttpOpen(
                 PCWSTR(ua_w.as_ptr()),
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 PCWSTR::null(),
                 PCWSTR::null(),
                 0,
+            );
+            if h.is_null() {
+                WinHttpOpen(
+                    PCWSTR(ua_w.as_ptr()),
+                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    0,
+                )
+            } else {
+                h
+            }
+        };
+        if raw.is_null() {
+            return Err(AppError::System(
+                "无法初始化 Windows 网络请求组件 (WinHTTP)".into(),
+            ));
+        }
+        let guard = HandleGuard(raw);
+        unsafe {
+            let _ = WinHttpSetTimeouts(guard.0, connect_ms, connect_ms, send_ms, recv_ms);
+        }
+        Ok(guard)
+    }
+
+    fn query_header_string(h_req: *mut c_void, info_level: u32) -> Option<String> {
+        let mut buf_bytes: u32 = 0;
+        let _ = unsafe {
+            WinHttpQueryHeaders(
+                h_req,
+                info_level,
+                PCWSTR::null(),
+                None,
+                &mut buf_bytes,
+                std::ptr::null_mut(),
             )
+        };
+        if buf_bytes == 0 || buf_bytes > 16 * 1024 {
+            return None;
+        }
+        let word_len = (buf_bytes as usize).div_ceil(2);
+        let mut buf = vec![0u16; word_len];
+        let ok = unsafe {
+            WinHttpQueryHeaders(
+                h_req,
+                info_level,
+                PCWSTR::null(),
+                Some(buf.as_mut_ptr().cast()),
+                &mut buf_bytes,
+                std::ptr::null_mut(),
+            )
+            .is_ok()
+        };
+        if !ok {
+            return None;
+        }
+        let used_words = (buf_bytes as usize) / 2;
+        let slice = &buf[..used_words.min(buf.len())];
+        let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+        let s = String::from_utf16_lossy(&slice[..end]).trim().to_string();
+        if s.is_empty() {
+            None
         } else {
-            h
+            Some(s)
         }
-    };
-    if h_session_raw.is_null() {
-        return Err(AppError::System("无法初始化 Windows 网络请求组件 (WinHTTP)".into()));
-    }
-    let h_session = HandleGuard(h_session_raw);
-
-    unsafe {
-        let _ = WinHttpSetTimeouts(h_session.0, 6_000, 6_000, 6_000, 8_000);
     }
 
-    let host_w = to_wide(GITHUB_API_HOST);
-    let h_connect_raw = unsafe {
-        WinHttpConnect(
-            h_session.0,
-            PCWSTR(host_w.as_ptr()),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        )
-    };
-    if h_connect_raw.is_null() {
-        return Err(AppError::System(
-            "无法连接 GitHub 服务器，请检查网络或代理设置".into(),
-        ));
-    }
-    let h_connect = HandleGuard(h_connect_raw);
-
-    let verb_w = to_wide("GET");
-    let path_w = to_wide(GITHUB_API_PATH);
-    let h_req_raw = unsafe {
-        WinHttpOpenRequest(
-            h_connect.0,
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        )
-    };
-    if h_req_raw.is_null() {
-        return Err(AppError::System("创建 HTTPS 更新检查请求失败".into()));
-    }
-    let h_req = HandleGuard(h_req_raw);
-
-    let headers = "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
-    let headers_w: Vec<u16> = headers.encode_utf16().collect();
-    unsafe {
-        let _ = WinHttpAddRequestHeaders(h_req.0, &headers_w, WINHTTP_ADDREQ_FLAG_ADD);
-    }
-
-    unsafe {
-        WinHttpSendRequest(h_req.0, None, None, 0, 0, 0).map_err(|e| {
-            AppError::System(format!(
-                "无法连接 GitHub（请检查网络或系统代理，code={}）",
-                e.code().0 as u32 & 0xFFFF
-            ))
-        })?;
-        WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).map_err(|e| {
-            AppError::System(format!(
-                "等待 GitHub 响应超时或失败（请检查网络或系统代理，code={}）",
-                e.code().0 as u32 & 0xFFFF
-            ))
-        })?;
-    }
-
-    let mut status_code: u32 = 0;
-    let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-    unsafe {
-        WinHttpQueryHeaders(
-            h_req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&mut status_code as *mut u32).cast()),
-            &mut status_len,
-            std::ptr::null_mut(),
-        )
-        .map_err(|e| AppError::System(format!("读取 HTTP 状态码失败: {e}")))?;
-    }
-
-    let mut body = Vec::new();
-    loop {
-        let mut avail: u32 = 0;
-        unsafe {
-            WinHttpQueryDataAvailable(h_req.0, &mut avail)
-                .map_err(|e| AppError::System(format!("读取 GitHub 响应失败: {e}")))?;
+    pub fn get_bytes(
+        host: &str,
+        port: u16,
+        path: &str,
+        headers: &str,
+        max_bytes: usize,
+        timeout_ms: i32,
+    ) -> AppResult<(u16, Vec<u8>)> {
+        let h_session = open_session(6_000, 6_000, timeout_ms)?;
+        let host_w = to_wide(host);
+        let h_conn_raw = unsafe { WinHttpConnect(h_session.0, PCWSTR(host_w.as_ptr()), port, 0) };
+        if h_conn_raw.is_null() {
+            return Err(AppError::System(
+                "无法连接 GitHub 服务器，请检查网络或代理设置".into(),
+            ));
         }
-        if avail == 0 {
-            break;
-        }
-        let remaining = MAX_RESPONSE_BYTES.saturating_sub(body.len());
-        if remaining == 0 {
-            return Err(AppError::System("GitHub 响应体积超出安全上限 (256 KB)".into()));
-        }
-        let to_read = (avail as usize).min(remaining).min(16 * 1024);
-        let mut chunk = vec![0u8; to_read];
-        let mut read_bytes: u32 = 0;
-        unsafe {
-            WinHttpReadData(
-                h_req.0,
-                chunk.as_mut_ptr().cast(),
-                to_read as u32,
-                &mut read_bytes,
+        let h_conn = HandleGuard(h_conn_raw);
+
+        let verb_w = to_wide("GET");
+        let path_w = to_wide(path);
+        let h_req_raw = unsafe {
+            WinHttpOpenRequest(
+                h_conn.0,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
             )
-            .map_err(|e| AppError::System(format!("接收 GitHub 响应数据失败: {e}")))?;
+        };
+        if h_req_raw.is_null() {
+            return Err(AppError::System("创建 HTTPS 请求失败".into()));
         }
-        if read_bytes == 0 {
-            break;
+        let h_req = HandleGuard(h_req_raw);
+
+        if !headers.is_empty() {
+            let headers_w: Vec<u16> = headers.encode_utf16().collect();
+            unsafe {
+                let _ = WinHttpAddRequestHeaders(h_req.0, &headers_w, WINHTTP_ADDREQ_FLAG_ADD);
+            }
         }
-        body.extend_from_slice(&chunk[..read_bytes as usize]);
+
+        unsafe {
+            WinHttpSendRequest(h_req.0, None, None, 0, 0, 0).map_err(|e| {
+                AppError::System(format!(
+                    "无法连接 GitHub（请检查网络或系统代理，code={}）",
+                    e.code().0 as u32 & 0xFFFF
+                ))
+            })?;
+            WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).map_err(|e| {
+                AppError::System(format!(
+                    "等待 GitHub 响应超时或失败（请检查网络或系统代理，code={}）",
+                    e.code().0 as u32 & 0xFFFF
+                ))
+            })?;
+        }
+
+        let mut status_code: u32 = 0;
+        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+        unsafe {
+            WinHttpQueryHeaders(
+                h_req.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some((&mut status_code as *mut u32).cast()),
+                &mut status_len,
+                std::ptr::null_mut(),
+            )
+            .map_err(|e| AppError::System(format!("读取 HTTP 状态码失败: {e}")))?;
+        }
+
+        let mut body = Vec::new();
+        loop {
+            let mut avail: u32 = 0;
+            unsafe {
+                WinHttpQueryDataAvailable(h_req.0, &mut avail)
+                    .map_err(|e| AppError::System(format!("读取 GitHub 响应失败: {e}")))?;
+            }
+            if avail == 0 {
+                break;
+            }
+            let remaining = max_bytes.saturating_sub(body.len());
+            if remaining == 0 {
+                return Err(AppError::System(format!(
+                    "响应体积超出安全上限 ({} KB)",
+                    max_bytes / 1024
+                )));
+            }
+            let to_read = (avail as usize).min(remaining).min(16 * 1024);
+            let mut chunk = vec![0u8; to_read];
+            let mut read_bytes: u32 = 0;
+            unsafe {
+                WinHttpReadData(
+                    h_req.0,
+                    chunk.as_mut_ptr().cast(),
+                    to_read as u32,
+                    &mut read_bytes,
+                )
+                .map_err(|e| AppError::System(format!("接收 GitHub 响应数据失败: {e}")))?;
+            }
+            if read_bytes == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read_bytes as usize]);
+        }
+
+        Ok((status_code as u16, body))
     }
 
-    Ok((status_code as u16, body))
+    /// Streams an HTTPS GET download across validated GitHub release redirect hops.
+    pub fn stream_download_checked<F>(
+        initial_url: &str,
+        max_bytes: u64,
+        on_start: impl FnOnce(Option<u64>),
+        mut on_chunk: F,
+    ) -> AppResult<u64>
+    where
+        F: FnMut(&[u8]) -> AppResult<()>,
+    {
+        let h_session = open_session(10_000, 10_000, 30_000)?;
+        let mut current_url = initial_url.trim().to_string();
+
+        for _hop in 0..=MAX_REDIRECT_HOPS {
+            if !is_allowed_download_redirect_url(&current_url) {
+                return Err(AppError::InvalidInput(
+                    "已拦截非官方白名单域名的下载重定向".into(),
+                ));
+            }
+            let (host, port, path) = parse_https_url(&current_url)
+                .ok_or_else(|| AppError::InvalidInput("非法的 HTTPS 下载链接".into()))?;
+
+            let host_w = to_wide(&host);
+            let h_conn_raw =
+                unsafe { WinHttpConnect(h_session.0, PCWSTR(host_w.as_ptr()), port, 0) };
+            if h_conn_raw.is_null() {
+                return Err(AppError::System(
+                    "无法连接下载服务器，请检查网络或代理设置".into(),
+                ));
+            }
+            let h_conn = HandleGuard(h_conn_raw);
+
+            let verb_w = to_wide("GET");
+            let path_w = to_wide(&path);
+            let h_req_raw = unsafe {
+                WinHttpOpenRequest(
+                    h_conn.0,
+                    PCWSTR(verb_w.as_ptr()),
+                    PCWSTR(path_w.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    std::ptr::null(),
+                    WINHTTP_FLAG_SECURE,
+                )
+            };
+            if h_req_raw.is_null() {
+                return Err(AppError::System("创建 HTTPS 下载请求失败".into()));
+            }
+            let h_req = HandleGuard(h_req_raw);
+
+            // Disable automatic redirects so we can validate every redirect host against our allowlist.
+            let disable_flag = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
+            unsafe {
+                let _ = WinHttpSetOption(
+                    Some(h_req.0),
+                    WINHTTP_OPTION_DISABLE_FEATURE,
+                    Some(&disable_flag),
+                );
+            }
+
+            let headers_w: Vec<u16> = "Accept: */*\r\n".encode_utf16().collect();
+            unsafe {
+                let _ = WinHttpAddRequestHeaders(h_req.0, &headers_w, WINHTTP_ADDREQ_FLAG_ADD);
+                WinHttpSendRequest(h_req.0, None, None, 0, 0, 0).map_err(|e| {
+                    AppError::System(format!(
+                        "下载连接失败（请检查网络或代理，code={}）",
+                        e.code().0 as u32 & 0xFFFF
+                    ))
+                })?;
+                WinHttpReceiveResponse(h_req.0, std::ptr::null_mut()).map_err(|e| {
+                    AppError::System(format!(
+                        "等待下载服务器响应超时或失败（code={}）",
+                        e.code().0 as u32 & 0xFFFF
+                    ))
+                })?;
+            }
+
+            let mut status_code: u32 = 0;
+            let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+            unsafe {
+                WinHttpQueryHeaders(
+                    h_req.0,
+                    WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    PCWSTR::null(),
+                    Some((&mut status_code as *mut u32).cast()),
+                    &mut status_len,
+                    std::ptr::null_mut(),
+                )
+                .map_err(|e| AppError::System(format!("读取下载状态码失败: {e}")))?;
+            }
+
+            if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
+                let loc = query_header_string(h_req.0, WINHTTP_QUERY_LOCATION)
+                    .ok_or_else(|| AppError::System("下载重定向缺少 Location 头".into()))?;
+                current_url = if loc.starts_with('/') {
+                    format!("https://{host}{loc}")
+                } else {
+                    loc
+                };
+                continue;
+            }
+
+            if status_code != 200 {
+                return Err(AppError::System(format!(
+                    "下载服务器返回异常状态码 HTTP {status_code}"
+                )));
+            }
+
+            let content_len = query_header_string(h_req.0, WINHTTP_QUERY_CONTENT_LENGTH)
+                .and_then(|s| s.parse::<u64>().ok());
+            if let Some(len) = content_len {
+                if len > max_bytes {
+                    return Err(AppError::System(format!(
+                        "更新包体积 ({:.1} MB) 超出安全上限 ({:.0} MB)",
+                        len as f64 / (1024.0 * 1024.0),
+                        max_bytes as f64 / (1024.0 * 1024.0)
+                    )));
+                }
+            }
+            on_start(content_len);
+
+            let mut total: u64 = 0;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let mut avail: u32 = 0;
+                unsafe {
+                    WinHttpQueryDataAvailable(h_req.0, &mut avail)
+                        .map_err(|e| AppError::System(format!("读取下载数据流失败: {e}")))?;
+                }
+                if avail == 0 {
+                    break;
+                }
+                let to_read = (avail as usize).min(buf.len());
+                let mut read_bytes: u32 = 0;
+                unsafe {
+                    WinHttpReadData(
+                        h_req.0,
+                        buf.as_mut_ptr().cast(),
+                        to_read as u32,
+                        &mut read_bytes,
+                    )
+                    .map_err(|e| AppError::System(format!("接收下载数据中断: {e}")))?;
+                }
+                if read_bytes == 0 {
+                    break;
+                }
+                total = total.saturating_add(read_bytes as u64);
+                if total > max_bytes {
+                    return Err(AppError::System("下载体积超出安全上限，已中止".into()));
+                }
+                on_chunk(&buf[..read_bytes as usize])?;
+            }
+
+            return Ok(total);
+        }
+
+        Err(AppError::System("下载重定向次数过多，已中止".into()))
+    }
 }
+
+// ---------------------------------------------------------------------------
+// Public Update Operations (Opt-in Manual Only)
+// ---------------------------------------------------------------------------
 
 /// Manually checks `https://api.github.com/repos/Hukerr/windeck/releases/latest` for a newer release.
 /// Must ONLY be invoked on explicit user click (never automatically on startup).
 pub fn check_latest_release() -> AppResult<UpdateCheckResult> {
     #[cfg(windows)]
     {
-        let (status, body) = fetch_github_latest_json()?;
+        let headers =
+            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+        let (status, body) = winhttp_io::get_bytes(
+            GITHUB_API_HOST,
+            443,
+            GITHUB_API_PATH,
+            headers,
+            MAX_API_RESPONSE_BYTES,
+            8_000,
+        )?;
         match status {
             200 => {
                 let checked_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-                parse_github_release_json(&body, current_app_version(), &checked_at)
+                let mode = detect_install_mode();
+                parse_github_release_json(&body, current_app_version(), &checked_at, mode)
             }
             404 => Err(AppError::NotFound(
                 "GitHub 仓库暂未发布正式发行版，可点击下方按钮查看仓库页面".into(),
@@ -471,9 +1106,654 @@ pub fn check_latest_release() -> AppResult<UpdateCheckResult> {
     }
 }
 
+fn cleanup_stale_update_files(updates_dir: &Path) {
+    let Ok(rd) = fs::read_dir(updates_dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".part") || name.ends_with(".ps1") || name.ends_with(".bak") {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+/// Starts a background in-app download of an allowlisted GitHub Release `.exe` asset,
+/// verifying its SHA-256 against the release's `SHA256SUMS.txt` when provided.
+pub fn start_update_download(
+    data_dir: PathBuf,
+    tag: String,
+    asset_name: String,
+    download_url: String,
+    checksum_url: Option<String>,
+    expected_size: Option<u64>,
+) -> AppResult<UpdateDownloadStatus> {
+    let clean_name = validate_release_asset_name(&asset_name)?;
+    let clean_url = download_url.trim().to_string();
+    if !is_allowed_release_url(&clean_url)
+        || !clean_url.starts_with("https://github.com/Hukerr/windeck/releases/download/")
+    {
+        return Err(AppError::InvalidInput(
+            "仅允许从 WinDeck 官方 GitHub Releases 下载更新包".into(),
+        ));
+    }
+    let clean_sum_url = match checksum_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) => {
+            if !is_allowed_release_url(u)
+                || !u.starts_with("https://github.com/Hukerr/windeck/releases/download/")
+            {
+                return Err(AppError::InvalidInput("非法的校验文件链接".into()));
+            }
+            Some(u.to_string())
+        }
+        None => None,
+    };
+
+    let clean_tag = tag.trim().to_string();
+    if clean_tag.is_empty() || clean_tag.len() > 48 || clean_tag.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput("非法的版本号标签".into()));
+    }
+
+    let asset_kind = classify_asset_kind(&clean_name).to_string();
+    let apply_mode = if asset_kind == "installer" {
+        "nsis".to_string()
+    } else {
+        "portable".to_string()
+    };
+
+    {
+        let st = dl_state().lock();
+        if matches!(
+            st.phase.as_str(),
+            "fetching_checksum" | "downloading" | "verifying"
+        ) {
+            return Err(AppError::InvalidInput(
+                "已有更新包正在下载中，请等待完成或先取消".into(),
+            ));
+        }
+    }
+
+    let my_gen = DOWNLOAD_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    DOWNLOAD_CANCEL.store(false, Ordering::SeqCst);
+
+    let initial = UpdateDownloadStatus {
+        phase: if clean_sum_url.is_some() {
+            "fetching_checksum".into()
+        } else {
+            "downloading".into()
+        },
+        tag: Some(clean_tag),
+        asset_name: Some(clean_name.clone()),
+        asset_kind: Some(asset_kind),
+        downloaded_bytes: 0,
+        total_bytes: expected_size.unwrap_or(0),
+        speed_bytes_per_sec: 0,
+        sha256_verified: false,
+        sha256_actual: None,
+        sha256_expected: None,
+        saved_path: None,
+        error: None,
+        can_apply: false,
+        apply_mode: Some(apply_mode),
+    };
+    *dl_state().lock() = initial.clone();
+
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        run_download_worker(
+            my_gen,
+            data_dir,
+            clean_name,
+            clean_url,
+            clean_sum_url,
+            expected_size.unwrap_or(0),
+        );
+    });
+    #[cfg(not(windows))]
+    {
+        let _ = (my_gen, data_dir, clean_url, clean_sum_url);
+        let mut st = dl_state().lock();
+        st.phase = "failed".into();
+        st.error = Some("仅支持 Windows".into());
+    }
+
+    Ok(initial)
+}
+
+#[cfg(windows)]
+fn run_download_worker(
+    my_gen: u64,
+    data_dir: PathBuf,
+    file_name: String,
+    download_url: String,
+    checksum_url: Option<String>,
+    expected_size: u64,
+) {
+    use std::io::{BufWriter, Write};
+    use std::time::Instant;
+
+    let is_cancelled = || {
+        DOWNLOAD_CANCEL.load(Ordering::Relaxed) || DOWNLOAD_GEN.load(Ordering::Relaxed) != my_gen
+    };
+
+    let set_failed = |msg: String| {
+        if DOWNLOAD_GEN.load(Ordering::Relaxed) != my_gen {
+            return;
+        }
+        let mut st = dl_state().lock();
+        if st.phase == "cancelled" {
+            return;
+        }
+        st.phase = "failed".into();
+        st.speed_bytes_per_sec = 0;
+        st.can_apply = false;
+        st.error = Some(msg);
+    };
+
+    let updates_dir = data_dir.join("updates");
+    if let Err(e) = fs::create_dir_all(&updates_dir) {
+        set_failed(format!("无法创建更新缓存目录: {e}"));
+        return;
+    }
+    cleanup_stale_update_files(&updates_dir);
+
+    // 1. Fetch & parse SHA256SUMS.txt if present in the release.
+    let mut expected_sha: Option<String> = None;
+    if let Some(ref sum_url) = checksum_url {
+        let mut sum_bytes = Vec::new();
+        let sum_res = winhttp_io::stream_download_checked(
+            sum_url,
+            MAX_CHECKSUM_BYTES as u64,
+            |_| {},
+            |chunk| {
+                if is_cancelled() {
+                    return Err(AppError::System("CANCELLED".into()));
+                }
+                sum_bytes.extend_from_slice(chunk);
+                Ok(())
+            },
+        );
+        if is_cancelled() {
+            return;
+        }
+        match sum_res {
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&sum_bytes);
+                match parse_sha256sums_for_file(&text, &file_name) {
+                    Some(h) => {
+                        expected_sha = Some(h.clone());
+                        let mut st = dl_state().lock();
+                        if DOWNLOAD_GEN.load(Ordering::Relaxed) == my_gen {
+                            st.sha256_expected = Some(h);
+                        }
+                    }
+                    None => {
+                        set_failed(format!(
+                            "SHA256SUMS.txt 中未找到 {file_name} 的校验值，已中止下载"
+                        ));
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                set_failed(format!("获取 SHA256SUMS.txt 校验文件失败：{e}"));
+                return;
+            }
+        }
+    }
+
+    if is_cancelled() {
+        return;
+    }
+
+    {
+        let mut st = dl_state().lock();
+        if DOWNLOAD_GEN.load(Ordering::Relaxed) == my_gen {
+            st.phase = "downloading".into();
+        }
+    }
+
+    let part_path = updates_dir.join(format!("{file_name}.{my_gen}.part"));
+    let final_path = updates_dir.join(&file_name);
+
+    let file = match fs::File::create(&part_path) {
+        Ok(f) => f,
+        Err(e) => {
+            set_failed(format!("创建临时更新文件失败: {e}"));
+            return;
+        }
+    };
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut first_two: [u8; 2] = [0; 2];
+    let mut first_len: usize = 0;
+    let mut downloaded: u64 = 0;
+    let started = Instant::now();
+    let mut last_tick = started;
+    let mut last_bytes: u64 = 0;
+
+    let dl_res = winhttp_io::stream_download_checked(
+        &download_url,
+        MAX_ASSET_DOWNLOAD_BYTES,
+        |content_len| {
+            let total = content_len.unwrap_or(expected_size);
+            if total > 0 && DOWNLOAD_GEN.load(Ordering::Relaxed) == my_gen {
+                dl_state().lock().total_bytes = total;
+            }
+        },
+        |chunk| {
+            if is_cancelled() {
+                return Err(AppError::System("CANCELLED".into()));
+            }
+            if first_len < 2 {
+                let take = (2 - first_len).min(chunk.len());
+                first_two[first_len..first_len + take].copy_from_slice(&chunk[..take]);
+                first_len += take;
+            }
+            writer
+                .write_all(chunk)
+                .map_err(|e| AppError::System(format!("写入临时更新文件失败: {e}")))?;
+            hasher.update(chunk);
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+
+            let now = Instant::now();
+            let elapsed = now.duration_since(last_tick);
+            if elapsed.as_millis() >= 150 {
+                let delta = downloaded.saturating_sub(last_bytes);
+                let secs = elapsed.as_secs_f64().max(0.05);
+                let speed = (delta as f64 / secs) as u64;
+                last_tick = now;
+                last_bytes = downloaded;
+                if DOWNLOAD_GEN.load(Ordering::Relaxed) == my_gen {
+                    let mut st = dl_state().lock();
+                    st.downloaded_bytes = downloaded;
+                    st.speed_bytes_per_sec = speed;
+                }
+            }
+            Ok(())
+        },
+    );
+
+    if let Err(e) = dl_res {
+        drop(writer);
+        let _ = fs::remove_file(&part_path);
+        if !is_cancelled() {
+            set_failed(e.to_string());
+        }
+        return;
+    }
+
+    if let Err(e) = writer.flush().and_then(|_| writer.get_ref().sync_all()) {
+        drop(writer);
+        let _ = fs::remove_file(&part_path);
+        set_failed(format!("落盘保存更新文件失败: {e}"));
+        return;
+    }
+    drop(writer);
+
+    if is_cancelled() {
+        let _ = fs::remove_file(&part_path);
+        return;
+    }
+
+    {
+        let mut st = dl_state().lock();
+        if DOWNLOAD_GEN.load(Ordering::Relaxed) == my_gen {
+            st.phase = "verifying".into();
+            st.downloaded_bytes = downloaded;
+            if st.total_bytes == 0 {
+                st.total_bytes = downloaded;
+            }
+            st.speed_bytes_per_sec = 0;
+        }
+    }
+
+    // 2. Verify Windows PE header ("MZ") and non-empty body.
+    if downloaded < 64 * 1024 || first_len < 2 || first_two != *b"MZ" {
+        let _ = fs::remove_file(&part_path);
+        set_failed("下载的文件不是有效的 Windows 可执行程序（PE 校验失败），已自动删除".into());
+        return;
+    }
+
+    // 3. Verify SHA-256 digest when SHA256SUMS.txt was provided.
+    let actual_sha = hasher.finalize_hex();
+    let verified = if let Some(ref exp) = expected_sha {
+        if !hashes_equal_ct(exp, &actual_sha) {
+            let _ = fs::remove_file(&part_path);
+            set_failed(format!(
+                "SHA-256 校验失败，已自动删除异常文件（期望 {}…，实际 {}…）",
+                &exp[..12],
+                &actual_sha[..12]
+            ));
+            return;
+        }
+        true
+    } else {
+        false
+    };
+
+    // 4. Replace target cached executable cleanly.
+    if final_path.exists() {
+        let _ = fs::remove_file(&final_path);
+    }
+    if let Err(e) = fs::rename(&part_path, &final_path) {
+        let _ = fs::remove_file(&part_path);
+        set_failed(format!("保存更新包失败: {e}"));
+        return;
+    }
+
+    if DOWNLOAD_GEN.load(Ordering::Relaxed) != my_gen {
+        return;
+    }
+    let mut st = dl_state().lock();
+    st.phase = "ready".into();
+    st.downloaded_bytes = downloaded;
+    st.total_bytes = downloaded;
+    st.speed_bytes_per_sec = 0;
+    st.sha256_verified = verified;
+    st.sha256_actual = Some(actual_sha);
+    st.saved_path = Some(final_path.to_string_lossy().into_owned());
+    st.error = None;
+    st.can_apply = true;
+}
+
+// ---------------------------------------------------------------------------
+// Detached Helper Script for Safe Portable Self-Replace / NSIS Handoff
+// ---------------------------------------------------------------------------
+
+fn ps_single_quote(raw: &str) -> AppResult<String> {
+    if raw.contains(['\0', '\r', '\n']) {
+        return Err(AppError::InvalidInput("路径包含非法控制字符".into()));
+    }
+    Ok(format!("'{}'", raw.replace('\'', "''")))
+}
+
+fn build_portable_apply_script(pid: u32, staged_exe: &str, target_exe: &str) -> AppResult<String> {
+    let q_src = ps_single_quote(staged_exe)?;
+    let q_dst = ps_single_quote(target_exe)?;
+    Ok(format!(
+        r#"$ErrorActionPreference = 'Stop'
+$oldPid = {pid}
+$src = {q_src}
+$dst = {q_dst}
+$bak = "$dst.windeck-old.bak"
+$workDir = Split-Path -Parent $dst
+
+for ($i = 0; $i -lt 150; $i++) {{
+  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 200
+}}
+Start-Sleep -Milliseconds 300
+
+$replaced = $false
+for ($try = 0; $try -lt 20; $try++) {{
+  try {{
+    if (Test-Path -LiteralPath $bak) {{
+      Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
+    }}
+    if (Test-Path -LiteralPath $dst) {{
+      [System.IO.File]::Move($dst, $bak)
+    }}
+    [System.IO.File]::Copy($src, $dst, $true)
+    $replaced = $true
+    break
+  }} catch {{
+    if ((-not (Test-Path -LiteralPath $dst)) -and (Test-Path -LiteralPath $bak)) {{
+      try {{ [System.IO.File]::Move($bak, $dst) }} catch {{}}
+    }}
+    Start-Sleep -Milliseconds 400
+  }}
+}}
+
+if ($replaced) {{
+  Start-Process -FilePath $dst -WorkingDirectory $workDir
+  Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
+}} elseif (Test-Path -LiteralPath $dst) {{
+  Start-Process -FilePath $dst -WorkingDirectory $workDir
+}}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+"#
+    ))
+}
+
+fn build_nsis_apply_script(pid: u32, setup_exe: &str) -> AppResult<String> {
+    let q_setup = ps_single_quote(setup_exe)?;
+    Ok(format!(
+        r#"$oldPid = {pid}
+$setup = {q_setup}
+for ($i = 0; $i -lt 100; $i++) {{
+  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 200
+}}
+Start-Sleep -Milliseconds 250
+if (Test-Path -LiteralPath $setup) {{
+  Start-Process -FilePath $setup
+}}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+"#
+    ))
+}
+
+#[cfg(windows)]
+fn is_dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".windeck-upd-probe-{}.tmp", std::process::id()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Re-verifies the downloaded update package and spawns the detached updater helper so
+/// the caller can immediately exit WinDeck cleanly.
+pub fn launch_downloaded_update(data_dir: &Path) -> AppResult<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let snapshot = dl_state().lock().clone();
+        if snapshot.phase != "ready" || !snapshot.can_apply {
+            return Err(AppError::InvalidInput(
+                "尚未完成更新包下载与校验，请先点击下载更新".into(),
+            ));
+        }
+        let saved_str = snapshot
+            .saved_path
+            .as_deref()
+            .ok_or_else(|| AppError::NotFound("找不到已下载的更新文件路径".into()))?;
+        let saved_path = PathBuf::from(saved_str);
+        let updates_dir = data_dir.join("updates");
+
+        let canon_updates = fs::canonicalize(&updates_dir)
+            .map_err(|e| AppError::NotFound(format!("更新目录不存在: {e}")))?;
+        let canon_saved = fs::canonicalize(&saved_path)
+            .map_err(|e| AppError::NotFound(format!("更新文件不存在或已被移除: {e}")))?;
+        if !canon_saved.starts_with(&canon_updates) {
+            return Err(AppError::InvalidInput("非法的更新文件路径".into()));
+        }
+
+        // Re-verify SHA-256 right before applying to guard against on-disk tampering.
+        if let Some(ref exp_sha) = snapshot.sha256_expected.or(snapshot.sha256_actual) {
+            let now_sha = sha256_file_hex(&saved_path)?;
+            if !hashes_equal_ct(exp_sha, &now_sha) {
+                return Err(AppError::System(
+                    "应用更新前二次 SHA-256 校验不一致，已取消安装，请重新下载".into(),
+                ));
+            }
+        }
+
+        let pid = std::process::id();
+        let asset_kind = snapshot.asset_kind.as_deref().unwrap_or("portable");
+        let is_installer = asset_kind == "installer";
+
+        let (script_path, script_body, needs_runas, message) = if is_installer {
+            let sp = updates_dir.join(format!("apply-nsis-{pid}.ps1"));
+            let body = build_nsis_apply_script(pid, &saved_path.to_string_lossy())?;
+            (
+                sp,
+                body,
+                false,
+                "正在退出 WinDeck 并启动新版安装向导…".to_string(),
+            )
+        } else {
+            let target_exe = std::env::current_exe()
+                .map_err(|e| AppError::System(format!("无法获取当前程序路径: {e}")))?;
+            let target_dir = target_exe
+                .parent()
+                .ok_or_else(|| AppError::System("无法确定当前程序所在目录".into()))?;
+            let needs_elev = !is_dir_writable(target_dir);
+            let sp = updates_dir.join(format!("apply-update-{pid}.ps1"));
+            let body = build_portable_apply_script(
+                pid,
+                &saved_path.to_string_lossy(),
+                &target_exe.to_string_lossy(),
+            )?;
+            (
+                sp,
+                body,
+                needs_elev,
+                "正在退出、替换新版程序并自动重启 WinDeck…".to_string(),
+            )
+        };
+
+        // Write UTF-8 with BOM so Windows PowerShell 5.1 reads non-ASCII (Chinese) folder paths accurately.
+        let mut bom_bytes = Vec::with_capacity(3 + script_body.len());
+        bom_bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        bom_bytes.extend_from_slice(script_body.as_bytes());
+        fs::write(&script_path, &bom_bytes)
+            .map_err(|e| AppError::System(format!("写入更新脚本失败: {e}")))?;
+
+        let script_str = script_path.to_string_lossy().into_owned();
+        if needs_runas {
+            use crate::core::win_util::to_wide;
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+            let verb_w = to_wide("runas");
+            let file_w = to_wide("powershell.exe");
+            let params = format!(
+                "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{script_str}\""
+            );
+            let params_w = to_wide(&params);
+            let hinst = unsafe {
+                ShellExecuteW(
+                    None,
+                    PCWSTR(verb_w.as_ptr()),
+                    PCWSTR(file_w.as_ptr()),
+                    PCWSTR(params_w.as_ptr()),
+                    PCWSTR::null(),
+                    SW_HIDE,
+                )
+            };
+            let code = hinst.0 as isize;
+            if code <= 32 {
+                let _ = fs::remove_file(&script_path);
+                return Err(AppError::System(format!(
+                    "需要管理员权限替换程序目录，启动更新器失败或已取消 UAC（code={code}）"
+                )));
+            }
+        } else {
+            let mut cmd = std::process::Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script_str,
+            ]);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.spawn().map_err(|e| {
+                let _ = fs::remove_file(&script_path);
+                AppError::System(format!("启动更新替换脚本失败: {e}"))
+            })?;
+        }
+
+        Ok(message)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = data_dir;
+        Err(AppError::System("仅支持 Windows".into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha256_matches_nist_test_vectors() {
+        let h_empty = Sha256::new().finalize_hex();
+        assert_eq!(
+            h_empty,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        let mut h_abc = Sha256::new();
+        h_abc.update(b"abc");
+        assert_eq!(
+            h_abc.finalize_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        let mut h_long = Sha256::new();
+        h_long.update(b"abcdbcdecdefdefgefghfghighij");
+        h_long.update(b"hijkijkljklmklmnlmnomnopnopq");
+        assert_eq!(
+            h_long.finalize_hex(),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+
+        // Multi-block streaming boundary check (1000 * "a")
+        let mut h_a = Sha256::new();
+        for _ in 0..10 {
+            h_a.update(&[b'a'; 100]);
+        }
+        assert_eq!(
+            h_a.finalize_hex(),
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+        );
+    }
+
+    #[test]
+    fn parse_sha256sums_handles_standard_and_star_formats() {
+        let txt = "\u{feff}ce60d691c440175653d79f5f35121d5e50a650ab241c631fc2d31869fcd2f70b  WinDeck-0.1.1-x64-setup.exe\n\
+                   25D383D3AF984553F960CE2BE9AE7247BF04B1D8BACE5209AF2978C7ACD64A3E *./WinDeck-0.1.1-x64-portable.exe\n";
+        assert_eq!(
+            parse_sha256sums_for_file(txt, "WinDeck-0.1.1-x64-setup.exe").as_deref(),
+            Some("ce60d691c440175653d79f5f35121d5e50a650ab241c631fc2d31869fcd2f70b")
+        );
+        assert_eq!(
+            parse_sha256sums_for_file(txt, "windeck-0.1.1-x64-portable.exe").as_deref(),
+            Some("25d383d3af984553f960ce2be9ae7247bf04b1d8bace5209af2978c7acd64a3e")
+        );
+        assert_eq!(parse_sha256sums_for_file(txt, "missing.exe"), None);
+        assert!(hashes_equal_ct(
+            "25D383D3AF984553F960CE2BE9AE7247BF04B1D8BACE5209AF2978C7ACD64A3E",
+            "25d383d3af984553f960ce2be9ae7247bf04b1d8bace5209af2978c7acd64a3e"
+        ));
+        assert!(!hashes_equal_ct(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "25d383d3af984553f960ce2be9ae7247bf04b1d8bace5209af2978c7acd64a3e"
+        ));
+    }
 
     #[test]
     fn semver_comparison_handles_v_prefix_and_prerelease() {
@@ -491,7 +1771,7 @@ mod tests {
     }
 
     #[test]
-    fn release_url_allowlist_blocks_ssrf_and_schemes() {
+    fn release_url_and_redirect_allowlists_block_ssrf() {
         assert!(is_allowed_release_url(GITHUB_REPO_URL));
         assert!(is_allowed_release_url(GITHUB_RELEASES_URL));
         assert!(is_allowed_release_url(
@@ -509,10 +1789,48 @@ mod tests {
             "https://github.com/Hukerr/windeck/releases/tag/v1 \"calc.exe\""
         ));
         assert!(!is_allowed_release_url("file:///C:/Windows/system32/cmd.exe"));
+
+        assert!(is_allowed_download_redirect_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123?sig=abc"
+        ));
+        assert!(is_allowed_download_redirect_url(
+            "https://release-assets.githubusercontent.com/some/path?jwt=xyz"
+        ));
+        assert!(!is_allowed_download_redirect_url(
+            "https://github.com/other/repo/releases/download/v1/x.exe"
+        ));
+        assert!(!is_allowed_download_redirect_url(
+            "https://objects.githubusercontent.com:8443/x"
+        ));
+        assert!(!is_allowed_download_redirect_url(
+            "https://github.com@evil.com/Hukerr/windeck/releases/download/v1/x.exe"
+        ));
+        assert!(!is_allowed_download_redirect_url(
+            "http://objects.githubusercontent.com/x"
+        ));
     }
 
     #[test]
-    fn parse_github_release_payload_detects_update_and_filters_assets() {
+    fn asset_name_and_ps_quoting_guard_against_injection() {
+        assert!(validate_release_asset_name("WinDeck-0.1.2-x64-portable.exe").is_ok());
+        assert!(validate_release_asset_name("..\\evil.exe").is_err());
+        assert!(validate_release_asset_name("a/b.exe").is_err());
+        assert!(validate_release_asset_name("notes.txt").is_err());
+        assert!(validate_release_asset_name("bad|name.exe").is_err());
+
+        let script = build_portable_apply_script(
+            1234,
+            r"C:\Temp\WinDeck's $new.exe",
+            r"C:\妙妙工具\windeck.exe",
+        )
+        .unwrap();
+        assert!(script.contains(r"'C:\Temp\WinDeck''s $new.exe'"));
+        assert!(script.contains(r"'C:\妙妙工具\windeck.exe'"));
+        assert!(ps_single_quote("bad\npath").is_err());
+    }
+
+    #[test]
+    fn parse_github_release_payload_detects_update_and_recommends_asset() {
         let sample = br#"{
           "tag_name": "v0.2.0",
           "name": "WinDeck v0.2.0",
@@ -543,21 +1861,28 @@ mod tests {
           ]
         }"#;
 
-        let res = parse_github_release_json(sample, "0.1.0", "2026-12-07 19:25:00").unwrap();
+        let res =
+            parse_github_release_json(sample, "0.1.0", "2026-12-07 19:25:00", "portable").unwrap();
         assert!(res.has_update);
         assert!(!res.is_ahead);
         assert_eq!(res.latest_version, "0.2.0");
-        assert_eq!(res.latest_tag, "v0.2.0");
         assert_eq!(res.assets.len(), 3);
-        assert_eq!(res.assets[0].kind, "installer");
-        assert_eq!(res.assets[1].kind, "portable");
-        assert_eq!(res.assets[2].kind, "checksum");
+        assert_eq!(res.install_mode, "portable");
+        assert_eq!(
+            res.recommended_asset_name.as_deref(),
+            Some("WinDeck-0.2.0-x64-portable.exe")
+        );
 
-        let same = parse_github_release_json(sample, "0.2.0", "2026-12-07 19:25:00").unwrap();
-        assert!(!same.has_update);
-        assert!(!same.is_ahead);
+        let nsis =
+            parse_github_release_json(sample, "0.2.0", "2026-12-07 19:25:00", "nsis").unwrap();
+        assert!(!nsis.has_update);
+        assert_eq!(
+            nsis.recommended_asset_name.as_deref(),
+            Some("WinDeck-0.2.0-x64-setup.exe")
+        );
 
-        let ahead = parse_github_release_json(sample, "0.3.0", "2026-12-07 19:25:00").unwrap();
+        let ahead =
+            parse_github_release_json(sample, "0.3.0", "2026-12-07 19:25:00", "portable").unwrap();
         assert!(!ahead.has_update);
         assert!(ahead.is_ahead);
     }

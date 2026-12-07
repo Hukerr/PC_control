@@ -1444,4 +1444,31 @@ export interface UpdateCheckResult {
   assets: ReleaseAssetInfo[];
   checkedAt: string;
   sourceUrl: string;
+  installMode: 'portable' | 'nsis' | string;
+  recommendedAssetName: string | null;
+}
+
+export interface UpdateDownloadStatus {
+  phase:
+    | 'idle'
+    | 'fetching_checksum'
+    | 'downloading'
+    | 'verifying'
+    | 'ready'
+    | 'failed'
+    | 'cancelled'
+    | string;
+  tag: string | null;
+  assetName: string | null;
+  assetKind: 'installer' | 'portable' | string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  sha256Verified: boolean;
+  sha256Actual: string | null;
+  sha256Expected: string | null;
+  savedPath: string | null;
+  error: string | null;
+  canApply: boolean;
+  applyMode: 'portable' | 'nsis' | string | null;
 }

@@ -54,6 +54,7 @@ import type {
   TrafficSample,
   TweaksSnapshot,
   UpdateCheckResult,
+  UpdateDownloadStatus,
   UwpAppItem,
   WifiProfileSecret,
   WindowManagerSnapshot,
@@ -328,6 +329,25 @@ export const api = {
   clearSpeedtestHistory: () => invoke<void>('clear_speedtest_history'),
   checkAppUpdate: () => invoke<UpdateCheckResult>('check_app_update'),
   openReleaseUrl: (url: string) => invoke<void>('open_release_url', { url }),
+  startUpdateDownload: (params: {
+    tag: string;
+    assetName: string;
+    downloadUrl: string;
+    checksumUrl?: string | null;
+    expectedSize?: number | null;
+  }) =>
+    invoke<UpdateDownloadStatus>('start_update_download', {
+      tag: params.tag,
+      assetName: params.assetName,
+      downloadUrl: params.downloadUrl,
+      checksumUrl: params.checksumUrl ?? null,
+      expectedSize: params.expectedSize ?? null,
+    }),
+  getUpdateDownloadStatus: () =>
+    invoke<UpdateDownloadStatus>('get_update_download_status'),
+  cancelUpdateDownload: () =>
+    invoke<UpdateDownloadStatus>('cancel_update_download'),
+  applyDownloadedUpdate: () => invoke<string>('apply_downloaded_update'),
   minimizeToTrayOnly: () => {
     clearAllCache();
     return invoke<void>('minimize_to_tray_only');

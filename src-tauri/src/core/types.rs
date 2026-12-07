@@ -2155,4 +2155,28 @@ pub struct UpdateCheckResult {
     pub assets: Vec<ReleaseAssetInfo>,
     pub checked_at: String,
     pub source_url: String,
+    /// "portable" | "nsis"
+    pub install_mode: String,
+    pub recommended_asset_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadStatus {
+    /// "idle" | "fetching_checksum" | "downloading" | "verifying" | "ready" | "failed" | "cancelled"
+    pub phase: String,
+    pub tag: Option<String>,
+    pub asset_name: Option<String>,
+    /// "installer" | "portable"
+    pub asset_kind: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub sha256_verified: bool,
+    pub sha256_actual: Option<String>,
+    pub sha256_expected: Option<String>,
+    pub saved_path: Option<String>,
+    pub error: Option<String>,
+    pub can_apply: bool,
+    pub apply_mode: Option<String>,
 }

@@ -581,6 +581,46 @@ impl ActionEngine {
     pub fn open_release_url(&self, url: &str) -> AppResult<()> {
         crate::core::updater::open_allowed_release_url(url)
     }
+
+    fn data_dir_path(&self) -> AppResult<std::path::PathBuf> {
+        let stats = self.store.stats()?;
+        std::path::PathBuf::from(stats.path)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| AppError::System("无法定位 WinDeck 本地数据目录".into()))
+    }
+
+    pub fn start_update_download(
+        &self,
+        tag: String,
+        asset_name: String,
+        download_url: String,
+        checksum_url: Option<String>,
+        expected_size: Option<u64>,
+    ) -> AppResult<crate::core::types::UpdateDownloadStatus> {
+        let data_dir = self.data_dir_path()?;
+        crate::core::updater::start_update_download(
+            data_dir,
+            tag,
+            asset_name,
+            download_url,
+            checksum_url,
+            expected_size,
+        )
+    }
+
+    pub fn get_update_download_status(&self) -> crate::core::types::UpdateDownloadStatus {
+        crate::core::updater::get_update_download_status()
+    }
+
+    pub fn cancel_update_download(&self) -> crate::core::types::UpdateDownloadStatus {
+        crate::core::updater::cancel_update_download()
+    }
+
+    pub fn launch_downloaded_update(&self) -> AppResult<String> {
+        let data_dir = self.data_dir_path()?;
+        crate::core::updater::launch_downloaded_update(&data_dir)
+    }
 }
 
 #[cfg(test)]

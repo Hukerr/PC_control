@@ -754,6 +754,55 @@ fn open_release_url(state: State<'_, AppState>, url: String) -> AppResult<()> {
 }
 
 #[tauri::command]
+fn start_update_download(
+    state: State<'_, AppState>,
+    tag: String,
+    asset_name: String,
+    download_url: String,
+    checksum_url: Option<String>,
+    expected_size: Option<u64>,
+) -> AppResult<crate::core::types::UpdateDownloadStatus> {
+    state.engine.start_update_download(
+        tag,
+        asset_name,
+        download_url,
+        checksum_url,
+        expected_size,
+    )
+}
+
+#[tauri::command]
+fn get_update_download_status(
+    state: State<'_, AppState>,
+) -> crate::core::types::UpdateDownloadStatus {
+    state.engine.get_update_download_status()
+}
+
+#[tauri::command]
+fn cancel_update_download(state: State<'_, AppState>) -> crate::core::types::UpdateDownloadStatus {
+    state.engine.cancel_update_download()
+}
+
+#[tauri::command]
+async fn apply_downloaded_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    let engine = state.engine.clone();
+    let msg = tauri::async_runtime::spawn_blocking(move || engine.launch_downloaded_update())
+        .await
+        .map_err(|e| AppError::System(format!("应用更新任务异常: {e}")))??;
+
+    // Delay exit briefly so the IPC Ok(msg) response flushes cleanly to the UI before shutdown.
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(180));
+        tray::request_full_exit(&app_handle);
+    });
+    Ok(msg)
+}
+
+#[tauri::command]
 fn minimize_to_tray_only(app: AppHandle) {
     tray::release_main_window(&app);
 }
@@ -884,6 +933,10 @@ pub fn run() {
             create_desktop_shortcut,
             check_app_update,
             open_release_url,
+            start_update_download,
+            get_update_download_status,
+            cancel_update_download,
+            apply_downloaded_update,
             minimize_to_tray_only,
             quit_app,
         ])
