@@ -1510,7 +1510,7 @@ for ($try = 0; $try -lt 20; $try++) {{
 }}
 
 if ($replaced) {{
-  Start-Process -FilePath $dst -WorkingDirectory $workDir
+  Start-Process -FilePath $dst -ArgumentList '--open','settings:updated' -WorkingDirectory $workDir
   Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
 }} elseif (Test-Path -LiteralPath $dst) {{

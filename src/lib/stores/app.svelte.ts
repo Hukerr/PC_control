@@ -32,6 +32,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   elevationTtlSecs: 300,
   lanApiEnabled: false,
   lanApiPort: 17390,
+  autoCheckUpdates: false,
 };
 
 const DEFAULT_ELEVATION: ElevationStatus = {
@@ -64,8 +65,10 @@ class AppStore {
   externalTools = $state<ExternalToolEntry[]>([]);
   toasts = $state<ToastItem[]>([]);
   lastUpdateCheck = $state<UpdateCheckResult | null>(null);
+  updateAutoApply = $state(false);
 
   private toastSeq = 0;
+  private autoUpdateCheckedOnce = false;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private unlistenNav: UnlistenFn | null = null;
 
@@ -235,6 +238,12 @@ class AppStore {
       this.unlistenNav = await listen<string>('windeck://navigate', (event) => {
         if (event.payload) this.applyDeepLink(event.payload);
       });
+      if (settings.autoCheckUpdates && !this.autoUpdateCheckedOnce && !this.lastUpdateCheck) {
+        this.autoUpdateCheckedOnce = true;
+        setTimeout(() => {
+          void this.runSilentUpdateCheck();
+        }, 2200);
+      }
     } catch (err) {
       this.pushToast('error', `初始化失败：${formatApiError(err)}`);
     } finally {
@@ -263,6 +272,19 @@ class AppStore {
 
   dismissToast(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
+  }
+
+  private async runSilentUpdateCheck() {
+    if (!this.inTauri || !this.settings.autoCheckUpdates) return;
+    try {
+      const res = await api.checkAppUpdate();
+      this.lastUpdateCheck = res;
+      if (res.hasUpdate) {
+        this.pushToast('info', `发现 WinDeck 新版本 ${res.latestTag}，前往「软件设置」可一键更新重启`);
+      }
+    } catch {
+      // Quietly ignore transient network/offline failures during optional startup check.
+    }
   }
 
   async refreshOverview(force = false) {

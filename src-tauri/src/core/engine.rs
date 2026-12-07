@@ -270,6 +270,7 @@ impl ActionEngine {
 
         Ok(SystemOverview {
             app_version: crate::core::updater::current_app_version().to_string(),
+            app_install_mode: crate::core::updater::detect_install_mode().to_string(),
             computer_name,
             os_product_name,
             os_display_version,

@@ -134,6 +134,9 @@ pub struct AppSettings {
     /// Reserved for future optional axum LAN Web API (always disabled in Phase 0).
     pub lan_api_enabled: bool,
     pub lan_api_port: u16,
+    /// Opt-in: silently check GitHub Releases once when opening the main window (default false).
+    #[serde(default)]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -147,6 +150,7 @@ impl Default for AppSettings {
             elevation_ttl_secs: 300,
             lan_api_enabled: false,
             lan_api_port: 17390,
+            auto_check_updates: false,
         }
     }
 }
@@ -246,6 +250,7 @@ pub struct PowerCapabilitiesSummary {
 #[serde(rename_all = "camelCase")]
 pub struct SystemOverview {
     pub app_version: String,
+    pub app_install_mode: String,
     pub computer_name: String,
     pub os_product_name: String,
     pub os_display_version: String,

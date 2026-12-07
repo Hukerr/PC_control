@@ -27,7 +27,9 @@
     <div class="min-w-0">
       <div class="flex items-center gap-1.5">
         <span class="truncate text-[14.5px] font-semibold tracking-tight text-ink">WinDeck</span>
-        <span class="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-accent">v2</span>
+        <span class="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-accent">
+          v{appStore.overview?.appVersion ?? '0.1.3'}
+        </span>
       </div>
       <div class="truncate text-[11px] text-ink-subtle">轻量全功能本地控制中心</div>
     </div>
@@ -66,6 +68,11 @@
                   : 'text-ink-subtle group-hover:text-ink shrink-0 transition-transform duration-150 group-hover:translate-x-[1px]'}
               />
               <span class="flex-1 truncate">{mod.label}</span>
+              {#if mod.id === 'settings' && appStore.lastUpdateCheck?.hasUpdate}
+                <span class="rounded-full bg-accent px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-accent-ink">
+                  新版
+                </span>
+              {/if}
             </button>
           {/each}
         </div>

@@ -31,6 +31,7 @@ export interface AppSettings {
   elevationTtlSecs: number;
   lanApiEnabled: boolean;
   lanApiPort: number;
+  autoCheckUpdates: boolean;
 }
 
 export interface ActionSpec {
@@ -102,6 +103,7 @@ export interface PowerCapabilitiesSummary {
 
 export interface SystemOverview {
   appVersion: string;
+  appInstallMode: 'portable' | 'nsis' | string;
   computerName: string;
   osProductName: string;
   osDisplayVersion: string;
