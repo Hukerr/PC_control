@@ -1,0 +1,321 @@
+use std::sync::atomic::Ordering;
+
+use serde_json::json;
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::window::Color;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+
+use crate::core::system_info;
+use crate::core::types::KeepAwakeMode;
+use crate::core::win_util;
+use crate::AppState;
+
+/// Lean Chromium/WebView2 runtime flags: strips background telemetry, component updates,
+/// extensions, translation, SmartScreen overhead, and media router when the UI window opens.
+const LEAN_WEBVIEW2_ARGS: &str = "\
+--disable-background-networking \
+--disable-component-update \
+--disable-default-apps \
+--disable-domain-reliability \
+--disable-extensions \
+--disable-sync \
+--disable-translate \
+--metrics-recording-only \
+--no-first-run \
+--no-default-browser-check \
+--disable-features=msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication";
+
+/// Trims SQLite WAL/page-cache and releases idle OS working-set pages (keeps tray resident tiny).
+pub fn reclaim_idle_memory(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.engine.store().shrink_memory();
+    win_util::trim_process_memory();
+}
+
+fn prefers_light_window(theme: &str) -> bool {
+    if theme == "light" {
+        return true;
+    }
+    if theme == "dark" {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use crate::core::types::RegHive;
+        win_util::reg::read_dword(
+            RegHive::Hkcu,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme",
+            false,
+        )
+        .map(|v| v != 0)
+        .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub const MAIN_WINDOW_LABEL: &str = "main";
+const TRAY_ID: &str = "pc-control-tray";
+
+pub struct TrayHandles {
+    awake_off: CheckMenuItem<Wry>,
+    awake_sys: CheckMenuItem<Wry>,
+    awake_disp: CheckMenuItem<Wry>,
+}
+
+impl TrayHandles {
+    pub fn sync_keep_awake(&self, mode: KeepAwakeMode) {
+        let _ = self.awake_off.set_checked(mode == KeepAwakeMode::Off);
+        let _ = self.awake_sys.set_checked(mode == KeepAwakeMode::SystemOnly);
+        let _ = self
+            .awake_disp
+            .set_checked(mode == KeepAwakeMode::SystemAndDisplay);
+    }
+}
+
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
+    let open_item = MenuItem::with_id(app, "open", "打开控制中心", true, None::<&str>)?;
+    let release_item = MenuItem::with_id(
+        app,
+        "release_window",
+        "转入纯托盘（释放窗口内存）",
+        true,
+        None::<&str>,
+    )?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+
+    let awake_off = CheckMenuItem::with_id(
+        app,
+        "awake_off",
+        "防休眠：关闭",
+        true,
+        true,
+        None::<&str>,
+    )?;
+    let awake_sys = CheckMenuItem::with_id(
+        app,
+        "awake_sys",
+        "防休眠：保持系统唤醒（允许熄屏）",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let awake_disp = CheckMenuItem::with_id(
+        app,
+        "awake_disp",
+        "防休眠：保持系统与屏幕常亮",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let scene_daily = MenuItem::with_id(app, "scene_daily", "场景：日常办公", true, None::<&str>)?;
+    let scene_gaming = MenuItem::with_id(app, "scene_gaming", "场景：游戏全力", true, None::<&str>)?;
+    let scene_remote = MenuItem::with_id(app, "scene_remote", "场景：远程无人值守", true, None::<&str>)?;
+    let scene_download = MenuItem::with_id(app, "scene_download", "场景：夜间挂机下载", true, None::<&str>)?;
+    let sep_scene = PredefinedMenuItem::separator(app)?;
+
+    let lock_item = MenuItem::with_id(
+        app,
+        "lock_elevation",
+        "立即锁定管理员授权",
+        true,
+        None::<&str>,
+    )?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "完全退出 PC Control", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &release_item,
+            &sep1,
+            &awake_off,
+            &awake_sys,
+            &awake_disp,
+            &sep2,
+            &scene_daily,
+            &scene_gaming,
+            &scene_remote,
+            &scene_download,
+            &sep_scene,
+            &lock_item,
+            &sep3,
+            &quit_item,
+        ],
+    )?;
+
+    let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip("PC Control — 系统控制中心（低占用托盘常驻）")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = ensure_main_window(tray.app_handle());
+            }
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => {
+                let _ = ensure_main_window(app);
+            }
+            "release_window" => {
+                release_main_window(app);
+            }
+            "awake_off" => apply_tray_awake(app, KeepAwakeMode::Off),
+            "awake_sys" => apply_tray_awake(app, KeepAwakeMode::SystemOnly),
+            "awake_disp" => apply_tray_awake(app, KeepAwakeMode::SystemAndDisplay),
+            "scene_daily" => apply_tray_scene(app, "builtin_daily"),
+            "scene_gaming" => apply_tray_scene(app, "builtin_gaming"),
+            "scene_remote" => apply_tray_scene(app, "builtin_remote"),
+            "scene_download" => apply_tray_scene(app, "builtin_download"),
+            "lock_elevation" => {
+                let state = app.state::<AppState>();
+                let _ = state.elevation.lock();
+            }
+            "quit" => {
+                request_full_exit(app);
+            }
+            _ => {}
+        })
+        .build(app)?;
+
+    Ok(TrayHandles {
+        awake_off,
+        awake_sys,
+        awake_disp,
+    })
+}
+
+fn apply_tray_scene(app: &AppHandle, profile_id: &str) {
+    let app_clone = app.clone();
+    let pid = profile_id.to_string();
+    std::thread::spawn(move || {
+        let state = app_clone.state::<AppState>();
+        let _ = state
+            .engine
+            .execute_action("profile.apply", &json!({ "id": pid }));
+        let guard = state.tray.lock();
+        if let Some(handles) = guard.as_ref() {
+            handles.sync_keep_awake(state.engine.keep_awake_mode());
+        }
+    });
+}
+
+fn apply_tray_awake(app: &AppHandle, mode: KeepAwakeMode) {
+    let state = app.state::<AppState>();
+    let _ = state
+        .engine
+        .execute_action("power.keep_awake.set", &json!({ "mode": mode.as_str() }));
+    let guard = state.tray.lock();
+    if let Some(handles) = guard.as_ref() {
+        handles.sync_keep_awake(state.engine.keep_awake_mode());
+    }
+}
+
+/// Shows the existing main window or creates a brand-new WebView2 instance on demand.
+pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let theme = app
+        .state::<AppState>()
+        .engine
+        .get_settings()
+        .map(|s| s.theme)
+        .unwrap_or_else(|_| "system".into());
+    let bg_color = if prefers_light_window(&theme) {
+        Color(242, 245, 250, 255)
+    } else {
+        Color(12, 16, 22, 255)
+    };
+
+    let win = WebviewWindowBuilder::new(
+        app,
+        MAIN_WINDOW_LABEL,
+        WebviewUrl::App("index.html".into()),
+    )
+    .title("PC Control — 系统控制中心")
+    .inner_size(1220.0, 790.0)
+    .min_inner_size(900.0, 600.0)
+    .background_color(bg_color)
+    .additional_browser_args(LEAN_WEBVIEW2_ARGS)
+    .center()
+    .resizable(true)
+    .visible(true)
+    .build()?;
+
+    let handle_for_event = app.clone();
+    win.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            let state = handle_for_event.state::<AppState>();
+            if state.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            let settings = state.engine.get_settings().unwrap_or_default();
+            if settings.close_to_tray {
+                if !settings.destroy_webview_on_close {
+                    // Instant re-show mode: hide without destroying WebView2, still trim idle pages.
+                    api.prevent_close();
+                    if let Some(w) = handle_for_event.get_webview_window(MAIN_WINDOW_LABEL) {
+                        let _ = w.hide();
+                    }
+                    reclaim_idle_memory(&handle_for_event);
+                }
+                // When destroy_webview_on_close == true (default), allow the window to
+                // close and release WebView2 memory completely; RunEvent::ExitRequested
+                // keeps the pure Rust tray process running.
+            } else {
+                request_full_exit(&handle_for_event);
+            }
+        }
+        WindowEvent::Destroyed => {
+            // Reclaim SQLite caches & Rust host working set once WebView2 releases cleanly.
+            let h = handle_for_event.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                if h.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+                    reclaim_idle_memory(&h);
+                }
+            });
+        }
+        _ => {}
+    });
+
+    let _ = win.set_focus();
+    Ok(())
+}
+
+/// Explicitly destroys the WebView2 window to return to minimal Rust-only tray footprint.
+pub fn release_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = win.destroy();
+    }
+    reclaim_idle_memory(app);
+}
+
+/// Clean shutdown: clears keep-awake, locks/terminates any active elevated worker, exits.
+pub fn request_full_exit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.quitting.store(true, Ordering::SeqCst);
+    let _ = system_info::apply_keep_awake(KeepAwakeMode::Off);
+    let _ = state.elevation.lock();
+    app.exit(0);
+}

@@ -1,0 +1,2123 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLevel {
+    Safe,
+    Elevated,
+    High,
+}
+
+impl RiskLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::Elevated => "elevated",
+            Self::High => "high",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "elevated" => Self::Elevated,
+            "high" => Self::High,
+            _ => Self::Safe,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElevationMode {
+    /// Keep the elevated worker alive for a short sliding idle window (default 300s).
+    Window,
+    /// Terminate the elevated worker immediately after executing a single action.
+    Single,
+}
+
+impl Default for ElevationMode {
+    fn default() -> Self {
+        Self::Window
+    }
+}
+
+impl ElevationMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Single => "single",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "single" => Self::Single,
+            _ => Self::Window,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElevationStatus {
+    pub active: bool,
+    pub is_self_elevated: bool,
+    pub mode: ElevationMode,
+    pub ttl_secs: u64,
+    pub remaining_secs: u64,
+    pub worker_pid: Option<u32>,
+    pub actions_executed: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepAwakeMode {
+    Off,
+    SystemOnly,
+    SystemAndDisplay,
+}
+
+impl Default for KeepAwakeMode {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
+impl KeepAwakeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::SystemOnly => "system_only",
+            Self::SystemAndDisplay => "system_and_display",
+        }
+    }
+
+    pub fn from_str_checked(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "system_only" => Some(Self::SystemOnly),
+            "system_and_display" => Some(Self::SystemAndDisplay),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "关闭",
+            Self::SystemOnly => "保持唤醒（允许息屏）",
+            Self::SystemAndDisplay => "屏幕常亮",
+        }
+    }
+}
+
+fn default_ui_mode() -> String {
+    "simple".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    /// "system" | "light" | "dark"
+    pub theme: String,
+    /// "simple" | "expert" — controls beginner-friendly vs full technical UI across modules.
+    #[serde(default = "default_ui_mode")]
+    pub ui_mode: String,
+    /// When closing the main window, keep running in system tray.
+    pub close_to_tray: bool,
+    /// Destroy the WebView2 instance when closing to tray so only ~10 MB Rust remains resident.
+    pub destroy_webview_on_close: bool,
+    /// UAC elevation worker lifecycle mode.
+    pub elevation_mode: ElevationMode,
+    /// Idle timeout (seconds) for short-lived elevation window (60..=1800, default 300).
+    pub elevation_ttl_secs: u64,
+    /// Reserved for future optional axum LAN Web API (always disabled in Phase 0).
+    pub lan_api_enabled: bool,
+    pub lan_api_port: u16,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "system".to_string(),
+            ui_mode: "simple".to_string(),
+            close_to_tray: true,
+            destroy_webview_on_close: true,
+            elevation_mode: ElevationMode::Window,
+            elevation_ttl_secs: 300,
+            lan_api_enabled: false,
+            lan_api_port: 17390,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionSpec {
+    pub id: String,
+    pub module: String,
+    pub title: String,
+    pub description: String,
+    pub risk: RiskLevel,
+    pub requires_elevation: bool,
+    pub reversible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionPreview {
+    pub action_id: String,
+    pub title: String,
+    pub summary: String,
+    pub requires_elevation: bool,
+    pub risk: RiskLevel,
+    pub before: Value,
+    pub after: Value,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionResult {
+    pub audit_id: String,
+    pub snapshot_id: Option<String>,
+    pub action_id: String,
+    pub status: String,
+    pub message: String,
+    pub elevated: bool,
+    pub before: Value,
+    pub after: Value,
+    pub rollback_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub module: String,
+    pub action_id: String,
+    pub title: String,
+    pub risk: RiskLevel,
+    pub elevated: bool,
+    pub status: String,
+    pub summary: String,
+    pub before_json: String,
+    pub after_json: String,
+    pub snapshot_id: Option<String>,
+    pub rolled_back: bool,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotRecord {
+    pub id: String,
+    pub created_at: String,
+    pub module: String,
+    pub action_id: String,
+    pub title: String,
+    pub payload_json: String,
+    pub restored_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupCounts {
+    pub hkcu_run: u32,
+    pub hklm_run: u32,
+    pub hklm_run_wow64: u32,
+    pub total_registry_run: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerCapabilitiesSummary {
+    pub supports_s3: bool,
+    pub supports_hibernate: bool,
+    pub hiber_file_present: bool,
+    pub fast_startup_enabled: Option<bool>,
+    pub has_battery: bool,
+    pub supports_s0_modern_standby: bool,
+    pub rdp_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemOverview {
+    pub computer_name: String,
+    pub os_product_name: String,
+    pub os_display_version: String,
+    pub os_build: String,
+    pub board_vendor: String,
+    pub board_product: String,
+    pub cpu_name: String,
+    pub uptime_secs: u64,
+    pub memory_total_bytes: u64,
+    pub memory_used_bytes: u64,
+    pub memory_load_percent: u32,
+    pub app_working_set_bytes: u64,
+    pub is_process_elevated: bool,
+    pub keep_awake_mode: KeepAwakeMode,
+    pub power: PowerCapabilitiesSummary,
+    pub startup_counts: StartupCounts,
+    pub db_path: String,
+    pub db_size_bytes: u64,
+    pub audit_count: u64,
+    pub snapshot_count: u64,
+    pub sandbox_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbStats {
+    pub path: String,
+    pub size_bytes: u64,
+    pub audit_count: u64,
+    pub snapshot_count: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeToolId {
+    TaskManager,
+    TaskScheduler,
+    Services,
+    DeviceManager,
+    DiskManagement,
+    EventViewer,
+    ResourceMonitor,
+    GroupPolicy,
+    RegistryEditor,
+    PowerOptions,
+    NetworkAdapters,
+    Firewall,
+    SystemProperties,
+    EnvironmentVariables,
+    SoundSettings,
+    DisplaySettings,
+    WindowsUpdate,
+    BluetoothSettings,
+    StartupFolderUser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegHive {
+    Hkcu,
+    Hklm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupSource {
+    HkcuRun,
+    HkcuRunOnce,
+    HklmRun,
+    HklmRunOnce,
+    HklmRunWow64,
+    HklmRunOnceWow64,
+    FolderUser,
+    FolderCommon,
+    ScheduledTask,
+    UwpTask,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupItem {
+    pub id: String,
+    pub name: String,
+    /// Human-friendly display title (cleaned of hashes/GUIDs + exe ProductName / CN aliases).
+    pub display_name: String,
+    /// Plain-Chinese one-line explanation of what this startup entry does.
+    pub friendly_desc: String,
+    /// "app" | "updater" | "hardware" | "system"
+    pub category: String,
+    /// "safe_to_disable" | "recommend_disable" | "recommend_keep" | "neutral"
+    pub advice: String,
+    pub advice_label: String,
+    pub source: StartupSource,
+    pub source_label: String,
+    pub command: String,
+    pub target_path: Option<String>,
+    pub target_exists: bool,
+    pub enabled: bool,
+    pub requires_elevation: bool,
+    pub location: String,
+    pub publisher_or_author: Option<String>,
+    pub trigger_info: Option<String>,
+    pub delay: Option<String>,
+    pub run_elevated: bool,
+    pub is_system_task: bool,
+    pub can_toggle: bool,
+    pub can_delete: bool,
+    /// Registry value name, folder file name, full scheduled task path, or UWP key path.
+    pub raw_key: String,
+    pub raw_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupInventory {
+    pub items: Vec<StartupItem>,
+    pub total_count: usize,
+    pub enabled_count: usize,
+    pub disabled_count: usize,
+    pub broken_count: usize,
+    pub hidden_system_tasks_count: usize,
+    pub by_source: std::collections::HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerPlanInfo {
+    pub guid: String,
+    pub name: String,
+    pub active: bool,
+    pub is_ultimate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerAcSettings {
+    pub video_idle_secs: u32,
+    pub standby_idle_secs: u32,
+    pub hibernate_idle_secs: u32,
+    pub disk_idle_secs: u32,
+    /// 0 = disable, 1 = enable, 2 = important wake timers only
+    pub rtc_wake: u32,
+    pub cpu_min_pct: u32,
+    pub cpu_max_pct: u32,
+    /// 0 = disabled, 1 = enabled
+    pub usb_selective_suspend: u32,
+    /// 0 = off, 1 = moderate power savings, 2 = maximum power savings
+    pub pcie_aspm: u32,
+    /// 0 = nothing, 1 = sleep, 2 = hibernate, 3 = shut down, 4 = turn off display
+    pub power_button_action: u32,
+    pub sleep_button_action: u32,
+    /// 0 = no password on wakeup, 1 = require password
+    pub console_lock_on_wake: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeDeviceInfo {
+    pub name: String,
+    pub armed: bool,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerDiagnostics {
+    pub last_wake: String,
+    pub wake_timers: String,
+    pub requests: String,
+    pub requests_elevated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerStateSnapshot {
+    pub plans: Vec<PowerPlanInfo>,
+    pub active_plan_guid: String,
+    pub active_plan_name: String,
+    pub has_ultimate_plan: bool,
+    pub ac: PowerAcSettings,
+    pub caps: PowerCapabilitiesSummary,
+    pub hiber_file_bytes: Option<u64>,
+    /// "full" | "reduced" | "unknown"
+    pub hiber_file_mode: String,
+    pub keep_awake_mode: KeepAwakeMode,
+    pub wake_devices: Vec<WakeDeviceInfo>,
+    pub diagnostics: PowerDiagnostics,
+    pub unsupported_notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledActionKind {
+    Shutdown,
+    Restart,
+    Sleep,
+    Hibernate,
+    DisplayOff,
+    WakeOnly,
+}
+
+impl ScheduledActionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shutdown => "shutdown",
+            Self::Restart => "restart",
+            Self::Sleep => "sleep",
+            Self::Hibernate => "hibernate",
+            Self::DisplayOff => "display_off",
+            Self::WakeOnly => "wake_only",
+        }
+    }
+
+    pub fn from_str_checked(s: &str) -> Option<Self> {
+        match s {
+            "shutdown" => Some(Self::Shutdown),
+            "restart" => Some(Self::Restart),
+            "sleep" => Some(Self::Sleep),
+            "hibernate" => Some(Self::Hibernate),
+            "display_off" => Some(Self::DisplayOff),
+            "wake_only" => Some(Self::WakeOnly),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shutdown => "定时关机",
+            Self::Restart => "定时重启",
+            Self::Sleep => "定时睡眠 (S3)",
+            Self::Hibernate => "定时休眠 (S4)",
+            Self::DisplayOff => "定时熄屏",
+            Self::WakeOnly => "定时唤醒 (S3/S4)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedScheduleTask {
+    pub name: String,
+    pub full_path: String,
+    pub enabled: bool,
+    pub state: String,
+    pub description: String,
+    pub trigger_summary: String,
+    pub wake_to_run: bool,
+    pub run_only_if_idle: bool,
+    pub next_run_time: Option<String>,
+    pub last_run_time: Option<String>,
+    pub last_task_result: Option<i64>,
+    pub action_command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPowerCountdown {
+    pub action: String,
+    pub label: String,
+    pub target_epoch_secs: u64,
+    pub remaining_secs: u64,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NicWolStatus {
+    pub name: String,
+    pub description: String,
+    pub status: String,
+    pub mac_address: String,
+    pub link_speed: String,
+    pub ipv4: Vec<String>,
+    pub wake_armed: bool,
+    pub magic_packet: Option<String>,
+    pub magic_packet_s5: Option<String>,
+    pub wake_on_pattern: Option<String>,
+    pub eee: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WolReadinessAudit {
+    pub board_label: String,
+    pub fast_startup_enabled: Option<bool>,
+    pub rtc_wake_ac: u32,
+    pub hibernate_enabled: bool,
+    pub supports_s3: bool,
+    pub nics: Vec<NicWolStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleStateSnapshot {
+    pub tasks: Vec<ManagedScheduleTask>,
+    pub pending_countdown: Option<PendingPowerCountdown>,
+    pub wol: WolReadinessAudit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstantPowerAction {
+    Lock,
+    DisplayOff,
+    Sleep,
+    Hibernate,
+    SignOut,
+    Shutdown,
+    Restart,
+    RestartUefi,
+    RestartRecovery,
+    CancelShutdown,
+}
+
+/// Strict allowlist of elevated operations accepted by the `--elevated-worker` process.
+/// Arbitrary shell commands are intentionally forbidden.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ElevatedCommand {
+    Ping,
+    /// Write or restore a `StartupApproved` binary entry under HKLM.
+    SetHklmStartupApproved {
+        subkey: String,
+        value_name: String,
+        bytes_hex: Option<String>,
+    },
+    /// Write or delete a value under HKLM `Run` / `RunOnce` (64-bit or WOW6432Node).
+    SetHklmRunValue {
+        subkey: String,
+        wow64_32: bool,
+        value_name: String,
+        value: Option<String>,
+        is_expand_sz: bool,
+    },
+    /// Remove or restore a file strictly inside `%ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup`.
+    ManageCommonStartupFile {
+        file_name: String,
+        restore_bytes_hex: Option<String>,
+    },
+    /// Enable, disable, delete, run, export XML, or register from XML a Windows Scheduled Task.
+    ScheduledTaskOp {
+        op: String,
+        task_path: String,
+        xml_content: Option<String>,
+    },
+    /// Enable/disable hibernate (`powercfg /h on|off`) and optional type (`full` | `reduced`).
+    SetHibernate {
+        enabled: bool,
+        mode: Option<String>,
+    },
+    /// Toggle Windows Fast Startup (`HiberbootEnabled`).
+    SetFastStartup {
+        enabled: bool,
+    },
+    /// Toggle wake permission for a verified wake-programmable hardware device.
+    SetDeviceWake {
+        device_name: String,
+        enabled: bool,
+    },
+    /// Write a PowerProf AC value index on a validated GUID scheme/subgroup/setting.
+    SetPowerAcValue {
+        scheme_guid: String,
+        subgroup_guid: String,
+        setting_guid: String,
+        value: u32,
+    },
+    /// Duplicate or delete Ultimate Performance scheme.
+    PowerSchemeOp {
+        op: String,
+        guid: String,
+    },
+    /// Read elevated `powercfg /requests` diagnostic output.
+    QueryPowerRequests,
+    /// Execute a whitelisted `shutdown.exe` operation (e.g. `/r /fw` into UEFI BIOS).
+    ShutdownOp {
+        mode: String,
+        delay_secs: u32,
+        force: bool,
+    },
+    /// Create a Windows System Restore Point with a sanitized description.
+    CreateRestorePoint {
+        description: String,
+    },
+    /// Module D: Start, stop, restart, or change start mode of a validated non-protected Windows service.
+    ServiceOp {
+        name: String,
+        op: String,
+        start_mode: Option<String>,
+    },
+    /// Module E: Enable or disable a validated network adapter.
+    NetAdapterToggle {
+        name: String,
+        enabled: bool,
+    },
+    /// Module E: Set IPv4 DNS to DHCP or validated static IPv4 addresses.
+    NetDnsSet {
+        interface_alias: String,
+        mode: String,
+        servers: Vec<String>,
+    },
+    /// Module E: Overwrite strictly `%SystemRoot%\System32\drivers\etc\hosts`.
+    NetHostsWrite {
+        content: String,
+    },
+    /// Module E: Terminate a non-protected process PID occupying a network port.
+    KillProcess {
+        pid: u32,
+    },
+    /// Module E: Toggle Windows Remote Desktop (`fDenyTSConnections` + built-in firewall group).
+    SetRdpEnabled {
+        enabled: bool,
+    },
+    /// Module E: Add or remove a `PCControl_`-prefixed Windows Firewall inbound allow rule.
+    FirewallQuickRule {
+        name: String,
+        port: u16,
+        protocol: String,
+        action: String,
+    },
+    /// Module E: Set a whitelisted NIC advanced WOL/EEE registry property (`0` or `1`).
+    SetNicWolProperty {
+        interface_alias: String,
+        keyword: String,
+        value: String,
+    },
+    /// Module H: Update machine-wide `HKLM\...\Environment\Path` (`REG_EXPAND_SZ`).
+    SetSystemPath {
+        value: String,
+    },
+    /// Module H: Clean a strictly whitelisted elevated cache directory (`windows_temp` | `wu_cache` | `delivery_opt` | `wer_programdata`).
+    CleanStorageTarget {
+        target: String,
+    },
+    /// Module H: Create, update, or delete a system environment variable under `HKLM\...\Environment`.
+    SetSystemEnvVar {
+        name: String,
+        value: Option<String>,
+        is_expand_sz: bool,
+    },
+    /// Module H: Soft-disable (`LegacyDisable`) or re-enable a validated HKLM Explorer context menu key.
+    ContextMenuOp {
+        subkey: String,
+        enabled: bool,
+    },
+    /// Module B: Apply or lift Windows 11 EcoQoS background throttling on a non-protected process PID.
+    SetProcessEcoQos {
+        pid: u32,
+        enabled: bool,
+    },
+    /// Module C: Configure NTP server, force resync, repair `w32time`, or reset to Windows default.
+    TimeSyncOp {
+        op: String,
+        server: Option<String>,
+    },
+    /// Module E: Run a whitelisted network repair (`dhcp_renew` | `winsock_reset` | `ip_reset`).
+    NetworkRepairOp {
+        op: String,
+    },
+    /// Module K: Delete a verified unused `oem*.inf` package from Windows DriverStore.
+    DriverStoreDelete {
+        published_name: String,
+    },
+    /// Module K: Enable or disable a validated Windows Optional Feature via DISM.
+    WindowsFeatureToggle {
+        feature_name: String,
+        enable: bool,
+    },
+    /// Module K: Run a validated WinGet operation (`upgrade` | `uninstall` | `install`).
+    WingetOp {
+        op: String,
+        package_id: String,
+    },
+    /// Module L: Trigger SSD TRIM / optimize on a validated single drive letter.
+    DiskTrim {
+        drive_letter: String,
+    },
+    /// Module L: Purge Windows Standby Memory List on demand (`NtSetSystemInformation`).
+    PurgeStandbyMemory,
+    /// Module G: Add or remove a certificate strictly inside `LocalMachine\Disallowed`.
+    CertDisallowedOp {
+        op: String,
+        thumbprint: Option<String>,
+        cert_base64: Option<String>,
+    },
+    /// Module G: Apply a strictly whitelisted security / update / Defender exclusion setting.
+    SetSecurityPolicy {
+        key: String,
+        value: serde_json::Value,
+    },
+    /// Module H: Run a strictly whitelisted Windows health/repair command (DISM / SFC / WinSxS / WU reset).
+    SystemRepairOp {
+        op: String,
+    },
+    /// Module K: Remove a validated non-core UWP Appx package.
+    UwpRemove {
+        package_full_name: String,
+        all_users: bool,
+    },
+    /// Module K: Export all installed third-party drivers via `pnputil /export-driver * <dest_dir>`.
+    DriverStoreExport {
+        dest_dir: String,
+    },
+    /// Module H: Apply a strictly whitelisted machine-wide performance/graphics registry tweak (HAGS / MPO).
+    SetSystemTweak {
+        key: String,
+        value: serde_json::Value,
+    },
+}
+
+// ==================== Module D: Services & Task Scheduler ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceEntry {
+    pub name: String,
+    pub display_name: String,
+    pub friendly_desc: String,
+    /// "third_party" | "microsoft"
+    pub vendor_group: String,
+    /// "Running" | "Stopped" | "Paused" | other
+    pub state: String,
+    /// "auto" | "delayed" | "manual" | "disabled"
+    pub start_mode: String,
+    pub path_name: String,
+    pub start_name: String,
+    pub pid: u32,
+    pub protected: bool,
+    /// "recommend_keep" | "safe_to_manual" | "recommend_disable" | "neutral"
+    pub advice: String,
+    pub advice_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskEntry {
+    pub name: String,
+    pub task_path: String,
+    pub full_path: String,
+    /// "pccontrol" | "third_party" | "microsoft"
+    pub group: String,
+    pub enabled: bool,
+    pub state: String,
+    pub description: String,
+    pub friendly_desc: String,
+    pub author: String,
+    pub trigger_summary: String,
+    pub next_run_time: Option<String>,
+    pub last_run_time: Option<String>,
+    pub last_task_result: Option<i64>,
+    pub action_command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServicesSnapshot {
+    pub services: Vec<ServiceEntry>,
+    pub total_services: usize,
+    pub running_third_party: usize,
+    pub hidden_microsoft_services: usize,
+    pub tasks: Vec<ScheduledTaskEntry>,
+    pub hidden_microsoft_tasks: usize,
+}
+
+// ==================== Module E: Network & Remote ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetAdapterInfo {
+    pub name: String,
+    pub description: String,
+    pub friendly_type: String,
+    pub status: String,
+    pub enabled: bool,
+    pub mac_address: String,
+    pub link_speed: String,
+    pub if_index: u32,
+    pub ipv4: Vec<String>,
+    pub gateway: Vec<String>,
+    pub dns_servers: Vec<String>,
+    pub dns_is_dhcp: bool,
+    pub wake_armed: bool,
+    pub magic_packet: Option<String>,
+    pub magic_packet_s5: Option<String>,
+    pub wake_on_pattern: Option<String>,
+    pub eee: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemProxyInfo {
+    pub enabled: bool,
+    pub server: String,
+    pub override_list: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostsRuleLine {
+    pub ip: String,
+    pub host: String,
+    pub comment: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostsGroup {
+    pub name: String,
+    pub rules: Vec<HostsRuleLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostsInfo {
+    pub path: String,
+    pub raw_content: String,
+    pub groups: Vec<HostsGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortEntry {
+    pub protocol: String,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub state: String,
+    pub pid: u32,
+    pub process_name: String,
+    pub exe_path: Option<String>,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallRuleInfo {
+    pub name: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub protocol: String,
+    pub local_port: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallSummary {
+    pub domain_enabled: Option<bool>,
+    pub private_enabled: Option<bool>,
+    pub public_enabled: Option<bool>,
+    pub managed_rules: Vec<FirewallRuleInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WolTarget {
+    pub id: String,
+    pub name: String,
+    pub mac: String,
+    pub broadcast: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkSnapshot {
+    pub adapters: Vec<NetAdapterInfo>,
+    pub proxy: SystemProxyInfo,
+    pub hosts: HostsInfo,
+    pub ports: Vec<PortEntry>,
+    pub rdp_enabled: bool,
+    pub rdp_port: u32,
+    pub firewall: FirewallSummary,
+    pub bluetooth_status: String,
+    pub bluetooth_devices: usize,
+    pub wol_targets: Vec<WolTarget>,
+}
+
+// ==================== Module F: Display & Audio ====================
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTargetSignal {
+    #[serde(default)]
+    pub pixel_rate: u64,
+    #[serde(default)]
+    pub hsync_num: u32,
+    #[serde(default)]
+    pub hsync_den: u32,
+    #[serde(default)]
+    pub vsync_num: u32,
+    #[serde(default)]
+    pub vsync_den: u32,
+    #[serde(default)]
+    pub active_cx: u32,
+    #[serde(default)]
+    pub active_cy: u32,
+    #[serde(default)]
+    pub total_cx: u32,
+    #[serde(default)]
+    pub total_cy: u32,
+    #[serde(default)]
+    pub video_standard: u32,
+    #[serde(default)]
+    pub scan_line_ordering: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayModeOption {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    /// Stable hardware identity across disable/re-enable and reboot (`monitorDevicePath`, or fallback).
+    #[serde(default)]
+    pub monitor_key: String,
+    /// On-screen identification badge number (`1` = primary, `2..N` = active secondary, `0` = connected but disabled).
+    #[serde(default)]
+    pub display_number: u32,
+    pub device_name: String,
+    pub friendly_name: String,
+    #[serde(default)]
+    pub edid_name: String,
+    #[serde(default)]
+    pub output_tech: String,
+    #[serde(default)]
+    pub monitor_device_path: String,
+    #[serde(default)]
+    pub adapter_device_path: String,
+    #[serde(default)]
+    pub target_id: u32,
+    #[serde(default)]
+    pub source_id: u32,
+    pub adapter_name: String,
+    pub is_virtual: bool,
+    pub virtual_hint: Option<String>,
+    pub is_primary: bool,
+    pub attached: bool,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    #[serde(default)]
+    pub refresh_num: u32,
+    #[serde(default)]
+    pub refresh_den: u32,
+    /// Clockwise desktop rotation in degrees: `0 | 90 | 180 | 270`.
+    #[serde(default)]
+    pub rotation: u32,
+    #[serde(default)]
+    pub scaling: i32,
+    #[serde(default)]
+    pub scan_line_ordering: i32,
+    #[serde(default)]
+    pub preferred_width: u32,
+    #[serde(default)]
+    pub preferred_height: u32,
+    #[serde(default)]
+    pub clone_group: Option<u32>,
+    #[serde(default)]
+    pub target_signal: Option<SavedTargetSignal>,
+    pub pos_x: i32,
+    pub pos_y: i32,
+    pub available_modes: Vec<DisplayModeOption>,
+    pub ddc_supported: bool,
+    pub brightness: Option<u32>,
+    pub brightness_min: u32,
+    pub brightness_max: u32,
+    pub contrast: Option<u32>,
+    pub contrast_min: u32,
+    pub contrast_max: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayPresetEntry {
+    pub device_name: String,
+    pub friendly_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub pos_x: i32,
+    pub pos_y: i32,
+    pub is_primary: bool,
+    #[serde(default)]
+    pub monitor_key: String,
+    #[serde(default)]
+    pub monitor_device_path: String,
+    #[serde(default)]
+    pub adapter_device_path: String,
+    #[serde(default)]
+    pub target_id: u32,
+    #[serde(default)]
+    pub source_id: u32,
+    #[serde(default)]
+    pub edid_name: String,
+    #[serde(default)]
+    pub output_tech: String,
+    #[serde(default)]
+    pub display_number: u32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub refresh_num: u32,
+    #[serde(default)]
+    pub refresh_den: u32,
+    #[serde(default)]
+    pub rotation: u32,
+    #[serde(default)]
+    pub scaling: i32,
+    #[serde(default)]
+    pub scan_line_ordering: i32,
+    #[serde(default)]
+    pub is_virtual: bool,
+    #[serde(default)]
+    pub clone_group: Option<u32>,
+    #[serde(default)]
+    pub target_signal: Option<SavedTargetSignal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayLayoutPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub note: String,
+    pub monitors: Vec<DisplayPresetEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub volume_pct: u32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioAppSession {
+    pub pid: u32,
+    pub session_key: String,
+    pub display_name: String,
+    pub process_name: String,
+    pub volume_pct: u32,
+    pub muted: bool,
+    pub is_system_sounds: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayAudioSnapshot {
+    pub monitors: Vec<MonitorInfo>,
+    pub presets: Vec<DisplayLayoutPreset>,
+    pub night_light_enabled: Option<bool>,
+    pub hdr_hint: String,
+    pub audio_outputs: Vec<AudioDeviceInfo>,
+    pub audio_inputs: Vec<AudioDeviceInfo>,
+    pub app_sessions: Vec<AudioAppSession>,
+}
+
+// ==================== Module H: System Tweaks & WSL2 ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathEntry {
+    pub raw: String,
+    pub expanded: String,
+    pub exists: bool,
+    pub is_duplicate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearanceTweaks {
+    pub classic_context_menu: bool,
+    pub show_file_extensions: bool,
+    pub show_hidden_files: bool,
+    pub app_light_theme: bool,
+    pub system_light_theme: bool,
+    pub taskbar_align_left: bool,
+    pub taskbar_end_task: bool,
+    #[serde(default)]
+    pub explorer_launch_to_pc: bool,
+    #[serde(default)]
+    pub explorer_full_path: bool,
+    #[serde(default)]
+    pub game_mode_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemPerfTweaks {
+    pub hags_enabled: bool,
+    pub mpo_disabled: bool,
+    pub vbs_enabled: Option<bool>,
+    pub hvci_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageItem {
+    pub id: String,
+    pub label: String,
+    pub friendly_desc: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub can_clean: bool,
+    pub needs_elevation: bool,
+    pub advice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WslDistro {
+    pub name: String,
+    pub state: String,
+    pub version: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WslConfigData {
+    pub memory: String,
+    pub processors: String,
+    pub swap: String,
+    pub auto_memory_reclaim: String,
+    pub networking_mode: String,
+    pub dns_tunneling: bool,
+    pub sparse_vhd: bool,
+    pub gui_applications: bool,
+    pub raw_content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WslSnapshot {
+    pub installed: bool,
+    pub distros: Vec<WslDistro>,
+    pub config_path: String,
+    pub config_exists: bool,
+    pub config: WslConfigData,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TweaksSnapshot {
+    pub user_path: Vec<PathEntry>,
+    pub system_path: Vec<PathEntry>,
+    pub appearance: AppearanceTweaks,
+    pub perf: SystemPerfTweaks,
+    pub storage: Vec<StorageItem>,
+    pub wsl: WslSnapshot,
+}
+
+// ==================== Module G: Security & Windows Update ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginSecurityInfo {
+    pub require_password_on_wake: bool,
+    pub screen_lock_timeout_secs: u32,
+    pub screen_saver_secure: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UacInfo {
+    /// 0 = never, 1 = notify no dim, 2 = default recommended, 3 = always notify
+    pub level: u8,
+    pub consent_prompt_admin: u32,
+    pub prompt_on_secure_desktop: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsUpdateInfo {
+    pub paused_until: Option<String>,
+    pub active_hours_start: u32,
+    pub active_hours_end: u32,
+    pub no_auto_reboot_with_users: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefenderInfo {
+    pub available: bool,
+    pub real_time_enabled: Option<bool>,
+    pub exclusion_paths: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyTweaks {
+    pub clipboard_history: bool,
+    pub advertising_id: bool,
+    pub start_recommendations: bool,
+    pub lock_screen_tips: bool,
+    pub windows_tips: bool,
+    pub game_bar_enabled: bool,
+    pub quiet_notifications: bool,
+    #[serde(default)]
+    pub bing_search_enabled: bool,
+    #[serde(default)]
+    pub copilot_enabled: bool,
+    #[serde(default)]
+    pub recall_enabled: bool,
+    #[serde(default)]
+    pub explorer_sync_ads: bool,
+    #[serde(default)]
+    pub settings_ads: bool,
+    #[serde(default)]
+    pub tailored_experiences: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityPolicyTweaks {
+    pub telemetry_minimal: bool,
+    pub device_metadata_blocked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecuritySnapshot {
+    pub login: LoginSecurityInfo,
+    pub uac: UacInfo,
+    pub windows_update: WindowsUpdateInfo,
+    pub defender: DefenderInfo,
+    pub privacy: PrivacyTweaks,
+    pub policy_tweaks: SecurityPolicyTweaks,
+}
+
+// ==================== Module I: Telemetry & Scene Profiles ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsageInfo {
+    pub drive: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub used_bytes: u64,
+    pub used_percent: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTelemetry {
+    pub cpu_usage_percent: u32,
+    pub logical_cores: u32,
+    pub memory_total_bytes: u64,
+    pub memory_used_bytes: u64,
+    pub memory_load_percent: u32,
+    pub disks: Vec<DiskUsageInfo>,
+    pub gpu_names: Vec<String>,
+    pub active_net_label: String,
+    pub active_net_speed: String,
+    pub active_net_ipv4: String,
+    pub active_power_plan: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneProfile {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub badge: String,
+    pub icon: String,
+    pub builtin: bool,
+    /// Optional power scheme hint: "balanced" | "high" | "saver" | explicit GUID
+    pub power_plan: Option<String>,
+    pub keep_awake: Option<KeepAwakeMode>,
+    pub video_idle_secs: Option<u32>,
+    pub standby_idle_secs: Option<u32>,
+    /// Optional Windows theme: "light" | "dark"
+    pub windows_theme: Option<String>,
+    /// Optional Win11 EcoQoS auto-throttling state
+    #[serde(default)]
+    pub ecoqos_auto: Option<bool>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardExtra {
+    pub telemetry: LiveTelemetry,
+    pub profiles: Vec<SceneProfile>,
+    pub last_applied_profile_id: Option<String>,
+    #[serde(default)]
+    pub favorites: Vec<FavoriteItem>,
+    #[serde(default)]
+    pub recent: Vec<HistoryItem>,
+    #[serde(default)]
+    pub external_tools: Vec<ExternalToolEntry>,
+    #[serde(default)]
+    pub ecoqos_active: bool,
+}
+
+// ==================== Module B+: EcoQoS Background Throttler ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EcoQosProcessItem {
+    pub pid: u32,
+    pub name: String,
+    pub working_set_bytes: u64,
+    pub throttled: bool,
+    pub whitelisted: bool,
+    pub is_protected: bool,
+    pub is_foreground: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EcoQosSnapshot {
+    pub auto_enabled: bool,
+    pub foreground_pid: Option<u32>,
+    pub foreground_name: Option<String>,
+    pub throttled_count: usize,
+    pub whitelist: Vec<String>,
+    pub processes: Vec<EcoQosProcessItem>,
+}
+
+// ==================== Module C+: NTP Time Sync ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NtpPresetServer {
+    pub host: String,
+    pub label: String,
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NtpProbeResult {
+    pub host: String,
+    pub label: String,
+    pub reachable: bool,
+    pub rtt_ms: Option<u32>,
+    pub offset_ms: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeSyncSnapshot {
+    pub current_server: String,
+    pub service_running: bool,
+    pub service_start_type: String,
+    pub local_time_iso: String,
+    pub status_summary: String,
+    pub raw_status: String,
+    pub presets: Vec<NtpPresetServer>,
+}
+
+// ==================== Module E+: Wi-Fi, DNS Bench, Public IP & Live Traffic ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiProfileSecret {
+    pub ssid: String,
+    pub auth: String,
+    pub cipher: String,
+    pub password: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsBenchResult {
+    pub label: String,
+    pub desc: String,
+    pub primary: String,
+    pub secondary: String,
+    pub reachable: bool,
+    pub avg_ms: Option<u32>,
+    pub min_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicIpInfo {
+    pub ip: String,
+    pub location: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NicTrafficCounter {
+    pub alias: String,
+    pub description: String,
+    pub in_octets: u64,
+    pub out_octets: u64,
+    pub link_speed_bps: u64,
+    pub is_up: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveNetConnection {
+    pub protocol: String,
+    pub local_addr: String,
+    pub remote_addr: String,
+    pub state: String,
+    pub pid: u32,
+    pub process_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficSample {
+    pub timestamp_ms: u64,
+    pub interfaces: Vec<NicTrafficCounter>,
+    pub connections: Vec<ActiveNetConnection>,
+}
+
+// ==================== Module H+: Full Env Vars & Context Menu ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvVarEntry {
+    pub name: String,
+    pub value: String,
+    pub expanded: String,
+    pub is_expand_sz: bool,
+    /// "user" | "system"
+    pub scope: String,
+    pub overrides_system: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMenuItem {
+    pub id: String,
+    /// "file" | "folder" | "background" | "drive" | "desktop" | "sendto" | "shellnew" | "winx"
+    pub group: String,
+    pub group_label: String,
+    pub label: String,
+    pub friendly_desc: String,
+    pub enabled: bool,
+    pub command: String,
+    pub location: String,
+    pub scope: String,
+    pub requires_elevation: bool,
+    pub is_system_builtin: bool,
+}
+
+// ==================== Module G+: Untrusted Cert Blocker ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisallowedCertInfo {
+    pub thumbprint: String,
+    pub subject: String,
+    pub friendly_publisher: String,
+    pub issuer: String,
+    pub not_after: String,
+    /// "machine" | "user"
+    pub scope: String,
+    pub cert_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileCertPreview {
+    pub path: String,
+    pub signed: bool,
+    pub status: String,
+    pub subject: String,
+    pub friendly_publisher: String,
+    pub issuer: String,
+    pub thumbprint: String,
+    pub not_after: String,
+    pub cert_base64: String,
+    pub is_microsoft_warning: bool,
+    pub already_blocked: bool,
+}
+
+// ==================== Module K: Software (WinGet), DriverStore, Features & Runtimes ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppItem {
+    pub name: String,
+    pub version: String,
+    pub publisher: String,
+    pub install_date: String,
+    pub install_location: String,
+    pub winget_id: Option<String>,
+    pub available_version: Option<String>,
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WingetUpgradeItem {
+    pub name: String,
+    pub id: String,
+    pub current_version: String,
+    pub available_version: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WingetSearchItem {
+    pub name: String,
+    pub id: String,
+    pub version: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverPackageItem {
+    pub published_name: String,
+    pub original_name: String,
+    pub provider: String,
+    pub class_name: String,
+    pub class_label: String,
+    pub version: String,
+    pub date: String,
+    pub is_in_use: bool,
+    pub active_devices: Vec<String>,
+    pub size_bytes: u64,
+    pub superseded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverStoreSnapshot {
+    pub drivers: Vec<DriverPackageItem>,
+    pub total_size_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub unused_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsOptionalFeature {
+    pub name: String,
+    pub label: String,
+    pub friendly_desc: String,
+    pub enabled: bool,
+    pub raw_state: String,
+    pub needs_reboot: bool,
+    pub safe_toggle: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeCheckItem {
+    pub id: String,
+    pub label: String,
+    pub category: String,
+    pub installed: bool,
+    pub version_detail: String,
+    pub friendly_desc: String,
+    pub winget_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeaturesRuntimesSnapshot {
+    pub features: Vec<WindowsOptionalFeature>,
+    pub runtimes: Vec<RuntimeCheckItem>,
+    pub winget_available: bool,
+}
+
+// ==================== Module L: Disk SMART, Space Analyzer, App Caches & Memory ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskSmartInfo {
+    pub friendly_name: String,
+    pub serial_masked: String,
+    pub serial_raw: String,
+    pub media_type: String,
+    pub bus_type: String,
+    pub health_status: String,
+    pub health_label: String,
+    pub size_bytes: u64,
+    pub temperature_c: Option<i32>,
+    pub wear_percent: Option<u32>,
+    pub remaining_life_percent: Option<u32>,
+    pub power_on_hours: Option<u64>,
+    pub read_errors: Option<u64>,
+    pub write_errors: Option<u64>,
+    pub friendly_desc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogicalVolumeTrimInfo {
+    pub drive_letter: String,
+    pub label: String,
+    pub file_system: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub used_percent: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskHealthSnapshot {
+    pub physical_disks: Vec<DiskSmartInfo>,
+    pub volumes: Vec<LogicalVolumeTrimInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceEntry {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub percent_of_parent: f32,
+    pub is_dir: bool,
+    pub extension: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceAnalysisResult {
+    pub root: String,
+    pub total_scanned_bytes: u64,
+    pub total_files: u64,
+    pub elapsed_ms: u64,
+    pub truncated: bool,
+    pub directories: Vec<SpaceEntry>,
+    pub largest_files: Vec<SpaceEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCacheItem {
+    pub id: String,
+    pub category: String,
+    pub label: String,
+    pub friendly_desc: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub exists: bool,
+    pub can_clean: bool,
+    pub needs_elevation: bool,
+    pub safe_default: bool,
+    pub advice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessMemoryItem {
+    pub pid: u32,
+    pub name: String,
+    pub working_set_bytes: u64,
+    pub private_bytes: u64,
+    pub share_percent: f32,
+    pub exe_path: Option<String>,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySnapshot {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    pub load_percent: u32,
+    pub commit_total_bytes: u64,
+    pub commit_limit_bytes: u64,
+    pub paged_pool_bytes: u64,
+    pub non_paged_pool_bytes: u64,
+    pub process_count: usize,
+    pub top_processes: Vec<ProcessMemoryItem>,
+}
+
+// ==================== Module M: File Locksmith, Window Manager, External Tools & UX ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockHolder {
+    pub pid: u32,
+    pub process_name: String,
+    pub app_name: String,
+    pub service_name: Option<String>,
+    pub app_type: String,
+    pub exe_path: Option<String>,
+    pub working_set_bytes: u64,
+    pub restartable: bool,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockReport {
+    pub target_path: String,
+    pub is_dir: bool,
+    pub scanned_files: usize,
+    pub holders: Vec<FileLockHolder>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedWindowInfo {
+    pub hwnd: isize,
+    pub title: String,
+    pub class_name: String,
+    pub pid: u32,
+    pub process_name: String,
+    pub visible: bool,
+    pub hidden_by_us: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+    pub topmost: bool,
+    pub click_through: bool,
+    pub borderless: bool,
+    pub opacity_pct: u8,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowManagerSnapshot {
+    pub windows: Vec<ManagedWindowInfo>,
+    pub screen_width: i32,
+    pub screen_height: i32,
+    pub hidden_by_us_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalToolEntry {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub exe_path: String,
+    pub args: String,
+    pub working_dir: String,
+    pub run_as_admin: bool,
+    pub exists: bool,
+    pub publisher: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExeMetaPreview {
+    pub path: String,
+    pub suggested_name: String,
+    pub description: String,
+    pub publisher: Option<String>,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteItem {
+    pub id: String,
+    pub route: String,
+    pub tab: Option<String>,
+    pub label: String,
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    pub route: String,
+    pub tab: Option<String>,
+    pub label: String,
+    pub visited_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigImportSummary {
+    pub imported_keys: Vec<String>,
+    pub profiles_count: usize,
+    pub message: String,
+}
+
+// ==================== Tier-1 Expansion: Repair, Crash Logs, Specs, UWP, Migration, Health, SpeedTest ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemRepairResult {
+    pub op: String,
+    pub label: String,
+    pub exit_code: i32,
+    pub elapsed_secs: u64,
+    pub summary: String,
+    pub output: String,
+    pub reboot_recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MinidumpFileInfo {
+    pub file_name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashEventEntry {
+    pub id: String,
+    pub timestamp: String,
+    /// "bsod" | "power" | "gpu_tdr" | "hardware" | "app"
+    pub category: String,
+    pub category_label: String,
+    pub event_id: u32,
+    pub source: String,
+    pub title: String,
+    pub stop_code: Option<String>,
+    pub stop_name: Option<String>,
+    pub suspected_module: Option<String>,
+    pub friendly_advice: String,
+    pub raw_message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashLogSnapshot {
+    pub days: u32,
+    pub minidump_dir: String,
+    pub dump_files: Vec<MinidumpFileInfo>,
+    pub events: Vec<CrashEventEntry>,
+    pub bsod_count: usize,
+    pub power_loss_count: usize,
+    pub gpu_reset_count: usize,
+    pub hardware_err_count: usize,
+    pub app_crash_count: usize,
+    pub summary_text: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RamModuleSpec {
+    pub slot: String,
+    pub manufacturer: String,
+    pub part_number: String,
+    pub capacity_bytes: u64,
+    pub speed_mhz: u32,
+    pub memory_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuSpecItem {
+    pub name: String,
+    pub driver_version: String,
+    pub driver_date: String,
+    pub vram_text: String,
+    pub resolution: String,
+    pub is_virtual: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorSpecItem {
+    pub manufacturer: String,
+    pub model: String,
+    pub year: Option<u32>,
+    pub resolution: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskSpecItem {
+    pub model: String,
+    pub size_bytes: u64,
+    pub interface_type: String,
+    pub media_type: String,
+    pub firmware: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NicSpecItem {
+    pub name: String,
+    pub description: String,
+    pub mac_address: String,
+    pub speed_label: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareSpecSheet {
+    pub generated_at: String,
+    pub computer_name: String,
+    pub os_name: String,
+    pub os_version: String,
+    pub os_build: String,
+    pub os_arch: String,
+    pub install_date: String,
+    pub cpu_name: String,
+    pub cpu_cores: u32,
+    pub cpu_threads: u32,
+    pub cpu_max_mhz: u32,
+    pub board_vendor: String,
+    pub board_product: String,
+    pub bios_vendor: String,
+    pub bios_version: String,
+    pub bios_date: String,
+    pub total_ram_bytes: u64,
+    pub ram_modules: Vec<RamModuleSpec>,
+    pub gpus: Vec<GpuSpecItem>,
+    pub monitors: Vec<MonitorSpecItem>,
+    pub disks: Vec<DiskSpecItem>,
+    pub nics: Vec<NicSpecItem>,
+    pub plain_text: String,
+    pub markdown_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UwpAppItem {
+    pub name: String,
+    pub package_full_name: String,
+    pub display_name: String,
+    pub publisher: String,
+    pub version: String,
+    pub friendly_desc: String,
+    /// "safe" | "caution" | "locked"
+    pub tier: String,
+    pub tier_label: String,
+    pub category: String,
+    pub non_removable: bool,
+    pub is_system_core: bool,
+    pub store_url: Option<String>,
+    pub reinstall_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WingetExportPreviewItem {
+    pub package_id: String,
+    pub version: Option<String>,
+    pub source: String,
+    pub already_installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WingetExportPreview {
+    pub file_path: String,
+    pub exported_at: Option<String>,
+    pub packages: Vec<WingetExportPreviewItem>,
+    pub total_count: usize,
+    pub missing_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthCheckItem {
+    pub id: String,
+    pub category: String,
+    pub title: String,
+    /// "ok" | "warn" | "danger" | "info"
+    pub status: String,
+    pub status_label: String,
+    pub summary: String,
+    pub detail: String,
+    pub action_label: Option<String>,
+    pub target_route: Option<String>,
+    pub target_tab: Option<String>,
+    pub reclaimable_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthCheckReport {
+    pub scanned_at: String,
+    pub elapsed_ms: u64,
+    pub ok_count: usize,
+    pub warn_count: usize,
+    pub danger_count: usize,
+    pub info_count: usize,
+    pub total_reclaimable_bytes: u64,
+    pub safe_cache_ids: Vec<String>,
+    pub safe_cache_bytes: u64,
+    pub winget_checked: bool,
+    pub items: Vec<HealthCheckItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedTestNode {
+    pub id: String,
+    pub label: String,
+    pub region: String,
+    pub desc: String,
+    pub supports_upload: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveNetRouteInfo {
+    /// "ethernet" | "wifi" | "vpn" | "other" | "offline"
+    pub kind: String,
+    pub kind_label: String,
+    pub adapter_name: String,
+    pub adapter_desc: String,
+    pub link_speed: String,
+    pub link_speed_mbps: Option<u64>,
+    pub ipv4: String,
+    pub gateway: String,
+    pub wifi_ssid: Option<String>,
+    pub wifi_signal_pct: Option<u32>,
+    pub wifi_standard: Option<String>,
+    pub underlying_label: Option<String>,
+    pub proxy_enabled: bool,
+    pub proxy_server: String,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedTestResult {
+    pub id: String,
+    pub tested_at: String,
+    pub node_id: String,
+    pub node_label: String,
+    pub endpoint_host: String,
+    pub latency_ms: f64,
+    pub jitter_ms: f64,
+    pub download_mbps: f64,
+    pub download_peak_mbps: f64,
+    pub download_mb_per_sec: f64,
+    pub download_bytes: u64,
+    pub download_secs: f64,
+    pub upload_mbps: Option<f64>,
+    pub upload_mb_per_sec: Option<f64>,
+    pub upload_bytes: u64,
+    pub samples_mbps: Vec<f64>,
+    pub bandwidth_tier: String,
+    pub friendly_verdict: String,
+    pub note: Option<String>,
+    #[serde(default)]
+    pub connection_kind: Option<String>,
+    #[serde(default)]
+    pub connection_summary: Option<String>,
+    #[serde(default)]
+    pub proxy_enabled: Option<bool>,
+}

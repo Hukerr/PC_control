@@ -1,0 +1,333 @@
+import { invoke } from '@tauri-apps/api/core';
+import {
+  cachedInvoke,
+  clearAllCache,
+  invalidateCachePrefix,
+  invalidateForAction,
+} from './cache';
+import type {
+  ActionPreview,
+  ActionResult,
+  ActionSpec,
+  ActiveNetRouteInfo,
+  ApiErrorPayload,
+  AppCacheItem,
+  AppSettings,
+  AuditEntry,
+  ContextMenuItem,
+  CrashLogSnapshot,
+  DashboardExtra,
+  DefenderInfo,
+  DisallowedCertInfo,
+  DiskHealthSnapshot,
+  DisplayAudioSnapshot,
+  DnsBenchResult,
+  DriverStoreSnapshot,
+  EcoQosSnapshot,
+  ElevationStatus,
+  EnvVarEntry,
+  ExeMetaPreview,
+  ExternalToolEntry,
+  FavoriteItem,
+  FeaturesRuntimesSnapshot,
+  FileCertPreview,
+  FileLockReport,
+  HardwareSpecSheet,
+  HealthCheckReport,
+  HistoryItem,
+  InstalledAppItem,
+  MemorySnapshot,
+  NativeToolId,
+  NetworkSnapshot,
+  NtpProbeResult,
+  PowerStateSnapshot,
+  PublicIpInfo,
+  ScheduleStateSnapshot,
+  SecuritySnapshot,
+  ServicesSnapshot,
+  SpaceAnalysisResult,
+  SpeedTestNode,
+  SpeedTestResult,
+  StartupInventory,
+  SystemOverview,
+  TimeSyncSnapshot,
+  TrafficSample,
+  TweaksSnapshot,
+  UwpAppItem,
+  WifiProfileSecret,
+  WindowManagerSnapshot,
+  WingetExportPreview,
+  WingetSearchItem,
+  WingetUpgradeItem,
+} from './types';
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function formatApiError(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err && typeof err === 'object') {
+    const e = err as Partial<ApiErrorPayload> & { message?: string };
+    if (e.message) return e.message;
+  }
+  return '发生未知错误';
+}
+
+const TTL_SHORT = 15_000;
+const TTL_MED = 45_000;
+const TTL_LONG = 180_000;
+
+export const api = {
+  clearCache: () => clearAllCache(),
+  invalidateCache: (...prefixes: string[]) => invalidateCachePrefix(...prefixes),
+
+  getOverview: (force = false) =>
+    cachedInvoke('overview', 8_000, () => invoke<SystemOverview>('get_overview'), force),
+  getDashboardExtra: (force = false) =>
+    cachedInvoke(
+      'dashboard',
+      TTL_SHORT,
+      () => invoke<DashboardExtra>('get_dashboard_extra'),
+      force,
+    ),
+  takePendingOpenRoute: () => invoke<string | null>('take_pending_open_route'),
+  listActions: (force = false) =>
+    cachedInvoke('actions', TTL_LONG, () => invoke<ActionSpec[]>('list_actions'), force),
+  previewAction: (actionId: string, input: Record<string, unknown>) =>
+    invoke<ActionPreview>('preview_action', { actionId, input }),
+  executeAction: async (actionId: string, input: Record<string, unknown>) => {
+    const res = await invoke<ActionResult>('execute_action', { actionId, input });
+    invalidateForAction(actionId);
+    return res;
+  },
+  rollbackAudit: async (auditId: string) => {
+    const res = await invoke<ActionResult>('rollback_audit', { auditId });
+    clearAllCache();
+    return res;
+  },
+  listAudits: (params?: { limit?: number; moduleFilter?: string; query?: string }) =>
+    invoke<AuditEntry[]>('list_audits', {
+      limit: params?.limit ?? 100,
+      moduleFilter: params?.moduleFilter ?? null,
+      query: params?.query ?? null,
+    }),
+  getSettings: () => invoke<AppSettings>('get_settings'),
+  saveSettings: (settings: AppSettings) => invoke<AppSettings>('save_settings', { settings }),
+  getElevationStatus: () => invoke<ElevationStatus>('get_elevation_status'),
+  unlockElevation: () => invoke<ElevationStatus>('unlock_elevation'),
+  lockElevation: () => invoke<ElevationStatus>('lock_elevation'),
+  openNativeTool: (tool: NativeToolId) => invoke<void>('open_native_tool', { tool }),
+  revealInExplorer: (path: string) => invoke<void>('reveal_in_explorer', { path }),
+  getStartupInventory: (includeSystemTasks = false, force = false) =>
+    cachedInvoke(
+      `startup:${includeSystemTasks ? '1' : '0'}`,
+      TTL_MED,
+      () => invoke<StartupInventory>('get_startup_inventory', { includeSystemTasks }),
+      force,
+    ),
+  getPowerState: (force = false) =>
+    cachedInvoke('power:state', TTL_MED, () => invoke<PowerStateSnapshot>('get_power_state'), force),
+  queryPowerRequestsElevated: () => invoke<string>('query_power_requests_elevated'),
+  getEcoqosSnapshot: (force = false) =>
+    cachedInvoke(
+      'ecoqos:state',
+      TTL_SHORT,
+      () => invoke<EcoQosSnapshot>('get_ecoqos_snapshot'),
+      force,
+    ),
+  getScheduleState: (force = false) =>
+    cachedInvoke(
+      'schedule:state',
+      TTL_MED,
+      () => invoke<ScheduleStateSnapshot>('get_schedule_state'),
+      force,
+    ),
+  getTimesyncSnapshot: (force = false) =>
+    cachedInvoke(
+      'timesync:state',
+      TTL_MED,
+      () => invoke<TimeSyncSnapshot>('get_timesync_snapshot'),
+      force,
+    ),
+  probeNtpServers: (extraHost?: string) =>
+    invoke<NtpProbeResult[]>('probe_ntp_servers', { extraHost: extraHost || null }),
+  listWifiPasswords: () => invoke<WifiProfileSecret[]>('list_wifi_passwords'),
+  benchmarkDns: () => invoke<DnsBenchResult[]>('benchmark_dns'),
+  queryPublicIp: () => invoke<PublicIpInfo>('query_public_ip'),
+  sampleNetworkTraffic: (includeConnections = false) =>
+    invoke<TrafficSample>('sample_network_traffic', { includeConnections }),
+  getServicesSnapshot: (includeMicrosoft = false, includeMsTasks = false, force = false) =>
+    cachedInvoke(
+      `services:${includeMicrosoft ? '1' : '0'}:${includeMsTasks ? '1' : '0'}`,
+      TTL_MED,
+      () =>
+        invoke<ServicesSnapshot>('get_services_snapshot', { includeMicrosoft, includeMsTasks }),
+      force,
+    ),
+  getNetworkSnapshot: (includePorts = true, force = false) =>
+    cachedInvoke(
+      `network:${includePorts ? '1' : '0'}`,
+      TTL_MED,
+      () => invoke<NetworkSnapshot>('get_network_snapshot', { includePorts }),
+      force,
+    ),
+  getDisplayAudioSnapshot: (force = false) =>
+    cachedInvoke(
+      'display:state',
+      TTL_SHORT,
+      () => invoke<DisplayAudioSnapshot>('get_display_audio_snapshot'),
+      force,
+    ),
+  identifyMonitors: (targetKey?: string, durationMs = 3200) =>
+    invoke<number>('identify_monitors', { targetKey: targetKey ?? null, durationMs }),
+  getTweaksSnapshot: (force = false) =>
+    cachedInvoke(
+      'tweaks:state',
+      TTL_MED,
+      () => invoke<TweaksSnapshot>('get_tweaks_snapshot'),
+      force,
+    ),
+  listAllEnvVars: (force = false) =>
+    cachedInvoke('env:all', TTL_MED, () => invoke<EnvVarEntry[]>('list_all_env_vars'), force),
+  listContextMenuItems: (force = false) =>
+    cachedInvoke(
+      'ctx_menu:all',
+      TTL_MED,
+      () => invoke<ContextMenuItem[]>('list_context_menu_items'),
+      force,
+    ),
+  getSecuritySnapshot: (force = false) =>
+    cachedInvoke(
+      'security:state',
+      TTL_MED,
+      () => invoke<SecuritySnapshot>('get_security_snapshot'),
+      force,
+    ),
+  queryDefenderElevated: () => invoke<DefenderInfo>('query_defender_elevated'),
+  listDisallowedCerts: (force = false) =>
+    cachedInvoke(
+      'certs:disallowed',
+      TTL_MED,
+      () => invoke<DisallowedCertInfo[]>('list_disallowed_certs'),
+      force,
+    ),
+  inspectFileCert: (path: string) => invoke<FileCertPreview>('inspect_file_cert', { path }),
+  listInstalledApps: (force = false) =>
+    cachedInvoke(
+      'software:installed',
+      TTL_LONG,
+      () => invoke<InstalledAppItem[]>('list_installed_apps'),
+      force,
+    ),
+  listWingetUpgrades: (force = false) =>
+    cachedInvoke(
+      'winget:upgrades',
+      TTL_LONG,
+      () => invoke<WingetUpgradeItem[]>('list_winget_upgrades'),
+      force,
+    ),
+  searchWingetPackages: (query: string) =>
+    invoke<WingetSearchItem[]>('search_winget_packages', { query }),
+  listDriverStore: (force = false) =>
+    cachedInvoke(
+      'drivers:store',
+      TTL_LONG,
+      () => invoke<DriverStoreSnapshot>('list_driver_store'),
+      force,
+    ),
+  getFeaturesAndRuntimes: (force = false) =>
+    cachedInvoke(
+      'features:runtimes',
+      TTL_LONG,
+      () => invoke<FeaturesRuntimesSnapshot>('get_features_and_runtimes'),
+      force,
+    ),
+  getDiskHealth: (force = false) =>
+    cachedInvoke(
+      'disk:health',
+      TTL_LONG,
+      () => invoke<DiskHealthSnapshot>('get_disk_health'),
+      force,
+    ),
+  analyzeDiskSpace: (root: string) => invoke<SpaceAnalysisResult>('analyze_disk_space', { root }),
+  scanAppCaches: (force = false) =>
+    cachedInvoke(
+      'caches:scan',
+      TTL_MED,
+      () => invoke<AppCacheItem[]>('scan_app_caches'),
+      force,
+    ),
+  getMemorySnapshot: () => invoke<MemorySnapshot>('get_memory_snapshot'),
+  findFileLocks: (path: string) => invoke<FileLockReport>('find_file_locks', { path }),
+  listWindows: () => invoke<WindowManagerSnapshot>('list_windows'),
+  listExternalTools: () => invoke<ExternalToolEntry[]>('list_external_tools'),
+  inspectExeMeta: (path: string) => invoke<ExeMetaPreview>('inspect_exe_meta', { path }),
+  launchExternalTool: (id: string, forceAdmin?: boolean) =>
+    invoke<string>('launch_external_tool', { id, forceAdmin: forceAdmin ?? null }),
+  listFavorites: () => invoke<FavoriteItem[]>('list_favorites'),
+  saveFavorites: (items: FavoriteItem[]) => invoke<FavoriteItem[]>('save_favorites', { items }),
+  listHistory: () => invoke<HistoryItem[]>('list_history'),
+  recordHistory: (route: string, tab: string | null, label: string) =>
+    invoke<HistoryItem[]>('record_history', { route, tab, label }),
+  exportConfigBundle: () => invoke<string>('export_config_bundle'),
+  pickPathDialog: (params: {
+    pickFolder: boolean;
+    title: string;
+    filterLabel?: string;
+    filterSpec?: string;
+  }) =>
+    invoke<string | null>('pick_path_dialog', {
+      pickFolder: params.pickFolder,
+      title: params.title,
+      filterLabel: params.filterLabel ?? null,
+      filterSpec: params.filterSpec ?? null,
+    }),
+  createDesktopShortcut: (name: string, routeTarget: string, description: string) =>
+    invoke<string>('create_desktop_shortcut', { name, routeTarget, description }),
+  readCrashLogs: (days = 30, force = false) =>
+    cachedInvoke(
+      `crash:${days}`,
+      TTL_LONG,
+      () => invoke<CrashLogSnapshot>('read_crash_logs', { days }),
+      force,
+    ),
+  getHardwareSpecs: (force = false) =>
+    cachedInvoke(
+      'specs:sheet',
+      300_000,
+      () => invoke<HardwareSpecSheet>('get_hardware_specs'),
+      force,
+    ),
+  exportHardwareSpecsFile: (destDir: string, format: 'md' | 'txt') =>
+    invoke<string>('export_hardware_specs_file', { destDir, format }),
+  runHealthCheck: (includeWinget = false) =>
+    invoke<HealthCheckReport>('run_health_check', { includeWinget }),
+  listUwpApps: (force = false) =>
+    cachedInvoke('uwp:list', TTL_LONG, () => invoke<UwpAppItem[]>('list_uwp_apps'), force),
+  inspectWingetExportFile: (path: string) =>
+    invoke<WingetExportPreview>('inspect_winget_export_file', { path }),
+  listSpeedtestNodes: (force = false) =>
+    cachedInvoke(
+      'speedtest:nodes',
+      600_000,
+      () => invoke<SpeedTestNode[]>('list_speedtest_nodes'),
+      force,
+    ),
+  getActiveNetRoute: (force = false) =>
+    cachedInvoke(
+      'net_route',
+      TTL_SHORT,
+      () => invoke<ActiveNetRouteInfo>('get_active_net_route'),
+      force,
+    ),
+  runSpeedTest: (nodeId: string, durationSecs = 6, includeUpload = false) =>
+    invoke<SpeedTestResult>('run_speed_test', { nodeId, durationSecs, includeUpload }),
+  listSpeedtestHistory: () => invoke<SpeedTestResult[]>('list_speedtest_history'),
+  clearSpeedtestHistory: () => invoke<void>('clear_speedtest_history'),
+  minimizeToTrayOnly: () => {
+    clearAllCache();
+    return invoke<void>('minimize_to_tray_only');
+  },
+  quitApp: () => invoke<void>('quit_app'),
+};

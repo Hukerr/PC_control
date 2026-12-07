@@ -1,0 +1,1417 @@
+export type RiskLevel = 'safe' | 'elevated' | 'high';
+
+export type ElevationMode = 'window' | 'single';
+
+export type KeepAwakeMode = 'off' | 'system_only' | 'system_and_display';
+
+export interface ApiErrorPayload {
+  code: string;
+  message: string;
+  needsElevation?: boolean;
+}
+
+export interface ElevationStatus {
+  active: boolean;
+  isSelfElevated: boolean;
+  mode: ElevationMode;
+  ttlSecs: number;
+  remainingSecs: number;
+  workerPid: number | null;
+  actionsExecuted: number;
+}
+
+export type UiMode = 'simple' | 'expert';
+
+export interface AppSettings {
+  theme: 'system' | 'light' | 'dark';
+  uiMode: UiMode;
+  closeToTray: boolean;
+  destroyWebviewOnClose: boolean;
+  elevationMode: ElevationMode;
+  elevationTtlSecs: number;
+  lanApiEnabled: boolean;
+  lanApiPort: number;
+}
+
+export interface ActionSpec {
+  id: string;
+  module: string;
+  title: string;
+  description: string;
+  risk: RiskLevel;
+  requiresElevation: boolean;
+  reversible: boolean;
+}
+
+export interface ActionPreview {
+  actionId: string;
+  title: string;
+  summary: string;
+  requiresElevation: boolean;
+  risk: RiskLevel;
+  before: unknown;
+  after: unknown;
+  changed: boolean;
+}
+
+export interface ActionResult {
+  auditId: string;
+  snapshotId: string | null;
+  actionId: string;
+  status: string;
+  message: string;
+  elevated: boolean;
+  before: unknown;
+  after: unknown;
+  rollbackAvailable: boolean;
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  module: string;
+  actionId: string;
+  title: string;
+  risk: RiskLevel;
+  elevated: boolean;
+  status: string;
+  summary: string;
+  beforeJson: string;
+  afterJson: string;
+  snapshotId: string | null;
+  rolledBack: boolean;
+  errorMessage: string | null;
+}
+
+export interface StartupCounts {
+  hkcuRun: number;
+  hklmRun: number;
+  hklmRunWow64: number;
+  totalRegistryRun: number;
+}
+
+export interface PowerCapabilitiesSummary {
+  supportsS3: boolean;
+  supportsHibernate: boolean;
+  hiberFilePresent: boolean;
+  fastStartupEnabled: boolean | null;
+  hasBattery: boolean;
+  supportsS0ModernStandby: boolean;
+  rdpEnabled: boolean | null;
+}
+
+export interface SystemOverview {
+  computerName: string;
+  osProductName: string;
+  osDisplayVersion: string;
+  osBuild: string;
+  boardVendor: string;
+  boardProduct: string;
+  cpuName: string;
+  uptimeSecs: number;
+  memoryTotalBytes: number;
+  memoryUsedBytes: number;
+  memoryLoadPercent: number;
+  appWorkingSetBytes: number;
+  isProcessElevated: boolean;
+  keepAwakeMode: KeepAwakeMode;
+  power: PowerCapabilitiesSummary;
+  startupCounts: StartupCounts;
+  dbPath: string;
+  dbSizeBytes: number;
+  auditCount: number;
+  snapshotCount: number;
+  sandboxNote: string;
+}
+
+export type NativeToolId =
+  | 'task_manager'
+  | 'task_scheduler'
+  | 'services'
+  | 'device_manager'
+  | 'disk_management'
+  | 'event_viewer'
+  | 'resource_monitor'
+  | 'group_policy'
+  | 'registry_editor'
+  | 'power_options'
+  | 'network_adapters'
+  | 'firewall'
+  | 'system_properties'
+  | 'environment_variables'
+  | 'sound_settings'
+  | 'display_settings'
+  | 'windows_update'
+  | 'bluetooth_settings'
+  | 'startup_folder_user';
+
+export type RouteId =
+  | 'overview'
+  | 'startup'
+  | 'power'
+  | 'schedule'
+  | 'services'
+  | 'network'
+  | 'display'
+  | 'software'
+  | 'security'
+  | 'system'
+  | 'hardware'
+  | 'toolbox'
+  | 'audit'
+  | 'settings';
+
+export type StartupSource =
+  | 'hkcu_run'
+  | 'hkcu_run_once'
+  | 'hklm_run'
+  | 'hklm_run_once'
+  | 'hklm_run_wow64'
+  | 'hklm_run_once_wow64'
+  | 'folder_user'
+  | 'folder_common'
+  | 'scheduled_task'
+  | 'uwp_task';
+
+export interface StartupItem {
+  id: string;
+  name: string;
+  displayName: string;
+  friendlyDesc: string;
+  category: 'app' | 'updater' | 'hardware' | 'system' | string;
+  advice: 'safe_to_disable' | 'recommend_disable' | 'recommend_keep' | 'neutral' | string;
+  adviceLabel: string;
+  source: StartupSource;
+  sourceLabel: string;
+  command: string;
+  targetPath: string | null;
+  targetExists: boolean;
+  enabled: boolean;
+  requiresElevation: boolean;
+  location: string;
+  publisherOrAuthor: string | null;
+  triggerInfo: string | null;
+  delay: string | null;
+  runElevated: boolean;
+  isSystemTask: boolean;
+  canToggle: boolean;
+  canDelete: boolean;
+  rawKey: string;
+  rawName: string;
+}
+
+export interface StartupInventory {
+  items: StartupItem[];
+  totalCount: number;
+  enabledCount: number;
+  disabledCount: number;
+  brokenCount: number;
+  hiddenSystemTasksCount: number;
+  bySource: Record<string, number>;
+}
+
+export interface PowerPlanInfo {
+  guid: string;
+  name: string;
+  active: boolean;
+  isUltimate: boolean;
+}
+
+export interface PowerAcSettings {
+  videoIdleSecs: number;
+  standbyIdleSecs: number;
+  hibernateIdleSecs: number;
+  diskIdleSecs: number;
+  rtcWake: number;
+  cpuMinPct: number;
+  cpuMaxPct: number;
+  usbSelectiveSuspend: number;
+  pcieAspm: number;
+  powerButtonAction: number;
+  sleepButtonAction: number;
+  consoleLockOnWake: number;
+}
+
+export interface WakeDeviceInfo {
+  name: string;
+  armed: boolean;
+  category: string;
+}
+
+export interface PowerDiagnostics {
+  lastWake: string;
+  wakeTimers: string;
+  requests: string;
+  requestsElevated: boolean;
+}
+
+export interface PowerStateSnapshot {
+  plans: PowerPlanInfo[];
+  activePlanGuid: string;
+  activePlanName: string;
+  hasUltimatePlan: boolean;
+  ac: PowerAcSettings;
+  caps: PowerCapabilitiesSummary;
+  hiberFileBytes: number | null;
+  hiberFileMode: string;
+  keepAwakeMode: KeepAwakeMode;
+  wakeDevices: WakeDeviceInfo[];
+  diagnostics: PowerDiagnostics;
+  unsupportedNotes: string[];
+}
+
+export type ScheduledActionKind =
+  | 'shutdown'
+  | 'restart'
+  | 'sleep'
+  | 'hibernate'
+  | 'display_off'
+  | 'wake_only';
+
+export type InstantPowerAction =
+  | 'lock'
+  | 'display_off'
+  | 'sleep'
+  | 'hibernate'
+  | 'sign_out'
+  | 'shutdown'
+  | 'restart'
+  | 'restart_uefi'
+  | 'restart_recovery'
+  | 'cancel_shutdown';
+
+export interface ManagedScheduleTask {
+  name: string;
+  fullPath: string;
+  enabled: boolean;
+  state: string;
+  description: string;
+  triggerSummary: string;
+  wakeToRun: boolean;
+  runOnlyIfIdle: boolean;
+  nextRunTime: string | null;
+  lastRunTime: string | null;
+  lastTaskResult: number | null;
+  actionCommand: string;
+}
+
+export interface PendingPowerCountdown {
+  action: string;
+  label: string;
+  targetEpochSecs: number;
+  remainingSecs: number;
+  force: boolean;
+}
+
+export interface NicWolStatus {
+  name: string;
+  description: string;
+  status: string;
+  macAddress: string;
+  linkSpeed: string;
+  ipv4: string[];
+  wakeArmed: boolean;
+  magicPacket: string | null;
+  magicPacketS5: string | null;
+  wakeOnPattern: string | null;
+  eee: string | null;
+}
+
+export interface WolReadinessAudit {
+  boardLabel: string;
+  fastStartupEnabled: boolean | null;
+  rtcWakeAc: number;
+  hibernateEnabled: boolean;
+  supportsS3: boolean;
+  nics: NicWolStatus[];
+}
+
+export interface ScheduleStateSnapshot {
+  tasks: ManagedScheduleTask[];
+  pendingCountdown: PendingPowerCountdown | null;
+  wol: WolReadinessAudit;
+}
+
+// ==================== Module D: Services & Task Scheduler ====================
+
+export interface ServiceEntry {
+  name: string;
+  displayName: string;
+  friendlyDesc: string;
+  vendorGroup: 'third_party' | 'microsoft';
+  state: string;
+  startMode: 'auto' | 'delayed' | 'manual' | 'disabled' | string;
+  pathName: string;
+  startName: string;
+  pid: number;
+  protected: boolean;
+  advice: 'recommend_keep' | 'safe_to_manual' | 'recommend_disable' | 'neutral';
+  adviceLabel: string;
+}
+
+export interface ScheduledTaskEntry {
+  name: string;
+  taskPath: string;
+  fullPath: string;
+  group: 'pccontrol' | 'third_party' | 'microsoft';
+  enabled: boolean;
+  state: string;
+  description: string;
+  friendlyDesc: string;
+  author: string;
+  triggerSummary: string;
+  nextRunTime: string | null;
+  lastRunTime: string | null;
+  lastTaskResult: number | null;
+  actionCommand: string;
+}
+
+export interface ServicesSnapshot {
+  services: ServiceEntry[];
+  totalServices: number;
+  runningThirdParty: number;
+  hiddenMicrosoftServices: number;
+  tasks: ScheduledTaskEntry[];
+  hiddenMicrosoftTasks: number;
+}
+
+// ==================== Module E: Network & Remote ====================
+
+export interface NetAdapterInfo {
+  name: string;
+  description: string;
+  friendlyType: string;
+  status: string;
+  enabled: boolean;
+  macAddress: string;
+  linkSpeed: string;
+  ifIndex: number;
+  ipv4: string[];
+  gateway: string[];
+  dnsServers: string[];
+  dnsIsDhcp: boolean;
+  wakeArmed: boolean;
+  magicPacket: string | null;
+  magicPacketS5: string | null;
+  wakeOnPattern: string | null;
+  eee: string | null;
+}
+
+export interface SystemProxyInfo {
+  enabled: boolean;
+  server: string;
+  overrideList: string;
+}
+
+export interface HostsRuleLine {
+  ip: string;
+  host: string;
+  comment: string;
+  enabled: boolean;
+}
+
+export interface HostsGroup {
+  name: string;
+  rules: HostsRuleLine[];
+}
+
+export interface HostsInfo {
+  path: string;
+  rawContent: string;
+  groups: HostsGroup[];
+}
+
+export interface PortEntry {
+  protocol: string;
+  localAddr: string;
+  localPort: number;
+  state: string;
+  pid: number;
+  processName: string;
+  exePath: string | null;
+  isProtected: boolean;
+}
+
+export interface FirewallRuleInfo {
+  name: string;
+  displayName: string;
+  enabled: boolean;
+  protocol: string;
+  localPort: string;
+}
+
+export interface FirewallSummary {
+  domainEnabled: boolean | null;
+  privateEnabled: boolean | null;
+  publicEnabled: boolean | null;
+  managedRules: FirewallRuleInfo[];
+}
+
+export interface WolTarget {
+  id: string;
+  name: string;
+  mac: string;
+  broadcast: string;
+  port: number;
+}
+
+export interface NetworkSnapshot {
+  adapters: NetAdapterInfo[];
+  proxy: SystemProxyInfo;
+  hosts: HostsInfo;
+  ports: PortEntry[];
+  rdpEnabled: boolean;
+  rdpPort: number;
+  firewall: FirewallSummary;
+  bluetoothStatus: string;
+  bluetoothDevices: number;
+  wolTargets: WolTarget[];
+}
+
+// ==================== Module F: Display & Audio ====================
+
+export interface SavedTargetSignal {
+  pixelRate: number;
+  hsyncNum: number;
+  hsyncDen: number;
+  vsyncNum: number;
+  vsyncDen: number;
+  activeCx: number;
+  activeCy: number;
+  totalCx: number;
+  totalCy: number;
+  videoStandard: number;
+  scanLineOrdering: number;
+}
+
+export interface DisplayModeOption {
+  width: number;
+  height: number;
+  refreshHz: number;
+}
+
+export interface MonitorInfo {
+  monitorKey: string;
+  displayNumber: number;
+  deviceName: string;
+  friendlyName: string;
+  edidName: string;
+  outputTech: string;
+  monitorDevicePath: string;
+  adapterDevicePath: string;
+  targetId: number;
+  sourceId: number;
+  adapterName: string;
+  isVirtual: boolean;
+  virtualHint: string | null;
+  isPrimary: boolean;
+  attached: boolean;
+  width: number;
+  height: number;
+  refreshHz: number;
+  refreshNum: number;
+  refreshDen: number;
+  rotation: number;
+  scaling: number;
+  scanLineOrdering: number;
+  preferredWidth: number;
+  preferredHeight: number;
+  cloneGroup: number | null;
+  targetSignal: SavedTargetSignal | null;
+  posX: number;
+  posY: number;
+  availableModes: DisplayModeOption[];
+  ddcSupported: boolean;
+  brightness: number | null;
+  brightnessMin: number;
+  brightnessMax: number;
+  contrast: number | null;
+  contrastMin: number;
+  contrastMax: number;
+}
+
+export interface DisplayPresetEntry {
+  deviceName: string;
+  friendlyName: string;
+  width: number;
+  height: number;
+  refreshHz: number;
+  posX: number;
+  posY: number;
+  isPrimary: boolean;
+  monitorKey: string;
+  monitorDevicePath: string;
+  adapterDevicePath: string;
+  targetId: number;
+  sourceId: number;
+  edidName: string;
+  outputTech: string;
+  displayNumber: number;
+  enabled: boolean;
+  refreshNum: number;
+  refreshDen: number;
+  rotation: number;
+  scaling: number;
+  scanLineOrdering: number;
+  isVirtual: boolean;
+  cloneGroup: number | null;
+  targetSignal: SavedTargetSignal | null;
+}
+
+export interface DisplayLayoutPreset {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string | null;
+  schemaVersion: number;
+  note: string;
+  monitors: DisplayPresetEntry[];
+}
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  volumePct: number;
+  muted: boolean;
+}
+
+export interface AudioAppSession {
+  pid: number;
+  sessionKey: string;
+  displayName: string;
+  processName: string;
+  volumePct: number;
+  muted: boolean;
+  isSystemSounds: boolean;
+}
+
+export interface DisplayAudioSnapshot {
+  monitors: MonitorInfo[];
+  presets: DisplayLayoutPreset[];
+  nightLightEnabled: boolean | null;
+  hdrHint: string;
+  audioOutputs: AudioDeviceInfo[];
+  audioInputs: AudioDeviceInfo[];
+  appSessions: AudioAppSession[];
+}
+
+// ==================== Module H: System Tweaks & WSL2 ====================
+
+export interface PathEntry {
+  raw: string;
+  expanded: string;
+  exists: boolean;
+  isDuplicate: boolean;
+}
+
+export interface AppearanceTweaks {
+  classicContextMenu: boolean;
+  showFileExtensions: boolean;
+  showHiddenFiles: boolean;
+  appLightTheme: boolean;
+  systemLightTheme: boolean;
+  taskbarAlignLeft: boolean;
+  taskbarEndTask: boolean;
+  explorerLaunchToPc: boolean;
+  explorerFullPath: boolean;
+  gameModeEnabled: boolean;
+}
+
+export interface SystemPerfTweaks {
+  hagsEnabled: boolean;
+  mpoDisabled: boolean;
+  vbsEnabled: boolean | null;
+  hvciEnabled: boolean | null;
+}
+
+export interface StorageItem {
+  id: string;
+  label: string;
+  friendlyDesc: string;
+  path: string;
+  sizeBytes: number;
+  fileCount: number;
+  canClean: boolean;
+  needsElevation: boolean;
+  advice: string;
+}
+
+export interface WslDistro {
+  name: string;
+  state: string;
+  version: string;
+  isDefault: boolean;
+}
+
+export interface WslConfigData {
+  memory: string;
+  processors: string;
+  swap: string;
+  autoMemoryReclaim: string;
+  networkingMode: string;
+  dnsTunneling: boolean;
+  sparseVhd: boolean;
+  guiApplications: boolean;
+  rawContent: string;
+}
+
+export interface WslSnapshot {
+  installed: boolean;
+  distros: WslDistro[];
+  configPath: string;
+  configExists: boolean;
+  config: WslConfigData;
+}
+
+export interface TweaksSnapshot {
+  userPath: PathEntry[];
+  systemPath: PathEntry[];
+  appearance: AppearanceTweaks;
+  perf: SystemPerfTweaks;
+  storage: StorageItem[];
+  wsl: WslSnapshot;
+}
+
+// ==================== Module G: Security & Windows Update ====================
+
+export interface LoginSecurityInfo {
+  requirePasswordOnWake: boolean;
+  screenLockTimeoutSecs: number;
+  screenSaverSecure: boolean;
+}
+
+export interface UacInfo {
+  level: number;
+  consentPromptAdmin: number;
+  promptOnSecureDesktop: number;
+}
+
+export interface WindowsUpdateInfo {
+  pausedUntil: string | null;
+  activeHoursStart: number;
+  activeHoursEnd: number;
+  noAutoRebootWithUsers: boolean;
+}
+
+export interface DefenderInfo {
+  available: boolean;
+  realTimeEnabled: boolean | null;
+  exclusionPaths: string[];
+  note: string | null;
+}
+
+export interface PrivacyTweaks {
+  clipboardHistory: boolean;
+  advertisingId: boolean;
+  startRecommendations: boolean;
+  lockScreenTips: boolean;
+  windowsTips: boolean;
+  gameBarEnabled: boolean;
+  quietNotifications: boolean;
+  bingSearchEnabled: boolean;
+  copilotEnabled: boolean;
+  recallEnabled: boolean;
+  explorerSyncAds: boolean;
+  settingsAds: boolean;
+  tailoredExperiences: boolean;
+}
+
+export interface SecurityPolicyTweaks {
+  telemetryMinimal: boolean;
+  deviceMetadataBlocked: boolean;
+}
+
+export interface SecuritySnapshot {
+  login: LoginSecurityInfo;
+  uac: UacInfo;
+  windowsUpdate: WindowsUpdateInfo;
+  defender: DefenderInfo;
+  privacy: PrivacyTweaks;
+  policyTweaks: SecurityPolicyTweaks;
+}
+
+// ==================== Module I: Telemetry & Scene Profiles ====================
+
+export interface DiskUsageInfo {
+  drive: string;
+  totalBytes: number;
+  freeBytes: number;
+  usedBytes: number;
+  usedPercent: number;
+}
+
+export interface LiveTelemetry {
+  cpuUsagePercent: number;
+  logicalCores: number;
+  memoryTotalBytes: number;
+  memoryUsedBytes: number;
+  memoryLoadPercent: number;
+  disks: DiskUsageInfo[];
+  gpuNames: string[];
+  activeNetLabel: string;
+  activeNetSpeed: string;
+  activeNetIpv4: string;
+  activePowerPlan: string;
+}
+
+export interface SceneProfile {
+  id: string;
+  name: string;
+  description: string;
+  badge: string;
+  icon: string;
+  builtin: boolean;
+  powerPlan: string | null;
+  keepAwake: KeepAwakeMode | null;
+  videoIdleSecs: number | null;
+  standbyIdleSecs: number | null;
+  windowsTheme: string | null;
+  ecoqosAuto?: boolean | null;
+  updatedAt: string | null;
+}
+
+export interface DashboardExtra {
+  telemetry: LiveTelemetry;
+  profiles: SceneProfile[];
+  lastAppliedProfileId: string | null;
+  favorites: FavoriteItem[];
+  recent: HistoryItem[];
+  externalTools: ExternalToolEntry[];
+  ecoqosActive: boolean;
+}
+
+// ==================== Module B+: EcoQoS ====================
+
+export interface EcoQosProcessItem {
+  pid: number;
+  name: string;
+  workingSetBytes: number;
+  throttled: boolean;
+  whitelisted: boolean;
+  isProtected: boolean;
+  isForeground: boolean;
+}
+
+export interface EcoQosSnapshot {
+  autoEnabled: boolean;
+  foregroundPid: number | null;
+  foregroundName: string | null;
+  throttledCount: number;
+  whitelist: string[];
+  processes: EcoQosProcessItem[];
+}
+
+// ==================== Module C+: NTP Time Sync ====================
+
+export interface NtpPresetServer {
+  host: string;
+  label: string;
+  desc: string;
+}
+
+export interface NtpProbeResult {
+  host: string;
+  label: string;
+  reachable: boolean;
+  rttMs: number | null;
+  offsetMs: number | null;
+  error: string | null;
+}
+
+export interface TimeSyncSnapshot {
+  currentServer: string;
+  serviceRunning: boolean;
+  serviceStartType: string;
+  localTimeIso: string;
+  statusSummary: string;
+  rawStatus: string;
+  presets: NtpPresetServer[];
+}
+
+// ==================== Module E+: Wi-Fi, DNS Bench, IP, Traffic ====================
+
+export interface WifiProfileSecret {
+  ssid: string;
+  auth: string;
+  cipher: string;
+  password: string | null;
+  note: string | null;
+}
+
+export interface DnsBenchResult {
+  label: string;
+  desc: string;
+  primary: string;
+  secondary: string;
+  reachable: boolean;
+  avgMs: number | null;
+  minMs: number | null;
+}
+
+export interface PublicIpInfo {
+  ip: string;
+  location: string;
+  source: string;
+}
+
+export interface NicTrafficCounter {
+  alias: string;
+  description: string;
+  inOctets: number;
+  outOctets: number;
+  linkSpeedBps: number;
+  isUp: boolean;
+}
+
+export interface ActiveNetConnection {
+  protocol: string;
+  localAddr: string;
+  remoteAddr: string;
+  state: string;
+  pid: number;
+  processName: string;
+}
+
+export interface TrafficSample {
+  timestampMs: number;
+  interfaces: NicTrafficCounter[];
+  connections: ActiveNetConnection[];
+}
+
+// ==================== Module H+: Env Vars & Context Menu ====================
+
+export interface EnvVarEntry {
+  name: string;
+  value: string;
+  expanded: string;
+  isExpandSz: boolean;
+  scope: 'user' | 'system' | string;
+  overridesSystem: boolean;
+}
+
+export interface ContextMenuItem {
+  id: string;
+  group: string;
+  groupLabel: string;
+  label: string;
+  friendlyDesc: string;
+  enabled: boolean;
+  command: string;
+  location: string;
+  scope: string;
+  requiresElevation: boolean;
+  isSystemBuiltin: boolean;
+}
+
+// ==================== Module G+: Cert Blocker ====================
+
+export interface DisallowedCertInfo {
+  thumbprint: string;
+  subject: string;
+  friendlyPublisher: string;
+  issuer: string;
+  notAfter: string;
+  scope: 'machine' | 'user' | string;
+  certBase64: string;
+}
+
+export interface FileCertPreview {
+  path: string;
+  signed: boolean;
+  status: string;
+  subject: string;
+  friendlyPublisher: string;
+  issuer: string;
+  thumbprint: string;
+  notAfter: string;
+  certBase64: string;
+  isMicrosoftWarning: boolean;
+  alreadyBlocked: boolean;
+}
+
+// ==================== Module K: Software, DriverStore, Features & Runtimes ====================
+
+export interface InstalledAppItem {
+  name: string;
+  version: string;
+  publisher: string;
+  installDate: string;
+  installLocation: string;
+  wingetId: string | null;
+  availableVersion: string | null;
+  scope: string;
+}
+
+export interface WingetUpgradeItem {
+  name: string;
+  id: string;
+  currentVersion: string;
+  availableVersion: string;
+  source: string;
+}
+
+export interface WingetSearchItem {
+  name: string;
+  id: string;
+  version: string;
+  source: string;
+}
+
+export interface DriverPackageItem {
+  publishedName: string;
+  originalName: string;
+  provider: string;
+  className: string;
+  classLabel: string;
+  version: string;
+  date: string;
+  isInUse: boolean;
+  activeDevices: string[];
+  sizeBytes: number;
+  superseded: boolean;
+}
+
+export interface DriverStoreSnapshot {
+  drivers: DriverPackageItem[];
+  totalSizeBytes: number;
+  reclaimableBytes: number;
+  unusedCount: number;
+}
+
+export interface WindowsOptionalFeature {
+  name: string;
+  label: string;
+  friendlyDesc: string;
+  enabled: boolean;
+  rawState: string;
+  needsReboot: boolean;
+  safeToggle: boolean;
+}
+
+export interface RuntimeCheckItem {
+  id: string;
+  label: string;
+  category: string;
+  installed: boolean;
+  versionDetail: string;
+  friendlyDesc: string;
+  wingetId: string | null;
+}
+
+export interface FeaturesRuntimesSnapshot {
+  features: WindowsOptionalFeature[];
+  runtimes: RuntimeCheckItem[];
+  wingetAvailable: boolean;
+}
+
+// ==================== Module L: Disk SMART, Space, App Caches & Memory ====================
+
+export interface DiskSmartInfo {
+  friendlyName: string;
+  serialMasked: string;
+  serialRaw: string;
+  mediaType: string;
+  busType: string;
+  healthStatus: string;
+  healthLabel: string;
+  sizeBytes: number;
+  temperatureC: number | null;
+  wearPercent: number | null;
+  remainingLifePercent: number | null;
+  powerOnHours: number | null;
+  readErrors: number | null;
+  writeErrors: number | null;
+  friendlyDesc: string;
+}
+
+export interface LogicalVolumeTrimInfo {
+  driveLetter: string;
+  label: string;
+  fileSystem: string;
+  totalBytes: number;
+  freeBytes: number;
+  usedPercent: number;
+}
+
+export interface DiskHealthSnapshot {
+  physicalDisks: DiskSmartInfo[];
+  volumes: LogicalVolumeTrimInfo[];
+}
+
+export interface SpaceEntry {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  fileCount: number;
+  percentOfParent: number;
+  isDir: boolean;
+  extension: string;
+}
+
+export interface SpaceAnalysisResult {
+  root: string;
+  totalScannedBytes: number;
+  totalFiles: number;
+  elapsedMs: number;
+  truncated: boolean;
+  directories: SpaceEntry[];
+  largestFiles: SpaceEntry[];
+}
+
+export interface AppCacheItem {
+  id: string;
+  category: string;
+  label: string;
+  friendlyDesc: string;
+  path: string;
+  sizeBytes: number;
+  fileCount: number;
+  exists: boolean;
+  canClean: boolean;
+  needsElevation: boolean;
+  safeDefault: boolean;
+  advice: string;
+}
+
+export interface ProcessMemoryItem {
+  pid: number;
+  name: string;
+  workingSetBytes: number;
+  privateBytes: number;
+  sharePercent: number;
+  exePath: string | null;
+  isProtected: boolean;
+}
+
+export interface MemorySnapshot {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  loadPercent: number;
+  commitTotalBytes: number;
+  commitLimitBytes: number;
+  pagedPoolBytes: number;
+  nonPagedPoolBytes: number;
+  processCount: number;
+  topProcesses: ProcessMemoryItem[];
+}
+
+// ==================== Module M: File Locksmith, Window Manager, External Tools & UX ====================
+
+export interface FileLockHolder {
+  pid: number;
+  processName: string;
+  appName: string;
+  serviceName: string | null;
+  appType: string;
+  exePath: string | null;
+  workingSetBytes: number;
+  restartable: boolean;
+  isProtected: boolean;
+}
+
+export interface FileLockReport {
+  targetPath: string;
+  isDir: boolean;
+  scannedFiles: number;
+  holders: FileLockHolder[];
+  note: string | null;
+}
+
+export interface ManagedWindowInfo {
+  hwnd: number;
+  title: string;
+  className: string;
+  pid: number;
+  processName: string;
+  visible: boolean;
+  hiddenByUs: boolean;
+  minimized: boolean;
+  maximized: boolean;
+  topmost: boolean;
+  clickThrough: boolean;
+  borderless: boolean;
+  opacityPct: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WindowManagerSnapshot {
+  windows: ManagedWindowInfo[];
+  screenWidth: number;
+  screenHeight: number;
+  hiddenByUsCount: number;
+}
+
+export interface ExternalToolEntry {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  exePath: string;
+  args: string;
+  workingDir: string;
+  runAsAdmin: boolean;
+  exists: boolean;
+  publisher: string | null;
+}
+
+export interface ExeMetaPreview {
+  path: string;
+  suggestedName: string;
+  description: string;
+  publisher: string | null;
+  exists: boolean;
+}
+
+export interface FavoriteItem {
+  id: string;
+  route: RouteId;
+  tab: string | null;
+  label: string;
+  desc: string;
+}
+
+export interface HistoryItem {
+  route: RouteId;
+  tab: string | null;
+  label: string;
+  visitedAt: string;
+}
+
+export interface ConfigImportSummary {
+  importedKeys: string[];
+  profilesCount: number;
+  message: string;
+}
+
+// ==================== Tier-1 Expansion: Repair, Crash Logs, Specs, UWP, Migration, Health, SpeedTest ====================
+
+export interface SystemRepairResult {
+  op: string;
+  label: string;
+  exitCode: number;
+  elapsedSecs: number;
+  summary: string;
+  output: string;
+  rebootRecommended: boolean;
+}
+
+export interface MinidumpFileInfo {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  modifiedAt: string;
+  kind: string;
+}
+
+export interface CrashEventEntry {
+  id: string;
+  timestamp: string;
+  category: 'bsod' | 'power' | 'gpu_tdr' | 'hardware' | 'app' | string;
+  categoryLabel: string;
+  eventId: number;
+  source: string;
+  title: string;
+  stopCode: string | null;
+  stopName: string | null;
+  suspectedModule: string | null;
+  friendlyAdvice: string;
+  rawMessage: string;
+}
+
+export interface CrashLogSnapshot {
+  days: number;
+  minidumpDir: string;
+  dumpFiles: MinidumpFileInfo[];
+  events: CrashEventEntry[];
+  bsodCount: number;
+  powerLossCount: number;
+  gpuResetCount: number;
+  hardwareErrCount: number;
+  appCrashCount: number;
+  summaryText: string;
+  note: string | null;
+}
+
+export interface RamModuleSpec {
+  slot: string;
+  manufacturer: string;
+  partNumber: string;
+  capacityBytes: number;
+  speedMhz: number;
+  memoryType: string;
+}
+
+export interface GpuSpecItem {
+  name: string;
+  driverVersion: string;
+  driverDate: string;
+  vramText: string;
+  resolution: string;
+  isVirtual: boolean;
+}
+
+export interface MonitorSpecItem {
+  manufacturer: string;
+  model: string;
+  year: number | null;
+  resolution: string;
+}
+
+export interface DiskSpecItem {
+  model: string;
+  sizeBytes: number;
+  interfaceType: string;
+  mediaType: string;
+  firmware: string;
+}
+
+export interface NicSpecItem {
+  name: string;
+  description: string;
+  macAddress: string;
+  speedLabel: string;
+  status: string;
+}
+
+export interface HardwareSpecSheet {
+  generatedAt: string;
+  computerName: string;
+  osName: string;
+  osVersion: string;
+  osBuild: string;
+  osArch: string;
+  installDate: string;
+  cpuName: string;
+  cpuCores: number;
+  cpuThreads: number;
+  cpuMaxMhz: number;
+  boardVendor: string;
+  boardProduct: string;
+  biosVendor: string;
+  biosVersion: string;
+  biosDate: string;
+  totalRamBytes: number;
+  ramModules: RamModuleSpec[];
+  gpus: GpuSpecItem[];
+  monitors: MonitorSpecItem[];
+  disks: DiskSpecItem[];
+  nics: NicSpecItem[];
+  plainText: string;
+  markdownText: string;
+}
+
+export interface UwpAppItem {
+  name: string;
+  packageFullName: string;
+  displayName: string;
+  publisher: string;
+  version: string;
+  friendlyDesc: string;
+  tier: 'safe' | 'caution' | 'locked' | string;
+  tierLabel: string;
+  category: string;
+  nonRemovable: boolean;
+  isSystemCore: boolean;
+  storeUrl: string | null;
+  reinstallHint: string;
+}
+
+export interface WingetExportPreviewItem {
+  packageId: string;
+  version: string | null;
+  source: string;
+  alreadyInstalled: boolean;
+}
+
+export interface WingetExportPreview {
+  filePath: string;
+  exportedAt: string | null;
+  packages: WingetExportPreviewItem[];
+  totalCount: number;
+  missingCount: number;
+}
+
+export interface HealthCheckItem {
+  id: string;
+  category: string;
+  title: string;
+  status: 'ok' | 'warn' | 'danger' | 'info' | string;
+  statusLabel: string;
+  summary: string;
+  detail: string;
+  actionLabel: string | null;
+  targetRoute: RouteId | null;
+  targetTab: string | null;
+  reclaimableBytes: number;
+}
+
+export interface HealthCheckReport {
+  scannedAt: string;
+  elapsedMs: number;
+  okCount: number;
+  warnCount: number;
+  dangerCount: number;
+  infoCount: number;
+  totalReclaimableBytes: number;
+  safeCacheIds: string[];
+  safeCacheBytes: number;
+  wingetChecked: boolean;
+  items: HealthCheckItem[];
+}
+
+export interface SpeedTestNode {
+  id: string;
+  label: string;
+  region: string;
+  desc: string;
+  supportsUpload: boolean;
+}
+
+export interface ActiveNetRouteInfo {
+  kind: 'ethernet' | 'wifi' | 'vpn' | 'other' | 'offline' | string;
+  kindLabel: string;
+  adapterName: string;
+  adapterDesc: string;
+  linkSpeed: string;
+  linkSpeedMbps: number | null;
+  ipv4: string;
+  gateway: string;
+  wifiSsid: string | null;
+  wifiSignalPct: number | null;
+  wifiStandard: string | null;
+  underlyingLabel: string | null;
+  proxyEnabled: boolean;
+  proxyServer: string;
+  warning: string | null;
+}
+
+export interface SpeedTestResult {
+  id: string;
+  testedAt: string;
+  nodeId: string;
+  nodeLabel: string;
+  endpointHost: string;
+  latencyMs: number;
+  jitterMs: number;
+  downloadMbps: number;
+  downloadPeakMbps: number;
+  downloadMbPerSec: number;
+  downloadBytes: number;
+  downloadSecs: number;
+  uploadMbps: number | null;
+  uploadMbPerSec: number | null;
+  uploadBytes: number;
+  samplesMbps: number[];
+  bandwidthTier: string;
+  friendlyVerdict: string;
+  note: string | null;
+  connectionKind?: string | null;
+  connectionSummary?: string | null;
+  proxyEnabled?: boolean | null;
+}

@@ -1,0 +1,25 @@
+# Logs & OS
+logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Dependencies & Build outputs
+node_modules
+dist
+dist-ssr
+.vite
+src-tauri/target
+src-tauri/gen/schemas/*.json
+
+# Local runtime / DB / editor
+*.local
+*.db
+*.db-wal
+*.db-shm
+*.tok
+.vscode/*
+!.vscode/extensions.json
+.idea

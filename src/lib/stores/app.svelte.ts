@@ -1,0 +1,446 @@
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { api, formatApiError, isTauriRuntime } from '../api';
+import { getModuleMeta, MODULES } from '../catalog';
+import type {
+  ActionSpec,
+  AppSettings,
+  AuditEntry,
+  ElevationStatus,
+  ExternalToolEntry,
+  FavoriteItem,
+  HistoryItem,
+  KeepAwakeMode,
+  NativeToolId,
+  RouteId,
+  SystemOverview,
+  UiMode,
+} from '../types';
+
+export interface ToastItem {
+  id: number;
+  kind: 'info' | 'ok' | 'warn' | 'error';
+  message: string;
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'system',
+  uiMode: 'simple',
+  closeToTray: true,
+  destroyWebviewOnClose: true,
+  elevationMode: 'window',
+  elevationTtlSecs: 300,
+  lanApiEnabled: false,
+  lanApiPort: 17390,
+};
+
+const DEFAULT_ELEVATION: ElevationStatus = {
+  active: false,
+  isSelfElevated: false,
+  mode: 'window',
+  ttlSecs: 300,
+  remainingSecs: 0,
+  workerPid: null,
+  actionsExecuted: 0,
+};
+
+class AppStore {
+  readonly inTauri = isTauriRuntime();
+
+  activeRoute = $state<RouteId>('overview');
+  activeTab = $state<string | null>(null);
+  tabRequestNonce = $state(0);
+  paletteOpen = $state(false);
+  loading = $state(false);
+  busyLabel = $state<string | null>(null);
+
+  overview = $state<SystemOverview | null>(null);
+  settings = $state<AppSettings>({ ...DEFAULT_SETTINGS });
+  elevation = $state<ElevationStatus>({ ...DEFAULT_ELEVATION });
+  actions = $state<ActionSpec[]>([]);
+  audits = $state<AuditEntry[]>([]);
+  favorites = $state<FavoriteItem[]>([]);
+  history = $state<HistoryItem[]>([]);
+  externalTools = $state<ExternalToolEntry[]>([]);
+  toasts = $state<ToastItem[]>([]);
+
+  private toastSeq = 0;
+  private countdownTimer: ReturnType<typeof setInterval> | null = null;
+  private unlistenNav: UnlistenFn | null = null;
+
+  navigate(route: RouteId, tab: string | null = null, labelOverride?: string) {
+    this.activeRoute = route;
+    this.activeTab = tab;
+    if (tab !== null) {
+      this.tabRequestNonce += 1;
+    }
+    this.paletteOpen = false;
+    if (this.inTauri) {
+      if (route !== 'overview' || tab) {
+        const meta = getModuleMeta(route);
+        const lbl = labelOverride || meta.label;
+        void api
+          .recordHistory(route, tab, lbl)
+          .then((h) => (this.history = h))
+          .catch(() => {});
+      }
+      if (route === 'audit') {
+        void this.refreshAudits();
+      } else if (route === 'overview') {
+        void this.refreshOverview();
+      }
+    }
+  }
+
+  applyDeepLink(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const [routePart, tabPart] = trimmed.split(':');
+    const valid = MODULES.find((m) => m.id === routePart);
+    if (valid) {
+      this.navigate(valid.id, tabPart || null);
+    }
+  }
+
+  consumeTabFor(route: RouteId): string | null {
+    if (this.activeRoute === route && this.activeTab) {
+      const t = this.activeTab;
+      this.activeTab = null;
+      return t;
+    }
+    return null;
+  }
+
+  isFavorite(route: RouteId, tab: string | null = null): boolean {
+    const id = tab ? `${route}:${tab}` : route;
+    return this.favorites.some((f) => f.id === id);
+  }
+
+  async toggleFavorite(item: { route: RouteId; tab?: string | null; label: string; desc: string }) {
+    const tab = item.tab ?? null;
+    const id = tab ? `${item.route}:${tab}` : item.route;
+    const exists = this.favorites.some((f) => f.id === id);
+    const next = exists
+      ? this.favorites.filter((f) => f.id !== id)
+      : [...this.favorites, { id, route: item.route, tab, label: item.label, desc: item.desc }];
+    this.favorites = next;
+    if (this.inTauri) {
+      try {
+        this.favorites = await api.saveFavorites(next);
+      } catch (err) {
+        this.pushToast('error', `保存收藏失败：${formatApiError(err)}`);
+        return;
+      }
+    }
+    this.pushToast('info', exists ? `已取消收藏「${item.label}」` : `已收藏「${item.label}」到首页常用`);
+  }
+
+  async moveFavorite(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= this.favorites.length) return;
+    const copy = [...this.favorites];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(target, 0, moved);
+    this.favorites = copy;
+    if (this.inTauri) {
+      try {
+        this.favorites = await api.saveFavorites(copy);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  async refreshExternalTools() {
+    if (!this.inTauri) return;
+    try {
+      this.externalTools = await api.listExternalTools();
+    } catch {
+      // ignore
+    }
+  }
+
+  async launchExternalTool(id: string, forceAdmin?: boolean) {
+    if (!this.inTauri) return;
+    try {
+      const name = await api.launchExternalTool(id, forceAdmin);
+      this.pushToast('ok', `已启动：${name}`);
+    } catch (err) {
+      this.pushToast('error', formatApiError(err));
+    }
+  }
+
+  async createDesktopShortcut(route: RouteId, tab?: string | null, labelOverride?: string) {
+    if (!this.inTauri) return;
+    const meta = getModuleMeta(route);
+    const label = labelOverride || meta.label;
+    const target = tab ? `${route}:${tab}` : route;
+    try {
+      await api.createDesktopShortcut(
+        `PC Control - ${label}`,
+        target,
+        `直达 PC Control「${label}」`,
+      );
+      this.pushToast('ok', `已在桌面创建快捷方式「PC Control - ${label}」`);
+    } catch (err) {
+      this.pushToast('error', `创建快捷方式失败：${formatApiError(err)}`);
+    }
+  }
+
+  pushToast(kind: ToastItem['kind'], message: string) {
+    const id = ++this.toastSeq;
+    this.toasts = [...this.toasts, { id, kind, message }];
+    setTimeout(() => {
+      this.toasts = this.toasts.filter((t) => t.id !== id);
+    }, 3800);
+  }
+
+  applyTheme(theme: AppSettings['theme']) {
+    if (typeof document === 'undefined') return;
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const resolved = theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme;
+    document.documentElement.setAttribute('data-theme', resolved);
+  }
+
+  async init() {
+    this.applyTheme(this.settings.theme);
+    if (!this.inTauri) return;
+    this.loading = true;
+    try {
+      // Lean startup: skip eager 80-row audit JSON & unused action catalog until needed.
+      const [settings, overview, elevation, favorites, history, externalTools, pending] =
+        await Promise.all([
+          api.getSettings(),
+          api.getOverview(),
+          api.getElevationStatus(),
+          api.listFavorites(),
+          api.listHistory(),
+          api.listExternalTools(),
+          api.takePendingOpenRoute(),
+        ]);
+      this.settings = settings;
+      this.applyTheme(settings.theme);
+      this.overview = overview;
+      this.elevation = elevation;
+      this.favorites = favorites;
+      this.history = history;
+      this.externalTools = externalTools;
+      this.syncCountdownTimer();
+      if (pending) {
+        this.applyDeepLink(pending);
+      }
+      this.unlistenNav = await listen<string>('pc-control://navigate', (event) => {
+        if (event.payload) this.applyDeepLink(event.payload);
+      });
+    } catch (err) {
+      this.pushToast('error', `初始化失败：${formatApiError(err)}`);
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private syncCountdownTimer() {
+    if (this.countdownTimer) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    if (this.elevation.active && !this.elevation.isSelfElevated) {
+      this.countdownTimer = setInterval(() => {
+        if (this.elevation.remainingSecs <= 1) {
+          void this.refreshElevation();
+        } else {
+          this.elevation = {
+            ...this.elevation,
+            remainingSecs: this.elevation.remainingSecs - 1,
+          };
+        }
+      }, 1000);
+    }
+  }
+
+  dismissToast(id: number) {
+    this.toasts = this.toasts.filter((t) => t.id !== id);
+  }
+
+  async refreshOverview(force = false) {
+    if (!this.inTauri) return;
+    try {
+      this.overview = await api.getOverview(force);
+    } catch (err) {
+      this.pushToast('error', `刷新状态失败：${formatApiError(err)}`);
+    }
+  }
+
+  async refreshElevation() {
+    if (!this.inTauri) return;
+    try {
+      this.elevation = await api.getElevationStatus();
+      this.syncCountdownTimer();
+    } catch {
+      // ignore transient errors
+    }
+  }
+
+  async refreshAudits(moduleFilter?: string, query?: string) {
+    if (!this.inTauri) return;
+    try {
+      this.audits = await api.listAudits({ limit: 120, moduleFilter, query });
+    } catch (err) {
+      this.pushToast('error', `加载审计日志失败：${formatApiError(err)}`);
+    }
+  }
+
+  async saveSettings(next: AppSettings, silent = false) {
+    this.settings = next;
+    this.applyTheme(next.theme);
+    if (!this.inTauri) return;
+    try {
+      const saved = await api.saveSettings(next);
+      this.settings = saved;
+      this.applyTheme(saved.theme);
+      await this.refreshElevation();
+      if (!silent) this.pushToast('ok', '设置已保存');
+    } catch (err) {
+      this.pushToast('error', `保存设置失败：${formatApiError(err)}`);
+    }
+  }
+
+  async setUiMode(mode: UiMode) {
+    if (this.settings.uiMode === mode) return;
+    await this.saveSettings({ ...this.settings, uiMode: mode }, true);
+    this.pushToast('info', mode === 'simple' ? '已切换为「简单模式」（只看大白话与常用开关）' : '已切换为「专业模式」（显示完整路径与高级参数）');
+  }
+
+  async cycleTheme() {
+    const order: AppSettings['theme'][] = ['system', 'light', 'dark'];
+    const next = order[(order.indexOf(this.settings.theme) + 1) % order.length];
+    const labels = { system: '跟随系统', light: '浅色', dark: '深色' };
+    await this.saveSettings({ ...this.settings, theme: next }, true);
+    this.pushToast('info', `外观已切换为：${labels[next]}`);
+  }
+
+  async setKeepAwake(mode: KeepAwakeMode) {
+    if (!this.inTauri) {
+      this.pushToast('warn', '请在 Tauri 桌面端中执行系统操作');
+      return;
+    }
+    this.busyLabel = '正在更新防休眠状态…';
+    try {
+      const res = await api.executeAction('power.keep_awake.set', { mode });
+      await Promise.all([this.refreshOverview(), this.refreshAudits()]);
+      this.pushToast(res.status === 'noop' ? 'info' : 'ok', res.message);
+    } catch (err) {
+      this.pushToast('error', formatApiError(err));
+    } finally {
+      this.busyLabel = null;
+    }
+  }
+
+  async runSandboxNote(note: string) {
+    if (!this.inTauri) return;
+    this.busyLabel = '正在写入沙盒快照…';
+    try {
+      const res = await api.executeAction('audit.sandbox_note.set', { note });
+      await Promise.all([this.refreshOverview(), this.refreshAudits()]);
+      this.pushToast(res.status === 'noop' ? 'info' : 'ok', `沙盒演练：${res.message}`);
+    } catch (err) {
+      this.pushToast('error', formatApiError(err));
+    } finally {
+      this.busyLabel = null;
+    }
+  }
+
+  async pingElevation() {
+    if (!this.inTauri) {
+      this.pushToast('warn', '请在 Tauri 桌面端中测试 UAC 提权通道');
+      return;
+    }
+    this.busyLabel = '等待 UAC 授权 / 提权通道握手…';
+    try {
+      const res = await api.executeAction('system.elevation.ping', {});
+      await Promise.all([this.refreshElevation(), this.refreshAudits(), this.refreshOverview()]);
+      this.pushToast('ok', res.message);
+    } catch (err) {
+      await Promise.all([this.refreshElevation(), this.refreshAudits()]);
+      this.pushToast('warn', formatApiError(err));
+    } finally {
+      this.busyLabel = null;
+    }
+  }
+
+  async unlockElevation() {
+    if (!this.inTauri) return;
+    this.busyLabel = '等待 UAC 授权…';
+    try {
+      this.elevation = await api.unlockElevation();
+      this.syncCountdownTimer();
+      this.pushToast('ok', `管理员授权窗已开启（PID ${this.elevation.workerPid ?? '-'}）`);
+    } catch (err) {
+      this.pushToast('warn', formatApiError(err));
+    } finally {
+      this.busyLabel = null;
+    }
+  }
+
+  async lockElevation() {
+    if (!this.inTauri) return;
+    try {
+      this.elevation = await api.lockElevation();
+      this.syncCountdownTimer();
+      this.pushToast('info', '已锁定并退出提权 Worker');
+    } catch (err) {
+      this.pushToast('error', formatApiError(err));
+    }
+  }
+
+  async rollback(auditId: string) {
+    if (!this.inTauri) return;
+    this.busyLabel = '正在从快照回滚…';
+    try {
+      const res = await api.rollbackAudit(auditId);
+      await Promise.all([this.refreshOverview(), this.refreshAudits()]);
+      this.pushToast('ok', res.message);
+    } catch (err) {
+      this.pushToast('error', `回滚失败：${formatApiError(err)}`);
+    } finally {
+      this.busyLabel = null;
+    }
+  }
+
+  async openNativeTool(tool: NativeToolId, label?: string) {
+    if (!this.inTauri) {
+      this.pushToast('warn', '仅支持在桌面端启动 Windows 原生工具');
+      return;
+    }
+    try {
+      await api.openNativeTool(tool);
+      if (label) this.pushToast('info', `已启动：${label}`);
+    } catch (err) {
+      this.pushToast('error', formatApiError(err));
+    }
+  }
+
+  async minimizeToTrayOnly() {
+    if (!this.inTauri) return;
+    await api.minimizeToTrayOnly();
+  }
+
+  async quitApp() {
+    if (!this.inTauri) return;
+    await api.quitApp();
+  }
+
+  destroy() {
+    if (this.countdownTimer) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    if (this.unlistenNav) {
+      this.unlistenNav();
+      this.unlistenNav = null;
+    }
+  }
+}
+
+export const appStore = new AppStore();

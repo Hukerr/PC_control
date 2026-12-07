@@ -1,0 +1,289 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
+
+  --color-surface: var(--bg-surface);
+  --color-panel: var(--bg-panel);
+  --color-panel-alt: var(--bg-panel-alt);
+  --color-sidebar: var(--bg-sidebar);
+  --color-border: var(--line-border);
+  --color-border-strong: var(--line-border-strong);
+  --color-ink: var(--text-ink);
+  --color-ink-muted: var(--text-muted);
+  --color-ink-subtle: var(--text-subtle);
+  --color-accent: var(--accent-main);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-ok: var(--status-ok);
+  --color-warn: var(--status-warn);
+  --color-danger: var(--status-danger);
+}
+
+/* ==================== Refined Fluent / Mica-Inspired Tokens ==================== */
+
+:root {
+  --bg-surface: #f2f5fa;
+  --bg-sidebar: #e9eef5;
+  --bg-panel: #ffffff;
+  --bg-panel-alt: #f6f8fc;
+  --line-border: rgba(15, 23, 42, 0.09);
+  --line-border-strong: rgba(15, 23, 42, 0.16);
+  --text-ink: #0f172a;
+  --text-muted: #425066;
+  --text-subtle: #64748b;
+  --accent-main: #0067c0;
+  --accent-soft: rgba(0, 103, 192, 0.10);
+  --accent-glow: rgba(0, 103, 192, 0.22);
+  --accent-ink: #ffffff;
+  --status-ok: #0d8a4e;
+  --status-warn: #b45309;
+  --status-danger: #c82829;
+  --panel-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px -4px rgba(15, 23, 42, 0.04);
+  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --canvas-glow: radial-gradient(ellipse 75% 42% at 50% -10%, rgba(0, 103, 192, 0.07), transparent 70%);
+  --skeleton-a: #e6ecf5;
+  --skeleton-b: #f1f5fb;
+  --scroll-thumb: rgba(100, 116, 139, 0.28);
+  --scroll-thumb-hover: rgba(100, 116, 139, 0.48);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg-surface: #0c1016;
+  --bg-sidebar: #10151d;
+  --bg-panel: #151b24;
+  --bg-panel-alt: #1b2330;
+  --line-border: rgba(203, 213, 225, 0.09);
+  --line-border-strong: rgba(203, 213, 225, 0.17);
+  --text-ink: #f1f5f9;
+  --text-muted: #b6c2d2;
+  --text-subtle: #7f8fa4;
+  --accent-main: #38bdf8;
+  --accent-soft: rgba(56, 189, 248, 0.13);
+  --accent-glow: rgba(56, 189, 248, 0.28);
+  --accent-ink: #04131d;
+  --status-ok: #34d399;
+  --status-warn: #fbbf24;
+  --status-danger: #f87171;
+  --panel-shadow: 0 2px 6px rgba(0, 0, 0, 0.28), 0 10px 24px -14px rgba(0, 0, 0, 0.55);
+  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --canvas-glow: radial-gradient(ellipse 80% 44% at 50% -12%, rgba(56, 189, 248, 0.085), transparent 68%);
+  --skeleton-a: #1d2634;
+  --skeleton-b: #263244;
+  --scroll-thumb: rgba(148, 163, 184, 0.22);
+  --scroll-thumb-hover: rgba(148, 163, 184, 0.42);
+  color-scheme: dark;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle ambient canvas depth — static gradient (zero continuous GPU blur cost). */
+.app-canvas {
+  background-color: var(--bg-surface);
+  background-image: var(--canvas-glow);
+  background-attachment: local;
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}
+
+/* Unified crisp depth & subtle top sheen across every module panel */
+main section.rounded-xl.bg-panel {
+  box-shadow: var(--panel-highlight), var(--panel-shadow);
+  contain: layout style;
+}
+
+/* Fast table/list virtualization hint for long inventories (Startup, Services, Software, Audit) */
+main table tbody tr,
+.perf-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+
+/* Numeric stability across counters, Mbps, Hz, RAM & timers */
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile controls & accessible focus rings */
+button:not(:disabled) {
+  transition-property: color, background-color, border-color, box-shadow, opacity, transform, filter;
+  transition-duration: 140ms;
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+button:not(:disabled):active {
+  transform: scale(0.985);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent-main);
+  outline-offset: 1px;
+}
+
+input[type="text"],
+input[type="search"],
+input[type="number"],
+input[type="password"],
+input:not([type]),
+select,
+textarea {
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+input[type="text"]:focus,
+input[type="search"]:focus,
+input[type="number"]:focus,
+input[type="password"]:focus,
+input:not([type]):focus,
+select:focus,
+textarea:focus {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Sleek native range sliders (DDC brightness, WASAPI volume, mixer) */
+input[type="range"] {
+  height: 5px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+/* Custom sleek thin scrollbars for WebView2 (Chromium) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+
+/* ==================== GPU-Composited Micro-Animations ==================== */
+
+@keyframes view-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.view-enter {
+  animation: view-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.dialog-in {
+  animation: dialog-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.toast-in {
+  animation: toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-bar {
+  background: linear-gradient(
+    90deg,
+    var(--skeleton-a) 25%,
+    var(--skeleton-b) 50%,
+    var(--skeleton-a) 75%
+  );
+  background-size: 220% 100%;
+  animation: shimmer 1.35s ease-in-out infinite;
+}
+
+@keyframes indeterminate-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.busy-bar {
+  animation: indeterminate-bar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-enter,
+  .dialog-in,
+  .toast-in,
+  .skeleton-bar,
+  .busy-bar {
+    animation: none !important;
+  }
+  .app-canvas {
+    scroll-behavior: auto;
+  }
+  button:not(:disabled):active {
+    transform: none;
+  }
+}

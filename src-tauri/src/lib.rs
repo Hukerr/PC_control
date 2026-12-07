@@ -1,0 +1,869 @@
+pub mod core;
+pub mod elevation;
+pub mod tray;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+
+use crate::core::engine::ActionEngine;
+use crate::core::error::{AppError, AppResult};
+use crate::core::store::Store;
+use crate::core::system_info;
+use crate::core::types::{
+    ActionPreview, ActionResult, ActionSpec, AppSettings, AuditEntry, DashboardExtra, DefenderInfo,
+    DisplayAudioSnapshot, ElevationStatus, NativeToolId, NetworkSnapshot, PowerStateSnapshot,
+    ScheduleStateSnapshot, SecuritySnapshot, ServicesSnapshot, StartupInventory, SystemOverview,
+    TweaksSnapshot,
+};
+use crate::core::win_util;
+use crate::elevation::client::ElevationManager;
+use crate::tray::TrayHandles;
+
+pub struct AppState {
+    pub engine: Arc<ActionEngine>,
+    pub elevation: Arc<ElevationManager>,
+    pub quitting: AtomicBool,
+    pub tray: Mutex<Option<TrayHandles>>,
+    pub pending_open_route: Mutex<Option<String>>,
+}
+
+fn extract_open_arg(args: &[String]) -> Option<String> {
+    for (i, a) in args.iter().enumerate() {
+        if a == "--open" {
+            if let Some(next) = args.get(i + 1) {
+                let clean = next.trim();
+                if !clean.is_empty() && clean.len() <= 64 {
+                    return Some(clean.to_string());
+                }
+            }
+        } else if let Some(rest) = a.strip_prefix("--open=") {
+            let clean = rest.trim();
+            if !clean.is_empty() && clean.len() <= 64 {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_data_dir() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local).join("PCControl");
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(".pc-control-data")
+}
+
+#[tauri::command]
+async fn get_overview(state: State<'_, AppState>) -> AppResult<SystemOverview> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_overview())
+        .await
+        .map_err(|e| AppError::System(format!("读取系统概览异常: {e}")))?
+}
+
+#[tauri::command]
+fn list_actions(state: State<'_, AppState>) -> Vec<ActionSpec> {
+    state.engine.list_actions()
+}
+
+#[tauri::command]
+fn preview_action(
+    state: State<'_, AppState>,
+    action_id: String,
+    input: Value,
+) -> AppResult<ActionPreview> {
+    state.engine.preview_action(&action_id, &input)
+}
+
+#[tauri::command]
+async fn execute_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action_id: String,
+    input: Value,
+) -> AppResult<ActionResult> {
+    let engine = state.engine.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        engine.execute_action(&action_id, &input)
+    })
+    .await
+    .map_err(|e| AppError::System(format!("后台任务执行异常: {e}")))??;
+
+    if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
+        handles.sync_keep_awake(app.state::<AppState>().engine.keep_awake_mode());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn rollback_audit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    audit_id: String,
+) -> AppResult<ActionResult> {
+    let engine = state.engine.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || engine.rollback_audit(&audit_id))
+        .await
+        .map_err(|e| AppError::System(format!("回滚任务执行异常: {e}")))??;
+
+    if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
+        handles.sync_keep_awake(app.state::<AppState>().engine.keep_awake_mode());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn list_audits(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    module_filter: Option<String>,
+    query: Option<String>,
+) -> AppResult<Vec<AuditEntry>> {
+    state
+        .engine
+        .list_audits(limit.unwrap_or(100), module_filter.as_deref(), query.as_deref())
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettings> {
+    state.engine.get_settings()
+}
+
+#[tauri::command]
+fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> AppResult<AppSettings> {
+    state.engine.save_settings(settings)
+}
+
+#[tauri::command]
+fn get_elevation_status(state: State<'_, AppState>) -> ElevationStatus {
+    state.elevation.status()
+}
+
+#[tauri::command]
+async fn unlock_elevation(state: State<'_, AppState>) -> AppResult<ElevationStatus> {
+    let elevation = state.elevation.clone();
+    tauri::async_runtime::spawn_blocking(move || elevation.unlock())
+        .await
+        .map_err(|e| AppError::System(format!("提权任务异常: {e}")))?
+}
+
+#[tauri::command]
+async fn lock_elevation(state: State<'_, AppState>) -> AppResult<ElevationStatus> {
+    let elevation = state.elevation.clone();
+    tauri::async_runtime::spawn_blocking(move || elevation.lock())
+        .await
+        .map_err(|e| AppError::System(format!("锁定任务异常: {e}")))
+}
+
+#[tauri::command]
+fn open_native_tool(tool: NativeToolId) -> AppResult<()> {
+    system_info::open_native_tool(tool)
+}
+
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> AppResult<()> {
+    win_util::reveal_in_explorer(&path)
+}
+
+#[tauri::command]
+async fn get_startup_inventory(
+    state: State<'_, AppState>,
+    include_system_tasks: Option<bool>,
+) -> AppResult<StartupInventory> {
+    let engine = state.engine.clone();
+    let inc = include_system_tasks.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || engine.get_startup_inventory(inc))
+        .await
+        .map_err(|e| AppError::System(format!("扫描自启动项异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_power_state(state: State<'_, AppState>) -> AppResult<PowerStateSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_power_state())
+        .await
+        .map_err(|e| AppError::System(format!("读取电源状态异常: {e}")))?
+}
+
+#[tauri::command]
+async fn query_power_requests_elevated(state: State<'_, AppState>) -> AppResult<String> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.query_power_requests_elevated())
+        .await
+        .map_err(|e| AppError::System(format!("扫描阻止睡眠项异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_schedule_state(state: State<'_, AppState>) -> AppResult<ScheduleStateSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_schedule_state())
+        .await
+        .map_err(|e| AppError::System(format!("读取定时与 WOL 状态异常: {e}")))
+}
+
+#[tauri::command]
+async fn get_services_snapshot(
+    state: State<'_, AppState>,
+    include_microsoft: Option<bool>,
+    include_ms_tasks: Option<bool>,
+) -> AppResult<ServicesSnapshot> {
+    let engine = state.engine.clone();
+    let inc_ms = include_microsoft.unwrap_or(false);
+    let inc_tasks = include_ms_tasks.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || engine.get_services_snapshot(inc_ms, inc_tasks))
+        .await
+        .map_err(|e| AppError::System(format!("扫描服务与计划任务异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_network_snapshot(
+    state: State<'_, AppState>,
+    include_ports: Option<bool>,
+) -> AppResult<NetworkSnapshot> {
+    let engine = state.engine.clone();
+    let ports = include_ports.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || engine.get_network_snapshot(ports))
+        .await
+        .map_err(|e| AppError::System(format!("读取网络与远程状态异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_display_audio_snapshot(
+    state: State<'_, AppState>,
+) -> AppResult<DisplayAudioSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_display_audio_snapshot())
+        .await
+        .map_err(|e| AppError::System(format!("读取显示与音频状态异常: {e}")))?
+}
+
+#[tauri::command]
+async fn identify_monitors(
+    state: State<'_, AppState>,
+    target_key: Option<String>,
+    duration_ms: Option<u32>,
+) -> AppResult<usize> {
+    let engine = state.engine.clone();
+    let dur = duration_ms.unwrap_or(3200);
+    tauri::async_runtime::spawn_blocking(move || engine.identify_monitors(target_key.as_deref(), dur))
+        .await
+        .map_err(|e| AppError::System(format!("弹出屏幕标识异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_tweaks_snapshot(state: State<'_, AppState>) -> AppResult<TweaksSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_tweaks_snapshot())
+        .await
+        .map_err(|e| AppError::System(format!("读取系统偏好与 WSL2 异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_security_snapshot(state: State<'_, AppState>) -> AppResult<SecuritySnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_security_snapshot())
+        .await
+        .map_err(|e| AppError::System(format!("读取安全与更新策略异常: {e}")))?
+}
+
+#[tauri::command]
+async fn query_defender_elevated(state: State<'_, AppState>) -> AppResult<DefenderInfo> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.query_defender_elevated())
+        .await
+        .map_err(|e| AppError::System(format!("读取 Defender 排除项异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_dashboard_extra(state: State<'_, AppState>) -> AppResult<DashboardExtra> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_dashboard_extra())
+        .await
+        .map_err(|e| AppError::System(format!("读取实时遥测与场景方案异常: {e}")))?
+}
+
+#[tauri::command]
+fn take_pending_open_route(state: State<'_, AppState>) -> Option<String> {
+    state.pending_open_route.lock().take()
+}
+
+#[tauri::command]
+async fn get_ecoqos_snapshot(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::EcoQosSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_ecoqos_snapshot())
+        .await
+        .map_err(|e| AppError::System(format!("读取效率模式状态异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_timesync_snapshot(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::TimeSyncSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_timesync_snapshot())
+        .await
+        .map_err(|e| AppError::System(format!("读取时间同步状态异常: {e}")))?
+}
+
+#[tauri::command]
+async fn probe_ntp_servers(
+    state: State<'_, AppState>,
+    extra_host: Option<String>,
+) -> AppResult<Vec<crate::core::types::NtpProbeResult>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.probe_ntp_servers(extra_host.as_deref()))
+        .await
+        .map_err(|e| AppError::System(format!("NTP 测速异常: {e}")))
+}
+
+#[tauri::command]
+async fn list_wifi_passwords(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::WifiProfileSecret>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_wifi_passwords())
+        .await
+        .map_err(|e| AppError::System(format!("读取已存 Wi-Fi 失败: {e}")))?
+}
+
+#[tauri::command]
+async fn benchmark_dns(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::DnsBenchResult>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.benchmark_dns())
+        .await
+        .map_err(|e| AppError::System(format!("DNS 测速异常: {e}")))?
+}
+
+#[tauri::command]
+async fn query_public_ip(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::PublicIpInfo> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.query_public_ip())
+        .await
+        .map_err(|e| AppError::System(format!("查询公网 IP 异常: {e}")))?
+}
+
+#[tauri::command]
+async fn sample_network_traffic(
+    state: State<'_, AppState>,
+    include_connections: Option<bool>,
+) -> AppResult<crate::core::types::TrafficSample> {
+    let engine = state.engine.clone();
+    let inc = include_connections.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || engine.sample_network_traffic(inc))
+        .await
+        .map_err(|e| AppError::System(format!("采样实时流量异常: {e}")))?
+}
+
+#[tauri::command]
+async fn list_all_env_vars(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::EnvVarEntry>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_all_env_vars())
+        .await
+        .map_err(|e| AppError::System(format!("读取环境变量异常: {e}")))?
+}
+
+#[tauri::command]
+async fn list_context_menu_items(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::ContextMenuItem>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_context_menu_items())
+        .await
+        .map_err(|e| AppError::System(format!("扫描右键菜单异常: {e}")))?
+}
+
+#[tauri::command]
+async fn list_disallowed_certs(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::DisallowedCertInfo>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_disallowed_certs())
+        .await
+        .map_err(|e| AppError::System(format!("读取拦截证书列表异常: {e}")))?
+}
+
+#[tauri::command]
+async fn inspect_file_cert(
+    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<crate::core::types::FileCertPreview> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.inspect_file_cert(&path))
+        .await
+        .map_err(|e| AppError::System(format!("读取文件签名异常: {e}")))?
+}
+
+#[tauri::command]
+async fn list_installed_apps(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::InstalledAppItem>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_installed_apps())
+        .await
+        .map_err(|e| AppError::System(format!("扫描已装软件异常: {e}")))?
+}
+
+#[tauri::command]
+async fn list_winget_upgrades(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::WingetUpgradeItem>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_winget_upgrades())
+        .await
+        .map_err(|e| AppError::System(format!("检查 WinGet 更新异常: {e}")))?
+}
+
+#[tauri::command]
+async fn search_winget_packages(
+    state: State<'_, AppState>,
+    query: String,
+) -> AppResult<Vec<crate::core::types::WingetSearchItem>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.search_winget_packages(&query))
+        .await
+        .map_err(|e| AppError::System(format!("搜索 WinGet 软件异常: {e}")))?
+}
+
+#[tauri::command]
+async fn list_driver_store(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::DriverStoreSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_driver_store())
+        .await
+        .map_err(|e| AppError::System(format!("扫描驱动仓库异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_features_and_runtimes(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::FeaturesRuntimesSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_features_and_runtimes())
+        .await
+        .map_err(|e| AppError::System(format!("检测可选功能与运行库异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_disk_health(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::DiskHealthSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_disk_health())
+        .await
+        .map_err(|e| AppError::System(format!("读取硬盘 SMART 健康度异常: {e}")))?
+}
+
+#[tauri::command]
+async fn analyze_disk_space(
+    state: State<'_, AppState>,
+    root: String,
+) -> AppResult<crate::core::types::SpaceAnalysisResult> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.analyze_disk_space(&root))
+        .await
+        .map_err(|e| AppError::System(format!("分析空间占用异常: {e}")))?
+}
+
+#[tauri::command]
+async fn scan_app_caches(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::AppCacheItem>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.scan_app_caches())
+        .await
+        .map_err(|e| AppError::System(format!("扫描应用缓存异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_memory_snapshot(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::MemorySnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_memory_snapshot())
+        .await
+        .map_err(|e| AppError::System(format!("读取内存快照异常: {e}")))?
+}
+
+#[tauri::command]
+async fn find_file_locks(
+    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<crate::core::types::FileLockReport> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.find_file_locks(&path))
+        .await
+        .map_err(|e| AppError::System(format!("扫描文件占用异常: {e}")))?
+}
+
+#[tauri::command]
+async fn list_windows(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::WindowManagerSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_windows())
+        .await
+        .map_err(|e| AppError::System(format!("枚举窗口异常: {e}")))?
+}
+
+#[tauri::command]
+fn list_external_tools(state: State<'_, AppState>) -> Vec<crate::core::types::ExternalToolEntry> {
+    state.engine.list_external_tools()
+}
+
+#[tauri::command]
+async fn inspect_exe_meta(
+    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<crate::core::types::ExeMetaPreview> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.inspect_exe_meta(&path))
+        .await
+        .map_err(|e| AppError::System(format!("读取程序信息异常: {e}")))
+}
+
+#[tauri::command]
+fn launch_external_tool(
+    state: State<'_, AppState>,
+    id: String,
+    force_admin: Option<bool>,
+) -> AppResult<String> {
+    state.engine.launch_external_tool(&id, force_admin)
+}
+
+#[tauri::command]
+fn list_favorites(state: State<'_, AppState>) -> Vec<crate::core::types::FavoriteItem> {
+    state.engine.list_favorites()
+}
+
+#[tauri::command]
+fn save_favorites(
+    state: State<'_, AppState>,
+    items: Vec<crate::core::types::FavoriteItem>,
+) -> AppResult<Vec<crate::core::types::FavoriteItem>> {
+    state.engine.save_favorites(items)
+}
+
+#[tauri::command]
+fn list_history(state: State<'_, AppState>) -> Vec<crate::core::types::HistoryItem> {
+    state.engine.list_history()
+}
+
+#[tauri::command]
+fn record_history(
+    state: State<'_, AppState>,
+    route: String,
+    tab: Option<String>,
+    label: String,
+) -> AppResult<Vec<crate::core::types::HistoryItem>> {
+    state.engine.record_history(&route, tab.as_deref(), &label)
+}
+
+#[tauri::command]
+fn export_config_bundle(state: State<'_, AppState>) -> AppResult<String> {
+    state.engine.export_config_bundle()
+}
+
+#[tauri::command]
+async fn read_crash_logs(
+    state: State<'_, AppState>,
+    days: u32,
+) -> AppResult<crate::core::types::CrashLogSnapshot> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.read_crash_logs(days))
+        .await
+        .map_err(|e| AppError::System(format!("读取崩溃日志异常: {e}")))?
+}
+
+#[tauri::command]
+async fn get_hardware_specs(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::HardwareSpecSheet> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_hardware_specs())
+        .await
+        .map_err(|e| AppError::System(format!("读取硬件配置单异常: {e}")))?
+}
+
+#[tauri::command]
+async fn export_hardware_specs_file(
+    state: State<'_, AppState>,
+    dest_dir: String,
+    format: String,
+) -> AppResult<String> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.export_hardware_specs_file(&dest_dir, &format))
+        .await
+        .map_err(|e| AppError::System(format!("导出硬件配置单异常: {e}")))?
+}
+
+#[tauri::command]
+async fn run_health_check(
+    state: State<'_, AppState>,
+    include_winget: bool,
+) -> AppResult<crate::core::types::HealthCheckReport> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.run_health_check(include_winget))
+        .await
+        .map_err(|e| AppError::System(format!("一键体检异常: {e}")))?
+}
+
+#[tauri::command]
+async fn list_uwp_apps(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::core::types::UwpAppItem>> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_uwp_apps())
+        .await
+        .map_err(|e| AppError::System(format!("读取预装 UWP 应用异常: {e}")))?
+}
+
+#[tauri::command]
+async fn inspect_winget_export_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<crate::core::types::WingetExportPreview> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.inspect_winget_export_file(&path))
+        .await
+        .map_err(|e| AppError::System(format!("解析软件清单异常: {e}")))?
+}
+
+#[tauri::command]
+fn list_speedtest_nodes(state: State<'_, AppState>) -> Vec<crate::core::types::SpeedTestNode> {
+    state.engine.list_speedtest_nodes()
+}
+
+#[tauri::command]
+async fn get_active_net_route(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::ActiveNetRouteInfo> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.get_active_net_route())
+        .await
+        .map_err(|e| AppError::System(format!("检测当前上网方式异常: {e}")))?
+}
+
+#[tauri::command]
+async fn run_speed_test(
+    state: State<'_, AppState>,
+    node_id: String,
+    duration_secs: u32,
+    include_upload: bool,
+) -> AppResult<crate::core::types::SpeedTestResult> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.run_speed_test(&node_id, duration_secs, include_upload)
+    })
+    .await
+    .map_err(|e| AppError::System(format!("网络测速任务异常: {e}")))?
+}
+
+#[tauri::command]
+fn list_speedtest_history(state: State<'_, AppState>) -> Vec<crate::core::types::SpeedTestResult> {
+    state.engine.list_speedtest_history()
+}
+
+#[tauri::command]
+fn clear_speedtest_history(state: State<'_, AppState>) -> AppResult<()> {
+    state.engine.clear_speedtest_history()
+}
+
+#[tauri::command]
+async fn pick_path_dialog(
+    pick_folder: bool,
+    title: String,
+    filter_label: Option<String>,
+    filter_spec: Option<String>,
+) -> AppResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        win_util::pick_path_dialog(
+            pick_folder,
+            &title,
+            filter_label.as_deref(),
+            filter_spec.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| AppError::System(format!("文件选择框异常: {e}")))?
+}
+
+#[tauri::command]
+fn create_desktop_shortcut(
+    name: String,
+    route_target: String,
+    description: String,
+) -> AppResult<String> {
+    let clean_target = route_target.trim();
+    if clean_target.is_empty()
+        || clean_target.len() > 64
+        || !clean_target
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+    {
+        return Err(AppError::InvalidInput("非法的快捷方式目标路由".into()));
+    }
+    let args = format!("--open {clean_target}");
+    win_util::create_desktop_shortcut(&name, &args, &description)
+}
+
+#[tauri::command]
+fn minimize_to_tray_only(app: AppHandle) {
+    tray::release_main_window(&app);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    tray::request_full_exit(&app);
+}
+
+pub fn run() {
+    let data_dir = resolve_data_dir();
+    let db_path = data_dir.join("pc_control.db");
+    let run_dir = data_dir.join("run");
+
+    let store = Arc::new(Store::open(&db_path).expect("failed to initialize SQLite store"));
+    let elevation = Arc::new(ElevationManager::new(store.clone(), run_dir));
+    let engine = Arc::new(ActionEngine::new(store, elevation.clone()));
+
+    let raw_args: Vec<String> = std::env::args().collect();
+    let start_minimized = raw_args.iter().any(|a| a == "--minimized");
+    let initial_open = extract_open_arg(&raw_args);
+
+    let state = AppState {
+        engine,
+        elevation,
+        quitting: AtomicBool::new(false),
+        tray: Mutex::new(None),
+        pending_open_route: Mutex::new(initial_open),
+    };
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let target = extract_open_arg(&args);
+            if let Some(ref t) = target {
+                *app.state::<AppState>().pending_open_route.lock() = Some(t.clone());
+            }
+            let _ = tray::ensure_main_window(app);
+            if let Some(t) = target {
+                let _ = app.emit("pc-control://navigate", t);
+            }
+        }))
+        .manage(state)
+        .setup(move |app| {
+            let handles = tray::setup_tray(app.handle())?;
+            *app.state::<AppState>().tray.lock() = Some(handles);
+            if !start_minimized {
+                tray::ensure_main_window(app.handle())?;
+            } else {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    if h.get_webview_window(tray::MAIN_WINDOW_LABEL).is_none() {
+                        tray::reclaim_idle_memory(&h);
+                    }
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_overview,
+            list_actions,
+            preview_action,
+            execute_action,
+            rollback_audit,
+            list_audits,
+            get_settings,
+            save_settings,
+            get_elevation_status,
+            unlock_elevation,
+            lock_elevation,
+            open_native_tool,
+            reveal_in_explorer,
+            get_startup_inventory,
+            get_power_state,
+            query_power_requests_elevated,
+            get_schedule_state,
+            get_services_snapshot,
+            get_network_snapshot,
+            get_display_audio_snapshot,
+            identify_monitors,
+            get_tweaks_snapshot,
+            get_security_snapshot,
+            query_defender_elevated,
+            get_dashboard_extra,
+            take_pending_open_route,
+            get_ecoqos_snapshot,
+            get_timesync_snapshot,
+            probe_ntp_servers,
+            list_wifi_passwords,
+            benchmark_dns,
+            query_public_ip,
+            sample_network_traffic,
+            list_all_env_vars,
+            list_context_menu_items,
+            list_disallowed_certs,
+            inspect_file_cert,
+            list_installed_apps,
+            list_winget_upgrades,
+            search_winget_packages,
+            list_driver_store,
+            get_features_and_runtimes,
+            get_disk_health,
+            analyze_disk_space,
+            scan_app_caches,
+            get_memory_snapshot,
+            find_file_locks,
+            list_windows,
+            list_external_tools,
+            inspect_exe_meta,
+            launch_external_tool,
+            list_favorites,
+            save_favorites,
+            list_history,
+            record_history,
+            export_config_bundle,
+            read_crash_logs,
+            get_hardware_specs,
+            export_hardware_specs_file,
+            run_health_check,
+            list_uwp_apps,
+            inspect_winget_export_file,
+            list_speedtest_nodes,
+            get_active_net_route,
+            run_speed_test,
+            list_speedtest_history,
+            clear_speedtest_history,
+            pick_path_dialog,
+            create_desktop_shortcut,
+            minimize_to_tray_only,
+            quit_app,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building PC Control application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, .. } = event {
+            let state = app_handle.state::<AppState>();
+            if !state.quitting.load(Ordering::SeqCst) {
+                // Keep pure Rust tray resident after the WebView2 window is destroyed.
+                api.prevent_exit();
+            }
+        }
+    });
+}
