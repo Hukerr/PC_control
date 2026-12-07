@@ -210,6 +210,15 @@ class AppStore {
       window.matchMedia('(prefers-color-scheme: dark)').matches;
     const resolved = theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme;
     document.documentElement.setAttribute('data-theme', resolved);
+    try {
+      if (theme === 'system') {
+        window.localStorage.removeItem('windeck_theme');
+      } else {
+        window.localStorage.setItem('windeck_theme', theme);
+      }
+    } catch {
+      // Ignore storage failures
+    }
   }
 
   async init() {
@@ -384,9 +393,14 @@ class AppStore {
   }
 
   async cycleTheme() {
-    const order: AppSettings['theme'][] = ['system', 'light', 'dark'];
+    const order: AppSettings['theme'][] = ['system', 'light', 'dark', 'bebop'];
     const next = order[(order.indexOf(this.settings.theme) + 1) % order.length];
-    const labels = { system: '跟随系统', light: '浅色', dark: '深色' };
+    const labels: Record<AppSettings['theme'], string> = {
+      system: '跟随系统',
+      light: '浅色',
+      dark: '深色',
+      bebop: '星际牛仔 · Hi-Fi 暗房',
+    };
     await this.saveSettings({ ...this.settings, theme: next }, true);
     this.pushToast('info', `外观已切换为：${labels[next]}`);
   }

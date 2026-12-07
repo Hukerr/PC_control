@@ -23,7 +23,7 @@ export interface ElevationStatus {
 export type UiMode = 'simple' | 'expert';
 
 export interface AppSettings {
-  theme: 'system' | 'light' | 'dark';
+  theme: 'system' | 'light' | 'dark' | 'bebop';
   uiMode: UiMode;
   closeToTray: boolean;
   destroyWebviewOnClose: boolean;
@@ -1558,4 +1558,49 @@ export interface MemoryGuardTick {
   totalAutoReleases: number;
   totalFreedBytes: number;
   newEvent: MemoryGuardEvent | null;
+}
+
+// ==================== Floating Desktop Status Ball ====================
+
+export type FloatBallStyle = 'capsule' | 'orb';
+export type FloatBallTheme = 'auto' | 'dark' | 'light' | 'bebop';
+export type FloatBallTempSource = 'auto' | 'gpu' | 'ssd';
+export type FloatBallDoubleClickAction = 'open_memory' | 'trim_memory' | 'open_overview';
+
+export interface FloatBallConfig {
+  enabled: boolean;
+  style: FloatBallStyle | string;
+  theme: FloatBallTheme | string;
+  tempSource: FloatBallTempSource | string;
+  doubleClickAction: FloatBallDoubleClickAction | string;
+  intervalSecs: number;
+  opacityPercent: number;
+  alwaysOnTop: boolean;
+  snapToEdge: boolean;
+  locked: boolean;
+  clickThrough: boolean;
+  posX: number | null;
+  posY: number | null;
+}
+
+export interface FloatBallTelemetry {
+  ramPercent: number;
+  ramUsedBytes: number;
+  ramTotalBytes: number;
+  cpuPercent: number;
+  gpuTempC: number | null;
+  gpuUtilPercent: number | null;
+  gpuName: string | null;
+  ssdTempC: number | null;
+  displayTempC: number | null;
+  displayTempLabel: string;
+}
+
+export interface FloatBallStatus {
+  config: FloatBallConfig;
+  running: boolean;
+  telemetry: FloatBallTelemetry;
+  nvmlAvailable: boolean;
+  nvmeTempAvailable: boolean;
+  cpuTempNote: string;
 }

@@ -15,6 +15,7 @@
     Trash2,
     X,
   } from 'lucide-svelte';
+  import FloatBallCard from './FloatBallCard.svelte';
   import { api, formatApiError } from '../../lib/api';
   import { formatBytes, formatCountdown } from '../../lib/format';
   import { appStore } from '../../lib/stores/app.svelte';
@@ -720,6 +721,9 @@
       </button>
     </div>
   </section>
+
+  <!-- Desktop Floating Status Ball Quick Control -->
+  <FloatBallCard {isSimple} compact />
 
   <!-- 2. Auto Threshold Deep Release Guard Rules -->
   {#if cfg}

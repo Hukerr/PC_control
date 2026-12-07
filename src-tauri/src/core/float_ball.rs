@@ -1,0 +1,2969 @@
+//! Pure-Rust native Win32 floating desktop status ball (`UpdateLayeredWindow` per-pixel alpha).
+//!
+//! Renders either a sleek glassmorphic Dynamic-Island-style **capsule** or a classic dual-ring
+//! **orb** using analytical anti-aliased SDF geometry (Gaussian drop shadow, frosted glass
+//! luminance gradient, specular rim highlight, angular-gradient rounded progress arcs, and
+//! glowing thermometer tube) overlaid with GDI+ premultiplied anti-aliased typography.
+//!
+//! Keeps zero Tauri framework imports, zero external crates, zero kernel drivers (`WinRing0`), and
+//! zero background overhead when disabled (thread & window are destroyed cleanly).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+
+use crate::core::error::{AppError, AppResult};
+use crate::core::store::Store;
+use crate::core::types::{FloatBallConfig, FloatBallStatus, FloatBallTelemetry};
+
+pub const FLOAT_BALL_CONFIG_KEY: &str = "float_ball_config";
+
+pub const CPU_TEMP_HONEST_NOTE: &str =
+    "为保持零内核驱动（不使用 WinRing0，避免与 Windows HVCI 及游戏反作弊冲突），悬浮球不读取假 ACPI 常量，而是实时显示免提权的 GPU（NVIDIA NVML）与 NVMe SSD 真实温度。";
+
+#[derive(Debug, Clone)]
+pub enum FloatBallEvent {
+    OpenRoute(String),
+    TrimMemoryNow,
+    ConfigChanged(FloatBallConfig),
+}
+
+pub type FloatBallCallback = Arc<dyn Fn(FloatBallEvent) + Send + Sync>;
+
+pub fn sanitize_config(mut cfg: FloatBallConfig) -> FloatBallConfig {
+    cfg.style = match cfg.style.trim().to_ascii_lowercase().as_str() {
+        "orb" => "orb".into(),
+        _ => "capsule".into(),
+    };
+    cfg.theme = match cfg.theme.trim().to_ascii_lowercase().as_str() {
+        "dark" => "dark".into(),
+        "light" => "light".into(),
+        "bebop" => "bebop".into(),
+        _ => "auto".into(),
+    };
+    cfg.temp_source = match cfg.temp_source.trim().to_ascii_lowercase().as_str() {
+        "gpu" => "gpu".into(),
+        "ssd" => "ssd".into(),
+        _ => "auto".into(),
+    };
+    cfg.double_click_action = match cfg.double_click_action.trim().to_ascii_lowercase().as_str() {
+        "trim_memory" => "trim_memory".into(),
+        "open_overview" => "open_overview".into(),
+        _ => "open_memory".into(),
+    };
+    cfg.interval_secs = cfg.interval_secs.clamp(1, 5);
+    cfg.opacity_percent = cfg.opacity_percent.clamp(60, 100);
+    if cfg.pos_x.is_none() || cfg.pos_y.is_none() {
+        cfg.pos_x = None;
+        cfg.pos_y = None;
+    }
+    cfg
+}
+
+pub fn load_config(store: &Store) -> FloatBallConfig {
+    store
+        .get_kv(FLOAT_BALL_CONFIG_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<FloatBallConfig>(&raw).ok())
+        .map(sanitize_config)
+        .unwrap_or_default()
+}
+
+pub fn save_config_to_store(store: &Store, cfg: &FloatBallConfig) -> AppResult<()> {
+    let raw = serde_json::to_string(cfg)
+        .map_err(|e| AppError::System(format!("序列化悬浮球配置失败: {e}")))?;
+    store.set_kv(FLOAT_BALL_CONFIG_KEY, &raw)
+}
+
+pub fn pick_display_temp(
+    source: &str,
+    gpu_temp: Option<i32>,
+    ssd_temp: Option<i32>,
+) -> (Option<i32>, &'static str) {
+    match source {
+        "gpu" => (gpu_temp, "GPU"),
+        "ssd" => (ssd_temp, "SSD"),
+        _ => {
+            if let Some(t) = gpu_temp {
+                (Some(t), "GPU")
+            } else if let Some(t) = ssd_temp {
+                (Some(t), "SSD")
+            } else {
+                (None, "TEMP")
+            }
+        }
+    }
+}
+
+/// Computes logical DIP canvas `(width, height)` including generous drop-shadow margin.
+pub fn canvas_dip_size(style: &str) -> (f32, f32) {
+    if style == "orb" {
+        (104.0, 106.0)
+    } else {
+        (258.0, 78.0)
+    }
+}
+
+/// Body rect `(left, top, right, bottom)` in logical DIP inside the canvas.
+fn body_dip_rect(style: &str) -> (f32, f32, f32, f32) {
+    if style == "orb" {
+        // 72 x 72 circle centered at (52, 48) -> top pad 12, bottom pad 22 for soft drop shadow.
+        (16.0, 12.0, 88.0, 84.0)
+    } else {
+        // 230 x 50 pill -> left/right pad 14, top pad 10, bottom pad 18 for soft drop shadow.
+        (14.0, 10.0, 244.0, 60.0)
+    }
+}
+
+/// Pure magnetic clamp/snap helper (multi-monitor virtual desktop safe, supports negative coordinates).
+pub fn clamp_and_snap_pos(
+    x: i32,
+    y: i32,
+    win_w: i32,
+    win_h: i32,
+    pad_l: i32,
+    pad_t: i32,
+    pad_r: i32,
+    pad_b: i32,
+    work_l: i32,
+    work_t: i32,
+    work_r: i32,
+    work_b: i32,
+    snap_to_edge: bool,
+    snap_dist: i32,
+) -> (i32, i32) {
+    let margin = 6;
+    let min_x = work_l + margin - pad_l;
+    let max_x = (work_r - margin - (win_w - pad_r)).max(min_x);
+    let min_y = work_t + margin - pad_t;
+    let max_y = (work_b - margin - (win_h - pad_b)).max(min_y);
+
+    let mut nx = x.clamp(min_x, max_x);
+    let mut ny = y.clamp(min_y, max_y);
+
+    if snap_to_edge && snap_dist > 0 {
+        if (nx - min_x).abs() <= snap_dist {
+            nx = min_x;
+        } else if (max_x - nx).abs() <= snap_dist {
+            nx = max_x;
+        }
+        if (ny - min_y).abs() <= snap_dist {
+            ny = min_y;
+        } else if (max_y - ny).abs() <= snap_dist {
+            ny = max_y;
+        }
+    }
+    (nx, ny)
+}
+
+// ==================== Dynamic Telemetry Samplers (0 admin, 0 kernel driver) ====================
+
+#[cfg(windows)]
+mod sensors {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    use windows::core::{PCSTR, PCWSTR};
+    use windows::Win32::Foundation::{FreeLibrary, FILETIME, HMODULE};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Threading::GetSystemTimes;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct NvmlUtilization {
+        gpu: u32,
+        memory: u32,
+    }
+
+    type FnInitV2 = unsafe extern "C" fn() -> i32;
+    type FnShutdown = unsafe extern "C" fn() -> i32;
+    type FnGetCount = unsafe extern "C" fn(*mut u32) -> i32;
+    type FnGetHandle = unsafe extern "C" fn(u32, *mut *mut c_void) -> i32;
+    type FnGetTemp = unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> i32;
+    type FnGetUtil = unsafe extern "C" fn(*mut c_void, *mut NvmlUtilization) -> i32;
+    type FnGetName = unsafe extern "C" fn(*mut c_void, *mut u8, u32) -> i32;
+
+    pub struct NvmlSession {
+        module: HMODULE,
+        shutdown: FnShutdown,
+        device: *mut c_void,
+        get_temp: FnGetTemp,
+        get_util: Option<FnGetUtil>,
+        pub gpu_name: Option<String>,
+    }
+
+    unsafe impl Send for NvmlSession {}
+
+    impl NvmlSession {
+        pub fn try_open() -> Option<Self> {
+            let candidates = [
+                r"C:\Windows\System32\nvml.dll".to_string(),
+                format!(
+                    r"{}\NVIDIA Corporation\NVSMI\nvml.dll",
+                    std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())
+                ),
+            ];
+            let mut module = HMODULE::default();
+            for path in &candidates {
+                if !std::path::Path::new(path).is_file() {
+                    continue;
+                }
+                let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+                if let Ok(m) = unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) } {
+                    if !m.is_invalid() {
+                        module = m;
+                        break;
+                    }
+                }
+            }
+            if module.is_invalid() {
+                return None;
+            }
+
+            unsafe {
+                let Some(p_init) = GetProcAddress(module, PCSTR(b"nvmlInit_v2\0".as_ptr())) else {
+                    let _ = FreeLibrary(module);
+                    return None;
+                };
+                let Some(p_shut) = GetProcAddress(module, PCSTR(b"nvmlShutdown\0".as_ptr())) else {
+                    let _ = FreeLibrary(module);
+                    return None;
+                };
+                let Some(p_cnt) =
+                    GetProcAddress(module, PCSTR(b"nvmlDeviceGetCount_v2\0".as_ptr()))
+                else {
+                    let _ = FreeLibrary(module);
+                    return None;
+                };
+                let Some(p_hdl) =
+                    GetProcAddress(module, PCSTR(b"nvmlDeviceGetHandleByIndex_v2\0".as_ptr()))
+                else {
+                    let _ = FreeLibrary(module);
+                    return None;
+                };
+                let Some(p_temp) =
+                    GetProcAddress(module, PCSTR(b"nvmlDeviceGetTemperature\0".as_ptr()))
+                else {
+                    let _ = FreeLibrary(module);
+                    return None;
+                };
+
+                let init: FnInitV2 = std::mem::transmute(p_init);
+                let shutdown: FnShutdown = std::mem::transmute(p_shut);
+                let get_count: FnGetCount = std::mem::transmute(p_cnt);
+                let get_handle: FnGetHandle = std::mem::transmute(p_hdl);
+                let get_temp: FnGetTemp = std::mem::transmute(p_temp);
+                let get_util: Option<FnGetUtil> =
+                    GetProcAddress(module, PCSTR(b"nvmlDeviceGetUtilizationRates\0".as_ptr()))
+                        .map(|f| std::mem::transmute(f));
+                let get_name: Option<FnGetName> =
+                    GetProcAddress(module, PCSTR(b"nvmlDeviceGetName\0".as_ptr()))
+                        .map(|f| std::mem::transmute(f));
+
+                if init() != 0 {
+                    let _ = FreeLibrary(module);
+                    return None;
+                }
+                let mut count: u32 = 0;
+                if get_count(&mut count) != 0 || count == 0 {
+                    let _ = shutdown();
+                    let _ = FreeLibrary(module);
+                    return None;
+                }
+                let mut device: *mut c_void = std::ptr::null_mut();
+                if get_handle(0, &mut device) != 0 || device.is_null() {
+                    let _ = shutdown();
+                    let _ = FreeLibrary(module);
+                    return None;
+                }
+                let gpu_name = get_name.and_then(|f| {
+                    let mut buf = [0u8; 96];
+                    if f(device, buf.as_mut_ptr(), buf.len() as u32) == 0 {
+                        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                        let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+                        if s.is_empty() { None } else { Some(s) }
+                    } else {
+                        None
+                    }
+                });
+                Some(Self {
+                    module,
+                    shutdown,
+                    device,
+                    get_temp,
+                    get_util,
+                    gpu_name,
+                })
+            }
+        }
+
+        pub fn sample(&self) -> (Option<i32>, Option<u32>) {
+            unsafe {
+                let mut temp: u32 = 0;
+                let temp_c = if (self.get_temp)(self.device, 0, &mut temp) == 0
+                    && (1..=140).contains(&temp)
+                {
+                    Some(temp as i32)
+                } else {
+                    None
+                };
+                let util_pct = self.get_util.and_then(|f| {
+                    let mut u = NvmlUtilization::default();
+                    if f(self.device, &mut u) == 0 {
+                        Some(u.gpu.min(100))
+                    } else {
+                        None
+                    }
+                });
+                (temp_c, util_pct)
+            }
+        }
+    }
+
+    impl Drop for NvmlSession {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = (self.shutdown)();
+                let _ = FreeLibrary(self.module);
+            }
+        }
+    }
+
+    /// Cached one-shot availability check for the Settings UI when the floating ball is off.
+    pub fn probe_nvml_once() -> (bool, Option<i32>, Option<u32>, Option<String>) {
+        static HAS_DLL: OnceLock<bool> = OnceLock::new();
+        let exists = *HAS_DLL.get_or_init(|| {
+            let p1 = r"C:\Windows\System32\nvml.dll";
+            let p2 = format!(
+                r"{}\NVIDIA Corporation\NVSMI\nvml.dll",
+                std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())
+            );
+            std::path::Path::new(p1).is_file() || std::path::Path::new(&p2).is_file()
+        });
+        if !exists {
+            return (false, None, None, None);
+        }
+        if let Some(sess) = NvmlSession::try_open() {
+            let (t, u) = sess.sample();
+            let name = sess.gpu_name.clone();
+            (true, t, u, name)
+        } else {
+            (false, None, None, None)
+        }
+    }
+
+    #[inline]
+    fn ft_to_u64(ft: FILETIME) -> u64 {
+        ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+    }
+
+    #[derive(Default)]
+    pub struct CpuSampler {
+        prev: Option<(u64, u64, u64)>,
+        last_pct: u32,
+    }
+
+    impl CpuSampler {
+        pub fn sample(&mut self) -> u32 {
+            let mut idle = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut user = FILETIME::default();
+            let ok = unsafe {
+                GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).is_ok()
+            };
+            if !ok {
+                return self.last_pct;
+            }
+            let cur = (ft_to_u64(idle), ft_to_u64(kernel), ft_to_u64(user));
+            if let Some((pi, pk, pu)) = self.prev {
+                let di = cur.0.saturating_sub(pi);
+                let dk = cur.1.saturating_sub(pk);
+                let du = cur.2.saturating_sub(pu);
+                let total = dk.saturating_add(du);
+                if total > 0 {
+                    let busy = total.saturating_sub(di);
+                    let pct = ((busy as f64 / total as f64) * 100.0).round() as u32;
+                    self.last_pct = pct.min(100);
+                }
+            }
+            self.prev = Some(cur);
+            self.last_pct
+        }
+    }
+
+    pub fn system_prefers_light() -> bool {
+        use crate::core::types::RegHive;
+        crate::core::win_util::reg::read_dword(
+            RegHive::Hkcu,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme",
+            false,
+        )
+        .map(|v| v != 0)
+        .unwrap_or(false)
+    }
+}
+
+// ==================== Pure-Rust Analytical SDF Glass Renderer + GDI+ Text ====================
+
+#[derive(Clone, Copy)]
+struct Rgba {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+}
+
+impl Rgba {
+    const fn from_hex(rgb: u32, a: f32) -> Self {
+        Self {
+            r: ((rgb >> 16) & 0xFF) as f32 / 255.0,
+            g: ((rgb >> 8) & 0xFF) as f32 / 255.0,
+            b: (rgb & 0xFF) as f32 / 255.0,
+            a,
+        }
+    }
+
+    fn lerp(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        Self {
+            r: self.r + (other.r - self.r) * t,
+            g: self.g + (other.g - self.g) * t,
+            b: self.b + (other.b - self.b) * t,
+            a: self.a + (other.a - self.a) * t,
+        }
+    }
+}
+
+/// Premultiplied Porter-Duff `src OVER dst`.
+#[inline]
+fn over_premul(dst: &mut [f32; 4], src: Rgba) {
+    let sa = src.a.clamp(0.0, 1.0);
+    if sa <= 1e-5 {
+        return;
+    }
+    let inv = 1.0 - sa;
+    dst[0] = src.r * sa + dst[0] * inv;
+    dst[1] = src.g * sa + dst[1] * inv;
+    dst[2] = src.b * sa + dst[2] * inv;
+    dst[3] = sa + dst[3] * inv;
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (hx - r);
+    let qy = (py - cy).abs() - (hy - r);
+    let out = qx.max(0.0).hypot(qy.max(0.0));
+    let inn = qx.max(qy).min(0.0);
+    out + inn - r
+}
+
+#[inline]
+fn sd_segment_y(px: f32, py: f32, x0: f32, y_top: f32, y_bot: f32) -> f32 {
+    let cy = py.clamp(y_top, y_bot);
+    (px - x0).hypot(py - cy)
+}
+
+fn ram_gradient(pct: u32, light: bool, bebop: bool, flash: f32) -> (Rgba, Rgba) {
+    let base = if bebop {
+        if pct >= 85 {
+            (Rgba::from_hex(0xD92B5A, 1.0), Rgba::from_hex(0xF04B78, 1.0))
+        } else {
+            (Rgba::from_hex(0xF2C12E, 1.0), Rgba::from_hex(0xF9DA6B, 1.0))
+        }
+    } else if pct >= 85 {
+        if light {
+            (Rgba::from_hex(0xE11D48, 1.0), Rgba::from_hex(0xF43F5E, 1.0))
+        } else {
+            (Rgba::from_hex(0xFB7185, 1.0), Rgba::from_hex(0xF43F5E, 1.0))
+        }
+    } else if pct >= 70 {
+        if light {
+            (Rgba::from_hex(0xD97706, 1.0), Rgba::from_hex(0xF59E0B, 1.0))
+        } else {
+            (Rgba::from_hex(0xF59E0B, 1.0), Rgba::from_hex(0xFDE047, 1.0))
+        }
+    } else if light {
+        (Rgba::from_hex(0x0284C7, 1.0), Rgba::from_hex(0x0D9488, 1.0))
+    } else {
+        (Rgba::from_hex(0x38BDF8, 1.0), Rgba::from_hex(0x2DD4BF, 1.0))
+    };
+    if flash > 0.01 {
+        let em0 = if bebop {
+            Rgba::from_hex(0x1A9E96, 1.0)
+        } else {
+            Rgba::from_hex(0x10B981, 1.0)
+        };
+        let em1 = if bebop {
+            Rgba::from_hex(0x2CC7BD, 1.0)
+        } else {
+            Rgba::from_hex(0x34D399, 1.0)
+        };
+        (base.0.lerp(em0, flash), base.1.lerp(em1, flash))
+    } else {
+        base
+    }
+}
+
+fn cpu_gradient(pct: u32, light: bool, bebop: bool) -> (Rgba, Rgba) {
+    if bebop {
+        if pct >= 85 {
+            (Rgba::from_hex(0xD92B5A, 1.0), Rgba::from_hex(0xF04B78, 1.0))
+        } else if pct >= 65 {
+            (Rgba::from_hex(0xF2C12E, 1.0), Rgba::from_hex(0xF9DA6B, 1.0))
+        } else {
+            (Rgba::from_hex(0x1A9E96, 1.0), Rgba::from_hex(0x2CC7BD, 1.0))
+        }
+    } else if pct >= 85 {
+        if light {
+            (Rgba::from_hex(0xE11D48, 1.0), Rgba::from_hex(0xF43F5E, 1.0))
+        } else {
+            (Rgba::from_hex(0xFB7185, 1.0), Rgba::from_hex(0xF43F5E, 1.0))
+        }
+    } else if pct >= 65 {
+        if light {
+            (Rgba::from_hex(0xD97706, 1.0), Rgba::from_hex(0xF59E0B, 1.0))
+        } else {
+            (Rgba::from_hex(0xF59E0B, 1.0), Rgba::from_hex(0xFBBF24, 1.0))
+        }
+    } else if light {
+        (Rgba::from_hex(0x6366F1, 1.0), Rgba::from_hex(0x0EA5E9, 1.0))
+    } else {
+        (Rgba::from_hex(0xA78BFA, 1.0), Rgba::from_hex(0x38BDF8, 1.0))
+    }
+}
+
+fn temp_colors(temp_c: Option<i32>, light: bool, bebop: bool) -> (Rgba, Rgba) {
+    if bebop {
+        return match temp_c {
+            None => (Rgba::from_hex(0x7F828D, 1.0), Rgba::from_hex(0x7F828D, 1.0)),
+            Some(t) if t >= 75 => (Rgba::from_hex(0xD92B5A, 1.0), Rgba::from_hex(0xF25C84, 1.0)),
+            Some(t) if t >= 58 => (Rgba::from_hex(0xF2C12E, 1.0), Rgba::from_hex(0xF9DA6B, 1.0)),
+            Some(_) => (Rgba::from_hex(0x1A9E96, 1.0), Rgba::from_hex(0x2CC7BD, 1.0)),
+        };
+    }
+    match temp_c {
+        None => {
+            let m = if light {
+                Rgba::from_hex(0x94A3B8, 1.0)
+            } else {
+                Rgba::from_hex(0x64748B, 1.0)
+            };
+            (m, m)
+        }
+        Some(t) if t >= 75 => {
+            if light {
+                (Rgba::from_hex(0xDC2626, 1.0), Rgba::from_hex(0xF97316, 1.0))
+            } else {
+                (Rgba::from_hex(0xFB7185, 1.0), Rgba::from_hex(0xFB923C, 1.0))
+            }
+        }
+        Some(t) if t >= 58 => {
+            if light {
+                (Rgba::from_hex(0xD97706, 1.0), Rgba::from_hex(0xF59E0B, 1.0))
+            } else {
+                (Rgba::from_hex(0xF59E0B, 1.0), Rgba::from_hex(0xFDE047, 1.0))
+            }
+        }
+        Some(_) => {
+            if light {
+                (Rgba::from_hex(0x059669, 1.0), Rgba::from_hex(0x0EA5E9, 1.0))
+            } else {
+                (Rgba::from_hex(0x34D399, 1.0), Rgba::from_hex(0x2DD4BF, 1.0))
+            }
+        }
+    }
+}
+
+/// Evaluates an anti-aliased circular progress ring starting at 12 o'clock clockwise with
+/// mathematically exact circular rounded end-caps, angular sweep gradient, and soft neon halo.
+#[inline]
+fn blend_ring(
+    dst: &mut [f32; 4],
+    px: f32,
+    py: f32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    stroke: f32,
+    frac: f32,
+    c0: Rgba,
+    c1: Rgba,
+    light: bool,
+    aa: f32,
+) {
+    let dx = px - cx;
+    let dy = py - cy;
+    let r = dx.hypot(dy);
+    let half_w = stroke * 0.5;
+    let ring_d = (r - radius).abs() - half_w;
+
+    // Early reject outside halo radius for speed.
+    if ring_d > 7.0 {
+        return;
+    }
+
+    // Track ring
+    let track_a = smoothstep(aa, -aa, ring_d);
+    if track_a > 0.0 {
+        let track_col = if light {
+            Rgba::from_hex(0x0F172A, 0.10 * track_a)
+        } else {
+            Rgba::from_hex(0xE2E8F0, 0.11 * track_a)
+        };
+        over_premul(dst, track_col);
+    }
+
+    let frac = frac.clamp(0.0, 1.0);
+    if frac <= 0.005 {
+        return;
+    }
+
+    let tau = std::f32::consts::TAU;
+    let sweep = (frac * tau).max(0.04);
+    // Angle clockwise from 12 o'clock (0..TAU).
+    let mut ang = dx.atan2(-dy);
+    if ang < 0.0 {
+        ang += tau;
+    }
+
+    let (arc_d, grad_t) = if frac >= 0.995 {
+        (ring_d, ang / tau)
+    } else if ang <= sweep {
+        (ring_d, (ang / sweep).clamp(0.0, 1.0))
+    } else {
+        // Distance to start cap (0, -radius) and end cap (radius*sin(sweep), -radius*cos(sweep)).
+        let d_start = dx.hypot(dy + radius) - half_w;
+        let ex = radius * sweep.sin();
+        let ey = -radius * sweep.cos();
+        let d_end = (dx - ex).hypot(dy - ey) - half_w;
+        if d_start <= d_end {
+            (d_start, 0.0)
+        } else {
+            (d_end, 1.0)
+        }
+    };
+
+    let col = c0.lerp(c1, grad_t);
+
+    // Soft outer glow aura (stronger on obsidian dark glass, gentler on frosted porcelain).
+    if arc_d > -0.2 && arc_d < 6.5 {
+        let g = arc_d.max(0.0);
+        let sigma = if light { 2.0 } else { 2.6 };
+        let strength = if light { 0.11 } else { 0.24 };
+        let ga = strength * (-g * g / (2.0 * sigma * sigma)).exp();
+        over_premul(dst, Rgba { a: ga, ..col });
+    }
+
+    // Crisp anti-aliased active arc stroke.
+    let fill_a = smoothstep(aa, -aa, arc_d);
+    if fill_a > 0.0 {
+        over_premul(dst, Rgba { a: fill_a, ..col });
+    }
+}
+
+/// Evaluates a sleek glowing thermometer glyph for the capsule temperature slot.
+#[inline]
+fn blend_thermometer(
+    dst: &mut [f32; 4],
+    px: f32,
+    py: f32,
+    cx: f32,
+    top_y: f32,
+    bulb_y: f32,
+    temp_c: Option<i32>,
+    c0: Rgba,
+    c1: Rgba,
+    light: bool,
+    aa: f32,
+) {
+    if (px - cx).abs() > 11.0 || py < top_y - 8.0 || py > bulb_y + 11.0 {
+        return;
+    }
+    let stem_r = 2.65;
+    let bulb_r = 4.55;
+    let d_stem = sd_segment_y(px, py, cx, top_y, bulb_y) - stem_r;
+    let d_bulb = (px - cx).hypot(py - bulb_y) - bulb_r;
+    let d_outer = d_stem.min(d_bulb);
+
+    // Glass track outline / cavity
+    let outer_a = smoothstep(aa, -aa, d_outer);
+    if outer_a > 0.0 {
+        let track = if light {
+            Rgba::from_hex(0x0F172A, 0.12 * outer_a)
+        } else {
+            Rgba::from_hex(0xE2E8F0, 0.13 * outer_a)
+        };
+        over_premul(dst, track);
+    }
+
+    // Inner glowing mercury column + bulb
+    let level = temp_c
+        .map(|t| ((t as f32 - 22.0) / 66.0).clamp(0.18, 1.0))
+        .unwrap_or(0.0);
+    let inner_bulb_r = 2.95;
+    let d_ibulb = (px - cx).hypot(py - bulb_y) - inner_bulb_r;
+    let d_fill = if level > 0.0 {
+        let fill_top = bulb_y - 2.0 - level * ((bulb_y - 2.0) - (top_y + 0.6));
+        let d_istem = sd_segment_y(px, py, cx, fill_top, bulb_y) - 1.35;
+        d_ibulb.min(d_istem)
+    } else {
+        d_ibulb
+    };
+
+    let t_grad = ((bulb_y - py) / (bulb_y - top_y).max(1.0)).clamp(0.0, 1.0);
+    let col = c0.lerp(c1, t_grad);
+
+    if temp_c.is_some() && d_fill > -0.2 && d_fill < 6.0 {
+        let g = d_fill.max(0.0);
+        let ga = (if light { 0.12 } else { 0.28 }) * (-g * g / (2.0 * 2.4 * 2.4)).exp();
+        over_premul(dst, Rgba { a: ga, ..col });
+    }
+    let fa = smoothstep(aa, -aa, d_fill);
+    if fa > 0.0 {
+        over_premul(dst, Rgba { a: fa, ..col });
+    }
+}
+
+pub struct RenderOptions<'a> {
+    pub style: &'a str,
+    pub light: bool,
+    pub bebop: bool,
+    pub hovered: bool,
+    /// `0.0..=1.0` emerald/teal pulse after manual/quick memory trim.
+    pub trim_flash: f32,
+    pub dpi_scale: f32,
+    pub telemetry: &'a FloatBallTelemetry,
+}
+
+/// Renders the entire glassmorphic floating widget into a top-down premultiplied BGRA buffer
+/// (`width * height * 4` bytes, matching both `CreateDIBSection` and GDI+ `PixelFormat32bppPARGB`).
+pub fn render_widget_bgra(opts: &RenderOptions<'_>) -> (i32, i32, Vec<u8>) {
+    let scale = opts.dpi_scale.clamp(0.75, 3.5);
+    let (cw_dip, ch_dip) = canvas_dip_size(opts.style);
+    let width = (cw_dip * scale).round().max(16.0) as i32;
+    let height = (ch_dip * scale).round().max(16.0) as i32;
+    let mut buf = vec![0u8; (width as usize) * (height as usize) * 4];
+    render_widget_into(&mut buf, width, height, opts);
+    (width, height, buf)
+}
+
+fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOptions<'_>) {
+    let scale = opts.dpi_scale.clamp(0.75, 3.5);
+    let inv_scale = 1.0 / scale;
+    let aa = 0.65 * inv_scale;
+    let is_orb = opts.style == "orb";
+    let bebop = opts.bebop;
+    let light = opts.light && !bebop;
+    let flash = opts.trim_flash.clamp(0.0, 1.0);
+
+    let (bl, bt, br, bb) = body_dip_rect(opts.style);
+    let bw = br - bl;
+    let bh = bb - bt;
+    let bcx = (bl + br) * 0.5;
+    let bcy = (bt + bb) * 0.5;
+    let hx = bw * 0.5;
+    let hy = bh * 0.5;
+    let corner_r = if is_orb { hx } else { hy };
+
+    let tel = opts.telemetry;
+    let (ram_c0, ram_c1) = ram_gradient(tel.ram_percent, light, bebop, flash);
+    let (cpu_c0, cpu_c1) = cpu_gradient(tel.cpu_percent, light, bebop);
+    let (tmp_c0, tmp_c1) = temp_colors(tel.display_temp_c, light, bebop);
+
+    let ram_frac = tel.ram_percent.min(100) as f32 / 100.0;
+    let cpu_frac = tel.cpu_percent.min(100) as f32 / 100.0;
+
+    // Glass surface palette
+    let (bg_top, bg_bot) = if bebop {
+        (
+            Rgba::from_hex(0x1B1E26, 0.95),
+            Rgba::from_hex(0x0E0F12, 0.96),
+        )
+    } else if light {
+        (
+            Rgba::from_hex(0xFCFDFF, 0.94),
+            Rgba::from_hex(0xE9F0F8, 0.92),
+        )
+    } else {
+        (
+            Rgba::from_hex(0x1C2536, 0.91),
+            Rgba::from_hex(0x0C111B, 0.93),
+        )
+    };
+
+    let w_usize = width as usize;
+    for y in 0..height {
+        let py = (y as f32 + 0.5) * inv_scale;
+        let row_off = (y as usize) * w_usize * 4;
+        for x in 0..width {
+            let px = (x as f32 + 0.5) * inv_scale;
+            let mut acc = [0.0f32; 4];
+
+            let d_body = sd_rounded_box(px, py, bcx, bcy, hx, hy, corner_r);
+
+            // 1. Dual-layer realistic drop shadow (outside the shape).
+            if d_body > -1.0 {
+                let d_contact = sd_rounded_box(px, py - 1.5, bcx, bcy, hx, hy, corner_r).max(0.0);
+                let d_ambient = sd_rounded_box(px, py - 4.2, bcx, bcy, hx - 0.5, hy - 0.5, corner_r - 0.5).max(0.0);
+                let sh_c = (if light { 0.14 } else { 0.30 })
+                    * (-d_contact * d_contact / (2.0 * 2.0 * 2.0)).exp();
+                let sh_a = (if light { 0.16 } else { 0.32 })
+                    * (-d_ambient * d_ambient / (2.0 * 5.8 * 5.8)).exp();
+                let sh_col = if light {
+                    Rgba::from_hex(0x0F172A, (sh_c + sh_a).min(0.42))
+                } else {
+                    Rgba::from_hex(0x020617, (sh_c + sh_a).min(0.62))
+                };
+                over_premul(&mut acc, sh_col);
+            }
+
+            // Soft emerald trim pulse halo outside edge.
+            if flash > 0.01 && d_body > -0.5 && d_body < 8.5 {
+                let g = d_body.max(0.0);
+                let fa = 0.42 * flash * (-g * g / (2.0 * 3.2 * 3.2)).exp();
+                over_premul(&mut acc, Rgba::from_hex(0x10B981, fa));
+            }
+
+            // 2. Frosted glass body fill + subtle directional sheen + ambient accent tint.
+            let body_cov = smoothstep(aa, -aa, d_body);
+            if body_cov > 0.0 {
+                let v_t = ((py - bt) / bh).clamp(0.0, 1.0);
+                let mut fill = bg_top.lerp(bg_bot, v_t);
+                fill.a *= body_cov;
+                over_premul(&mut acc, fill);
+
+                // Subtle top-center curved glass specular reflection.
+                let sheen_dx = (px - bcx) / (hx * 1.15);
+                let sheen_dy = (py - (bt - hy * 0.25)) / (hy * 1.10);
+                let sheen_r2 = sheen_dx * sheen_dx + sheen_dy * sheen_dy;
+                let sheen_a = (-sheen_r2 * 1.6).exp()
+                    * (if light { 0.38 } else if opts.hovered { 0.16 } else { 0.11 })
+                    * body_cov;
+                let sheen_col = if bebop {
+                    Rgba::from_hex(0xF2C12E, sheen_a * 0.65)
+                } else if light {
+                    Rgba::from_hex(0xFFFFFF, sheen_a)
+                } else {
+                    Rgba::from_hex(0x93C5FD, sheen_a)
+                };
+                over_premul(&mut acc, sheen_col);
+
+                // Subtle micro-halftone dot texture inside Cowboy Bebop Hi-Fi deck surface.
+                if bebop {
+                    let gx = (px % 6.0) - 3.0;
+                    let gy = (py % 6.0) - 3.0;
+                    let hd = gx.hypot(gy);
+                    if hd < 1.1 {
+                        let ha = smoothstep(0.95, 0.25, hd) * 0.045 * body_cov;
+                        over_premul(&mut acc, Rgba::from_hex(0xF2EFE9, ha));
+                    }
+                }
+
+                // Subtle ambient tint behind RAM gauge reflecting live load hue.
+                let aura_cx = if is_orb { bcx } else { bl + 28.0 };
+                let aura_cy = if is_orb { bcy } else { bcy };
+                let aura_r = if is_orb { 34.0 } else { 42.0 };
+                let adx = (px - aura_cx) / aura_r;
+                let ady = (py - aura_cy) / aura_r;
+                let aura_a = (-(adx * adx + ady * ady) * 1.9).exp()
+                    * (if light { 0.06 } else { 0.09 + 0.10 * flash })
+                    * body_cov;
+                over_premul(&mut acc, Rgba { a: aura_a, ..ram_c0 });
+
+                // 3. Gauges inside the body.
+                if is_orb {
+                    // Outer glowing RAM arc + inner thin CPU arc.
+                    blend_ring(
+                        &mut acc,
+                        px,
+                        py,
+                        bcx,
+                        bcy,
+                        29.8,
+                        3.5,
+                        ram_frac,
+                        ram_c0,
+                        ram_c1,
+                        light,
+                        aa,
+                    );
+                    blend_ring(
+                        &mut acc,
+                        px,
+                        py,
+                        bcx,
+                        bcy,
+                        24.2,
+                        2.05,
+                        cpu_frac,
+                        cpu_c0,
+                        cpu_c1,
+                        light,
+                        aa,
+                    );
+                } else {
+                    // RAM ring (left slot)
+                    blend_ring(
+                        &mut acc,
+                        px,
+                        py,
+                        bl + 26.0,
+                        bcy,
+                        12.0,
+                        3.0,
+                        ram_frac,
+                        ram_c0,
+                        ram_c1,
+                        light,
+                        aa,
+                    );
+
+                    // CPU ring (middle slot)
+                    blend_ring(
+                        &mut acc,
+                        px,
+                        py,
+                        bl + 104.5,
+                        bcy,
+                        12.0,
+                        3.0,
+                        cpu_frac,
+                        cpu_c0,
+                        cpu_c1,
+                        light,
+                        aa,
+                    );
+
+                    // Glowing capsule thermometer (right slot)
+                    blend_thermometer(
+                        &mut acc,
+                        px,
+                        py,
+                        bl + 178.0,
+                        bcy - 10.5,
+                        bcy + 7.5,
+                        tel.display_temp_c,
+                        tmp_c0,
+                        tmp_c1,
+                        light,
+                        aa,
+                    );
+
+                    // Subtle tapered vertical glass dividers between slots.
+                    if py >= bt + 12.0 && py <= bb - 12.0 {
+                        let dt = ((py - (bt + 12.0)) / (bh - 24.0)).clamp(0.0, 1.0);
+                        let taper = (dt * std::f32::consts::PI).sin();
+                        for div_x in [bl + 84.5, bl + 162.5] {
+                            let dd = (px - div_x).abs();
+                            if dd < 1.2 {
+                                let da = smoothstep(0.55 + aa * 0.4, 0.0, dd)
+                                    * taper
+                                    * (if light { 0.13 } else { 0.11 });
+                                let dc = if light {
+                                    Rgba::from_hex(0x0F172A, da)
+                                } else {
+                                    Rgba::from_hex(0xE2E8F0, da)
+                                };
+                                over_premul(&mut acc, dc);
+                            }
+                        }
+                    }
+                }
+
+                // 4. Crisp top-bright specular inner hairline border (gives tactile glass rim).
+                let rim_dist = (d_body + 0.65).abs();
+                let rim_cov = smoothstep(0.60 + aa * 0.5, 0.0, rim_dist) * body_cov;
+                if rim_cov > 0.0 {
+                    let top_weight = (1.0 - v_t).powf(1.55);
+                    let base_rim = if bebop {
+                        // Tri-color subtle nod: cadmium yellow dominant rim, brighter on hover.
+                        let hover_boost = if opts.hovered { 0.22 } else { 0.0 };
+                        let a = (0.30 + 0.34 * top_weight + hover_boost) * rim_cov;
+                        let col = Rgba::from_hex(0x1A9E96, a)
+                            .lerp(Rgba::from_hex(0xF2C12E, a), (0.55 + 0.45 * top_weight).min(1.0));
+                        Rgba { a: a.min(0.88), ..col }
+                    } else if light {
+                        let a = (0.14 + 0.72 * top_weight) * rim_cov;
+                        let col = Rgba::from_hex(0x64748B, a)
+                            .lerp(Rgba::from_hex(0xFFFFFF, a), top_weight);
+                        Rgba { a, ..col }
+                    } else {
+                        let hover_boost = if opts.hovered { 0.14 } else { 0.0 };
+                        let a = (0.08 + 0.25 * top_weight + hover_boost) * rim_cov;
+                        Rgba::from_hex(0xDBEAFE, a.min(0.65))
+                    };
+                    let rim = if flash > 0.01 {
+                        let fc = if bebop { 0x1A9E96 } else { 0x34D399 };
+                        base_rim.lerp(Rgba::from_hex(fc, (0.78 * rim_cov).min(0.88)), flash)
+                    } else {
+                        base_rim
+                    };
+                    over_premul(&mut acc, rim);
+                }
+
+                // Light mode subtle dark crisp outer 0.8px contour so white pill pops on white wallpapers.
+                if light {
+                    let out_d = (d_body + 0.1).abs();
+                    let out_cov = smoothstep(0.45 + aa * 0.5, 0.0, out_d);
+                    if out_cov > 0.0 {
+                        over_premul(&mut acc, Rgba::from_hex(0x0F172A, 0.14 * out_cov));
+                    }
+                }
+            }
+
+            // Convert premultiplied linear-ish sRGB floats to clamped premultiplied BGRA u8.
+            let a_u8 = (acc[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let r_u8 = ((acc[0].clamp(0.0, 1.0) * 255.0).round() as u8).min(a_u8);
+            let g_u8 = ((acc[1].clamp(0.0, 1.0) * 255.0).round() as u8).min(a_u8);
+            let b_u8 = ((acc[2].clamp(0.0, 1.0) * 255.0).round() as u8).min(a_u8);
+            let idx = row_off + (x as usize) * 4;
+            buf[idx] = b_u8;
+            buf[idx + 1] = g_u8;
+            buf[idx + 2] = r_u8;
+            buf[idx + 3] = a_u8;
+        }
+    }
+
+    #[cfg(windows)]
+    paint_gdiplus_text(buf, width, height, opts, (bl, bt, br, bb));
+}
+
+#[cfg(windows)]
+fn paint_gdiplus_text(
+    buf: &mut [u8],
+    width: i32,
+    height: i32,
+    opts: &RenderOptions<'_>,
+    body: (f32, f32, f32, f32),
+) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::GdiPlus::{
+        GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateFontFamilyFromName,
+        GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont,
+        GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeleteStringFormat, GdipDisposeImage,
+        GdipDrawString, GdipGetImageGraphicsContext, GdipSetPixelOffsetMode,
+        GdipSetSmoothingMode, GdipSetStringFormatAlign, GdipSetStringFormatFlags,
+        GdipSetStringFormatLineAlign, GdipSetTextRenderingHint, GdiplusShutdown, GdiplusStartup,
+        GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily, GpGraphics, GpSolidFill,
+        GpStringFormat, PixelOffsetModeHighQuality, RectF,
+        SmoothingModeHighQuality, Status, StringAlignmentCenter, StringAlignmentNear,
+        TextRenderingHintAntiAliasGridFit, UnitPixel,
+    };
+
+    const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
+
+    let scale = opts.dpi_scale.clamp(0.75, 3.5);
+    let (bl, bt, br, bb) = body;
+    let bcx = (bl + br) * 0.5;
+    let bcy = (bt + bb) * 0.5;
+    let bebop = opts.bebop;
+    let light = opts.light && !bebop;
+    let flash = opts.trim_flash.clamp(0.0, 1.0);
+    let tel = opts.telemetry;
+
+    // GDI+ ARGB colors (0xAARRGGBB).
+    let ink_primary: u32 = if bebop {
+        0xFFF2EFE9
+    } else if light {
+        0xFF0F172A
+    } else {
+        0xFFF8FAFC
+    };
+    let ink_muted: u32 = if bebop {
+        0xFFA3A199
+    } else if light {
+        0xFF526075
+    } else {
+        0xFF94A3B8
+    };
+    let ink_emerald: u32 = if bebop {
+        0xFF2CC7BD
+    } else if light {
+        0xFF059669
+    } else {
+        0xFF34D399
+    };
+    let ink_temp: u32 = if bebop {
+        match tel.display_temp_c {
+            None => ink_muted,
+            Some(t) if t >= 75 => 0xFFD92B5A,
+            Some(t) if t >= 58 => 0xFFF2C12E,
+            Some(_) => 0xFF2CC7BD,
+        }
+    } else {
+        match tel.display_temp_c {
+            None => ink_muted,
+            Some(t) if t >= 75 => {
+                if light { 0xFFDC2626 } else { 0xFFFB7185 }
+            }
+            Some(t) if t >= 58 => {
+                if light { 0xFFD97706 } else { 0xFFFBBF24 }
+            }
+            Some(_) => {
+                if light { 0xFF059669 } else { 0xFF34D399 }
+            }
+        }
+    };
+
+    unsafe {
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            DebugEventCallback: 0,
+            SuppressBackgroundThread: windows::Win32::Foundation::FALSE,
+            SuppressExternalCodecs: windows::Win32::Foundation::FALSE,
+        };
+        let mut token: usize = 0;
+        if GdiplusStartup(&mut token, &input, std::ptr::null_mut()) != Status(0) {
+            return;
+        }
+
+        let mut bmp: *mut GpBitmap = std::ptr::null_mut();
+        let st_bmp = GdipCreateBitmapFromScan0(
+            width,
+            height,
+            width * 4,
+            PIXEL_FORMAT_32BPP_PARGB,
+            Some(buf.as_ptr()),
+            &mut bmp,
+        );
+        if st_bmp != Status(0) || bmp.is_null() {
+            GdiplusShutdown(token);
+            return;
+        }
+
+        let mut gfx: *mut GpGraphics = std::ptr::null_mut();
+        if GdipGetImageGraphicsContext(bmp.cast(), &mut gfx) == Status(0) && !gfx.is_null() {
+            let _ = GdipSetSmoothingMode(gfx, SmoothingModeHighQuality);
+            let _ = GdipSetPixelOffsetMode(gfx, PixelOffsetModeHighQuality);
+            let _ = GdipSetTextRenderingHint(gfx, TextRenderingHintAntiAliasGridFit);
+
+            let make_family = |names: &[&str]| -> *mut GpFontFamily {
+                for name in names {
+                    let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                    let mut fam: *mut GpFontFamily = std::ptr::null_mut();
+                    if GdipCreateFontFamilyFromName(
+                        PCWSTR(w.as_ptr()),
+                        std::ptr::null_mut(),
+                        &mut fam,
+                    ) == Status(0)
+                        && !fam.is_null()
+                    {
+                        return fam;
+                    }
+                }
+                std::ptr::null_mut()
+            };
+
+            let fam_latin = make_family(&[
+                "Segoe UI Variable Display",
+                "Segoe UI Variable Text",
+                "Segoe UI",
+                "Arial",
+            ]);
+            let fam_cjk = make_family(&["Microsoft YaHei UI", "Segoe UI"]);
+
+            let draw_text = |fam: *mut GpFontFamily,
+                             text: &str,
+                             size_dip: f32,
+                             bold: bool,
+                             argb: u32,
+                             x_dip: f32,
+                             y_dip: f32,
+                             w_dip: f32,
+                             h_dip: f32,
+                             center: bool| {
+                if fam.is_null() {
+                    return;
+                }
+                let mut font: *mut GpFont = std::ptr::null_mut();
+                let style_flags = if bold { 1 } else { 0 }; // FontStyleBold = 1
+                if GdipCreateFont(fam, size_dip * scale, style_flags, UnitPixel, &mut font)
+                    != Status(0)
+                    || font.is_null()
+                {
+                    return;
+                }
+                let mut fmt: *mut GpStringFormat = std::ptr::null_mut();
+                // 0x00001000 = NoWrap, 0x00004000 = NoClip
+                if GdipCreateStringFormat(0, 0, &mut fmt) == Status(0) && !fmt.is_null() {
+                    let _ = GdipSetStringFormatFlags(fmt, 0x0000_1000 | 0x0000_4000);
+                    let _ = GdipSetStringFormatAlign(
+                        fmt,
+                        if center {
+                            StringAlignmentCenter
+                        } else {
+                            StringAlignmentNear
+                        },
+                    );
+                    let _ = GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+                }
+                let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+                if GdipCreateSolidFill(argb, &mut brush) == Status(0) && !brush.is_null() {
+                    let wtext: Vec<u16> = text.encode_utf16().collect();
+                    let rect = RectF {
+                        X: x_dip * scale,
+                        Y: y_dip * scale,
+                        Width: w_dip * scale,
+                        Height: h_dip * scale,
+                    };
+                    let _ = GdipDrawString(
+                        gfx,
+                        PCWSTR(wtext.as_ptr()),
+                        wtext.len() as i32,
+                        font,
+                        &rect,
+                        fmt,
+                        brush.cast(),
+                    );
+                    let _ = GdipDeleteBrush(brush.cast());
+                }
+                if !fmt.is_null() {
+                    let _ = GdipDeleteStringFormat(fmt);
+                }
+                let _ = GdipDeleteFont(font);
+            };
+
+            let ram_str = format!("{}%", tel.ram_percent.min(100));
+            let cpu_str = format!("{}%", tel.cpu_percent.min(100));
+            let tmp_str = tel
+                .display_temp_c
+                .map(|t| format!("{t}°"))
+                .unwrap_or_else(|| "—°".into());
+            let show_flash_label = flash > 0.15;
+
+            if opts.style == "orb" {
+                // Center stacked typography inside 72x72 dual-ring orb.
+                if show_flash_label {
+                    draw_text(
+                        fam_cjk,
+                        "已释放",
+                        7.6,
+                        true,
+                        ink_emerald,
+                        bcx - 22.0,
+                        bcy - 18.0,
+                        44.0,
+                        11.0,
+                        true,
+                    );
+                } else {
+                    draw_text(
+                        fam_latin,
+                        "RAM",
+                        7.4,
+                        true,
+                        ink_muted,
+                        bcx - 20.0,
+                        bcy - 17.5,
+                        40.0,
+                        10.0,
+                        true,
+                    );
+                }
+                let orb_num_size = if tel.ram_percent >= 100 { 13.4 } else { 15.8 };
+                draw_text(
+                    fam_latin,
+                    &ram_str,
+                    orb_num_size,
+                    true,
+                    ink_primary,
+                    bcx - 23.0,
+                    bcy - 9.5,
+                    46.0,
+                    19.0,
+                    true,
+                );
+                let sub = if let Some(t) = tel.display_temp_c {
+                    format!("{t}°")
+                } else {
+                    format!("C{}", tel.cpu_percent.min(100))
+                };
+                draw_text(
+                    fam_latin,
+                    &sub,
+                    8.6,
+                    true,
+                    if tel.display_temp_c.is_some() {
+                        ink_temp
+                    } else {
+                        ink_muted
+                    },
+                    bcx - 20.0,
+                    bcy + 7.5,
+                    40.0,
+                    11.0,
+                    true,
+                );
+            } else {
+                // Capsule 3-slot side-by-side labels next to rings / thermometer.
+                // Slot 1: RAM
+                let ram_sz = if tel.ram_percent >= 100 { 12.4 } else { 13.6 };
+                draw_text(
+                    fam_latin,
+                    &ram_str,
+                    ram_sz,
+                    true,
+                    ink_primary,
+                    bl + 42.5,
+                    bt + 9.0,
+                    41.0,
+                    18.0,
+                    false,
+                );
+                if show_flash_label {
+                    draw_text(
+                        fam_cjk,
+                        "已释放",
+                        8.4,
+                        true,
+                        ink_emerald,
+                        bl + 42.5,
+                        bt + 27.0,
+                        41.0,
+                        13.0,
+                        false,
+                    );
+                } else {
+                    draw_text(
+                        fam_latin,
+                        "RAM",
+                        8.3,
+                        true,
+                        ink_muted,
+                        bl + 43.0,
+                        bt + 27.0,
+                        40.0,
+                        13.0,
+                        false,
+                    );
+                }
+
+                // Slot 2: CPU
+                let cpu_sz = if tel.cpu_percent >= 100 { 12.4 } else { 13.6 };
+                draw_text(
+                    fam_latin,
+                    &cpu_str,
+                    cpu_sz,
+                    true,
+                    ink_primary,
+                    bl + 121.0,
+                    bt + 9.0,
+                    40.0,
+                    18.0,
+                    false,
+                );
+                draw_text(
+                    fam_latin,
+                    "CPU",
+                    8.3,
+                    true,
+                    ink_muted,
+                    bl + 121.5,
+                    bt + 27.0,
+                    40.0,
+                    13.0,
+                    false,
+                );
+
+                // Slot 3: TEMP (GPU or SSD)
+                draw_text(
+                    fam_latin,
+                    &tmp_str,
+                    13.6,
+                    true,
+                    ink_primary,
+                    bl + 186.5,
+                    bt + 9.0,
+                    38.0,
+                    18.0,
+                    false,
+                );
+                let label = if tel.display_temp_label.is_empty() {
+                    "TEMP"
+                } else {
+                    tel.display_temp_label.as_str()
+                };
+                draw_text(
+                    fam_latin,
+                    label,
+                    8.3,
+                    true,
+                    ink_temp,
+                    bl + 187.0,
+                    bt + 27.0,
+                    38.0,
+                    13.0,
+                    false,
+                );
+            }
+
+            if !fam_latin.is_null() {
+                let _ = GdipDeleteFontFamily(fam_latin);
+            }
+            if !fam_cjk.is_null() {
+                let _ = GdipDeleteFontFamily(fam_cjk);
+            }
+            let _ = GdipDeleteGraphics(gfx);
+        }
+
+        let _ = GdipDisposeImage(bmp.cast());
+        GdiplusShutdown(token);
+    }
+
+    // Defensive premultiplied invariant clamp for UpdateLayeredWindow (B,G,R <= A).
+    for px in buf.chunks_exact_mut(4) {
+        let a = px[3];
+        if px[0] > a {
+            px[0] = a;
+        }
+        if px[1] > a {
+            px[1] = a;
+        }
+        if px[2] > a {
+            px[2] = a;
+        }
+    }
+}
+
+// ==================== Win32 Layered Window Thread & Manager ====================
+
+#[cfg(windows)]
+mod win_window {
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Once};
+    use std::time::{Duration, Instant};
+
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
+        MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
+        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
+        MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+        DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+        KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
+        SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+        TrackPopupMenuEx, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, GWL_EXSTYLE,
+        GWLP_USERDATA, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MF_CHECKED, MF_GRAYED,
+        MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WM_APP,
+        WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+        WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+
+    use super::sensors::{system_prefers_light, CpuSampler, NvmlSession};
+    use super::{
+        body_dip_rect, canvas_dip_size, clamp_and_snap_pos, pick_display_temp, render_widget_into,
+        save_config_to_store, FloatBallEvent, RenderOptions, SharedState,
+    };
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    use crate::core::store::Store;
+    use crate::core::types::{FloatBallConfig, FloatBallTelemetry};
+
+    pub const MSG_APPLY_CONFIG: u32 = WM_APP + 1;
+    pub const MSG_TRIM_FLASH: u32 = WM_APP + 2;
+    pub const MSG_RESET_POS: u32 = WM_APP + 3;
+
+    const TIMER_SAMPLE: usize = 1;
+    const TIMER_FLASH: usize = 2;
+
+    const CMD_STYLE_CAPSULE: i32 = 1001;
+    const CMD_STYLE_ORB: i32 = 1002;
+    const CMD_TEMP_AUTO: i32 = 1010;
+    const CMD_TEMP_GPU: i32 = 1011;
+    const CMD_TEMP_SSD: i32 = 1012;
+    const CMD_THEME_AUTO: i32 = 1020;
+    const CMD_THEME_DARK: i32 = 1021;
+    const CMD_THEME_LIGHT: i32 = 1022;
+    const CMD_THEME_BEBOP: i32 = 1023;
+    const CMD_TRIM_NOW: i32 = 1030;
+    const CMD_OPEN_MEMORY: i32 = 1031;
+    const CMD_TOGGLE_TOPMOST: i32 = 1040;
+    const CMD_TOGGLE_LOCK: i32 = 1041;
+    const CMD_TOGGLE_SNAP: i32 = 1042;
+    const CMD_RESET_POS: i32 = 1043;
+    const CMD_HIDE: i32 = 1099;
+
+    const CLASS_NAME: &str = "WinDeckFloatingStatusBall";
+    static REGISTER_ONCE: Once = Once::new();
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    struct DibSurface {
+        mem_dc: HDC,
+        bmp: HBITMAP,
+        old_obj: windows::Win32::Graphics::Gdi::HGDIOBJ,
+        bits: *mut u8,
+        width: i32,
+        height: i32,
+    }
+
+    impl DibSurface {
+        fn create(width: i32, height: i32) -> Option<Self> {
+            unsafe {
+                let screen_dc = GetDC(HWND::default());
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                ReleaseDC(HWND::default(), screen_dc);
+                if mem_dc.is_invalid() {
+                    return None;
+                }
+                let mut bmi: BITMAPINFO = zeroed();
+                bmi.bmiHeader = BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height, // top-down DIB matches GDI+ PixelFormat32bppPARGB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..zeroed()
+                };
+                let mut bits: *mut c_void = std::ptr::null_mut();
+                let bmp =
+                    CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+                if bmp.is_invalid() || bits.is_null() {
+                    let _ = DeleteDC(mem_dc);
+                    return None;
+                }
+                let old_obj = SelectObject(mem_dc, bmp);
+                Some(Self {
+                    mem_dc,
+                    bmp,
+                    old_obj,
+                    bits: bits.cast::<u8>(),
+                    width,
+                    height,
+                })
+            }
+        }
+
+        fn slice_mut(&mut self) -> &mut [u8] {
+            unsafe {
+                std::slice::from_raw_parts_mut(
+                    self.bits,
+                    (self.width as usize) * (self.height as usize) * 4,
+                )
+            }
+        }
+    }
+
+    impl Drop for DibSurface {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.mem_dc.is_invalid() {
+                    let _ = SelectObject(self.mem_dc, self.old_obj);
+                    let _ = DeleteObject(self.bmp);
+                    let _ = DeleteDC(self.mem_dc);
+                }
+            }
+        }
+    }
+
+    struct WindowCtx {
+        shared: Arc<SharedState>,
+        store: Arc<Store>,
+        config: FloatBallConfig,
+        telemetry: FloatBallTelemetry,
+        cpu: CpuSampler,
+        nvml: Option<NvmlSession>,
+        last_ssd_poll: Option<Instant>,
+        last_ssd_temp: Option<i32>,
+        dpi_scale: f32,
+        dib: Option<DibSurface>,
+        hovered: bool,
+        tracking_leave: bool,
+        mouse_down: bool,
+        dragging: bool,
+        drag_cursor_start: POINT,
+        drag_win_start: POINT,
+        flash_until: Option<Instant>,
+        last_interval_ms: u32,
+    }
+
+    impl WindowCtx {
+        fn current_px_size(&self) -> (i32, i32) {
+            let (cw, ch) = canvas_dip_size(&self.config.style);
+            (
+                (cw * self.dpi_scale).round().max(16.0) as i32,
+                (ch * self.dpi_scale).round().max(16.0) as i32,
+            )
+        }
+
+        fn padding_px(&self) -> (i32, i32, i32, i32) {
+            let (cw, ch) = canvas_dip_size(&self.config.style);
+            let (bl, bt, br, bb) = body_dip_rect(&self.config.style);
+            (
+                (bl * self.dpi_scale).round() as i32,
+                (bt * self.dpi_scale).round() as i32,
+                ((cw - br) * self.dpi_scale).round() as i32,
+                ((ch - bb) * self.dpi_scale).round() as i32,
+            )
+        }
+
+        fn default_origin(&self) -> (i32, i32) {
+            let mut work = RECT::default();
+            unsafe {
+                let _ = SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some((&mut work as *mut RECT).cast::<c_void>()),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                );
+            }
+            if work.right <= work.left || work.bottom <= work.top {
+                work = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1040,
+                };
+            }
+            let (w, h) = self.current_px_size();
+            let (_, _, pad_r, pad_b) = self.padding_px();
+            let margin = (22.0 * self.dpi_scale).round() as i32;
+            (
+                work.right - margin - (w - pad_r),
+                work.bottom - margin - (h - pad_b),
+            )
+        }
+
+        fn clamp_to_nearest_monitor(&self, x: i32, y: i32, allow_snap: bool) -> (i32, i32) {
+            let (w, h) = self.current_px_size();
+            let (pl, pt, pr, pb) = self.padding_px();
+            let center = POINT {
+                x: x + w / 2,
+                y: y + h / 2,
+            };
+            let work = unsafe {
+                let hmon = MonitorFromPoint(center, MONITOR_DEFAULTTOPRIMARY);
+                let mut mi: MONITORINFO = zeroed();
+                mi.cbSize = size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    mi.rcWork
+                } else {
+                    RECT {
+                        left: 0,
+                        top: 0,
+                        right: 1920,
+                        bottom: 1040,
+                    }
+                }
+            };
+            let snap_dist = (18.0 * self.dpi_scale).round() as i32;
+            clamp_and_snap_pos(
+                x,
+                y,
+                w,
+                h,
+                pl,
+                pt,
+                pr,
+                pb,
+                work.left,
+                work.top,
+                work.right,
+                work.bottom,
+                allow_snap && self.config.snap_to_edge,
+                snap_dist,
+            )
+        }
+
+        fn ensure_visible_after_display_change(&mut self, hwnd: HWND) {
+            let mut wr = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut wr).is_err() } {
+                return;
+            }
+            let (nx, ny) = self.clamp_to_nearest_monitor(wr.left, wr.top, false);
+            if nx != wr.left || ny != wr.top {
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND::default(),
+                        nx,
+                        ny,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                self.config.pos_x = Some(nx);
+                self.config.pos_y = Some(ny);
+                self.persist_and_notify();
+            }
+        }
+
+        /// Resolves `(is_light, is_bebop)` from float-ball theme or WinDeck's active app theme.
+        fn resolve_palette(&self) -> (bool, bool) {
+            match self.config.theme.as_str() {
+                "light" => (true, false),
+                "dark" => (false, false),
+                "bebop" => (false, true),
+                _ => {
+                    let app_theme = self.shared.app_theme.lock().clone();
+                    match app_theme.as_str() {
+                        "light" => (true, false),
+                        "dark" => (false, false),
+                        "bebop" => (false, true),
+                        _ => (system_prefers_light(), false),
+                    }
+                }
+            }
+        }
+
+        fn sample_telemetry(&mut self, force_ssd: bool) {
+            let (total, used, ram_pct) = crate::core::system_info::memory_info();
+            let cpu_pct = self.cpu.sample();
+            let (gpu_temp, gpu_util, gpu_name) = if let Some(ref nv) = self.nvml {
+                let (t, u) = nv.sample();
+                (t, u, nv.gpu_name.clone())
+            } else {
+                (None, None, None)
+            };
+
+            let should_poll_ssd = force_ssd
+                || self
+                    .last_ssd_poll
+                    .map(|t| t.elapsed() >= Duration::from_secs(10))
+                    .unwrap_or(true);
+            if should_poll_ssd {
+                self.last_ssd_temp = crate::core::hardware::query_primary_nvme_temperature_c();
+                self.last_ssd_poll = Some(Instant::now());
+            }
+
+            let (disp_t, disp_lbl) =
+                pick_display_temp(&self.config.temp_source, gpu_temp, self.last_ssd_temp);
+
+            self.telemetry = FloatBallTelemetry {
+                ram_percent: ram_pct.min(100),
+                ram_used_bytes: used,
+                ram_total_bytes: total,
+                cpu_percent: cpu_pct.min(100),
+                gpu_temp_c: gpu_temp,
+                gpu_util_percent: gpu_util,
+                gpu_name,
+                ssd_temp_c: self.last_ssd_temp,
+                display_temp_c: disp_t,
+                display_temp_label: disp_lbl.to_string(),
+            };
+            *self.shared.telemetry.lock() = self.telemetry.clone();
+            self.shared
+                .nvml_available
+                .store(self.nvml.is_some(), Ordering::Relaxed);
+            self.shared
+                .nvme_temp_available
+                .store(self.last_ssd_temp.is_some(), Ordering::Relaxed);
+        }
+
+        fn trim_flash_strength(&mut self, hwnd: HWND) -> f32 {
+            let Some(until) = self.flash_until else {
+                return 0.0;
+            };
+            let now = Instant::now();
+            if now >= until {
+                self.flash_until = None;
+                unsafe {
+                    let _ = KillTimer(hwnd, TIMER_FLASH);
+                }
+                return 0.0;
+            }
+            let rem = (until - now).as_secs_f32();
+            (rem / 1.35).clamp(0.0, 1.0).powf(0.75)
+        }
+
+        fn paint(&mut self, hwnd: HWND) {
+            let (w, h) = self.current_px_size();
+            let recreate = match self.dib {
+                Some(ref d) => d.width != w || d.height != h,
+                None => true,
+            };
+            if recreate {
+                self.dib = DibSurface::create(w, h);
+            }
+            let flash = self.trim_flash_strength(hwnd);
+            let (light, bebop) = self.resolve_palette();
+            let opts = RenderOptions {
+                style: &self.config.style,
+                light,
+                bebop,
+                hovered: self.hovered,
+                trim_flash: flash,
+                dpi_scale: self.dpi_scale,
+                telemetry: &self.telemetry,
+            };
+            let Some(ref mut dib) = self.dib else {
+                return;
+            };
+            render_widget_into(dib.slice_mut(), w, h, &opts);
+
+            let alpha = ((self.config.opacity_percent.clamp(60, 100) as f32 / 100.0) * 255.0)
+                .round() as u8;
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: alpha,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let pt_src = POINT { x: 0, y: 0 };
+            let size = SIZE { cx: w, cy: h };
+            unsafe {
+                let screen_dc = GetDC(HWND::default());
+                let _ = UpdateLayeredWindow(
+                    hwnd,
+                    screen_dc,
+                    None,
+                    Some(&size),
+                    dib.mem_dc,
+                    Some(&pt_src),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                );
+                ReleaseDC(HWND::default(), screen_dc);
+            }
+        }
+
+        fn apply_window_styles(&mut self, hwnd: HWND) {
+            unsafe {
+                let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                ex |= WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+                if self.config.click_through {
+                    ex |= WS_EX_TRANSPARENT.0;
+                } else {
+                    ex &= !WS_EX_TRANSPARENT.0;
+                }
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+
+                let z = if self.config.always_on_top {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                let _ = SetWindowPos(hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+                let want_ms = self.config.interval_secs.clamp(1, 5) * 1000;
+                if want_ms != self.last_interval_ms {
+                    let _ = SetTimer(hwnd, TIMER_SAMPLE, want_ms, None);
+                    self.last_interval_ms = want_ms;
+                }
+            }
+        }
+
+        fn persist_and_notify(&self) {
+            *self.shared.config.lock() = self.config.clone();
+            let _ = save_config_to_store(&self.store, &self.config);
+            if let Some(cb) = self.shared.callback.lock().clone() {
+                let cfg = self.config.clone();
+                std::thread::spawn(move || cb(FloatBallEvent::ConfigChanged(cfg)));
+            }
+        }
+
+        fn emit_event(&self, ev: FloatBallEvent) {
+            if let Some(cb) = self.shared.callback.lock().clone() {
+                std::thread::spawn(move || cb(ev));
+            }
+        }
+
+        fn show_context_menu(&mut self, hwnd: HWND) {
+            unsafe {
+                let Ok(hmenu) = CreatePopupMenu() else {
+                    return;
+                };
+                let add_info = |label: &str| {
+                    let w = to_wide(label);
+                    let _ = AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, PCWSTR(w.as_ptr()));
+                };
+                let add_item = |id: i32, label: &str, checked: bool| {
+                    let w = to_wide(label);
+                    let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(hmenu, flags, id as usize, PCWSTR(w.as_ptr()));
+                };
+                let add_sep = || {
+                    let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+                };
+
+                let used_gb = self.telemetry.ram_used_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                let total_gb = self.telemetry.ram_total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                add_info(&format!(
+                    "内存 {}%  ({used_gb:.1} / {total_gb:.1} GB)",
+                    self.telemetry.ram_percent
+                ));
+                add_info(&format!("CPU 占用 {}%", self.telemetry.cpu_percent));
+                if let Some(gt) = self.telemetry.gpu_temp_c {
+                    let util = self
+                        .telemetry
+                        .gpu_util_percent
+                        .map(|u| format!(" · {u}%"))
+                        .unwrap_or_default();
+                    add_info(&format!("GPU 温度 {gt}°C{util}"));
+                }
+                if let Some(st) = self.telemetry.ssd_temp_c {
+                    add_info(&format!("SSD 温度 {st}°C (NVMe)"));
+                }
+                add_sep();
+
+                add_item(CMD_TRIM_NOW, "一键整理内存（温和工作集）", false);
+                add_item(CMD_OPEN_MEMORY, "打开内存实时监控面板", false);
+                add_sep();
+
+                add_item(
+                    CMD_STYLE_CAPSULE,
+                    "形态：毛玻璃胶囊条",
+                    self.config.style == "capsule",
+                );
+                add_item(CMD_STYLE_ORB, "形态：双环发光圆球", self.config.style == "orb");
+                add_sep();
+
+                add_item(
+                    CMD_TEMP_AUTO,
+                    "温度：自动（优先 GPU）",
+                    self.config.temp_source == "auto",
+                );
+                add_item(
+                    CMD_TEMP_GPU,
+                    "温度：仅 GPU (NVML)",
+                    self.config.temp_source == "gpu",
+                );
+                add_item(
+                    CMD_TEMP_SSD,
+                    "温度：仅 SSD (NVMe)",
+                    self.config.temp_source == "ssd",
+                );
+                add_sep();
+
+                add_item(
+                    CMD_THEME_AUTO,
+                    "外观：跟随系统 / 应用",
+                    self.config.theme == "auto",
+                );
+                add_item(CMD_THEME_DARK, "外观：曜石深色玻璃", self.config.theme == "dark");
+                add_item(CMD_THEME_LIGHT, "外观：云雾浅色玻璃", self.config.theme == "light");
+                add_item(CMD_THEME_BEBOP, "外观：星际牛仔 Hi-Fi", self.config.theme == "bebop");
+                add_sep();
+
+                add_item(CMD_TOGGLE_TOPMOST, "始终置顶", self.config.always_on_top);
+                add_item(CMD_TOGGLE_SNAP, "拖动贴边吸附", self.config.snap_to_edge);
+                add_item(CMD_TOGGLE_LOCK, "锁定位置", self.config.locked);
+                add_item(CMD_RESET_POS, "重置到主屏右下角", false);
+                add_sep();
+                add_item(CMD_HIDE, "隐藏悬浮球", false);
+
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let _ = SetForegroundWindow(hwnd);
+                let cmd = TrackPopupMenuEx(
+                    hmenu,
+                    (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+                    pt.x,
+                    pt.y,
+                    hwnd,
+                    None,
+                )
+                .0;
+                let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+                let _ = DestroyMenu(hmenu);
+
+                let mut changed = false;
+                let mut re_clamp = false;
+                match cmd {
+                    CMD_TRIM_NOW => {
+                        self.start_flash(hwnd);
+                        self.emit_event(FloatBallEvent::TrimMemoryNow);
+                    }
+                    CMD_OPEN_MEMORY => {
+                        self.emit_event(FloatBallEvent::OpenRoute("hardware:memory".into()));
+                    }
+                    CMD_STYLE_CAPSULE => {
+                        if self.config.style != "capsule" {
+                            self.config.style = "capsule".into();
+                            changed = true;
+                            re_clamp = true;
+                        }
+                    }
+                    CMD_STYLE_ORB => {
+                        if self.config.style != "orb" {
+                            self.config.style = "orb".into();
+                            changed = true;
+                            re_clamp = true;
+                        }
+                    }
+                    CMD_TEMP_AUTO => {
+                        self.config.temp_source = "auto".into();
+                        changed = true;
+                    }
+                    CMD_TEMP_GPU => {
+                        self.config.temp_source = "gpu".into();
+                        changed = true;
+                    }
+                    CMD_TEMP_SSD => {
+                        self.config.temp_source = "ssd".into();
+                        changed = true;
+                    }
+                    CMD_THEME_AUTO => {
+                        self.config.theme = "auto".into();
+                        changed = true;
+                    }
+                    CMD_THEME_DARK => {
+                        self.config.theme = "dark".into();
+                        changed = true;
+                    }
+                    CMD_THEME_LIGHT => {
+                        self.config.theme = "light".into();
+                        changed = true;
+                    }
+                    CMD_THEME_BEBOP => {
+                        self.config.theme = "bebop".into();
+                        changed = true;
+                    }
+                    CMD_TOGGLE_TOPMOST => {
+                        self.config.always_on_top = !self.config.always_on_top;
+                        changed = true;
+                    }
+                    CMD_TOGGLE_SNAP => {
+                        self.config.snap_to_edge = !self.config.snap_to_edge;
+                        changed = true;
+                    }
+                    CMD_TOGGLE_LOCK => {
+                        self.config.locked = !self.config.locked;
+                        changed = true;
+                    }
+                    CMD_RESET_POS => {
+                        let (dx, dy) = self.default_origin();
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND::default(),
+                            dx,
+                            dy,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                        self.config.pos_x = Some(dx);
+                        self.config.pos_y = Some(dy);
+                        changed = true;
+                    }
+                    CMD_HIDE => {
+                        self.config.enabled = false;
+                        self.persist_and_notify();
+                        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                        return;
+                    }
+                    _ => {}
+                }
+                if changed {
+                    let (dt, dl) = pick_display_temp(
+                        &self.config.temp_source,
+                        self.telemetry.gpu_temp_c,
+                        self.telemetry.ssd_temp_c,
+                    );
+                    self.telemetry.display_temp_c = dt;
+                    self.telemetry.display_temp_label = dl.to_string();
+                    *self.shared.telemetry.lock() = self.telemetry.clone();
+                    self.apply_window_styles(hwnd);
+                    self.paint(hwnd);
+                    if re_clamp {
+                        let mut wr = RECT::default();
+                        if GetWindowRect(hwnd, &mut wr).is_ok() {
+                            let (nx, ny) =
+                                self.clamp_to_nearest_monitor(wr.left, wr.top, false);
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND::default(),
+                                nx,
+                                ny,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                            self.config.pos_x = Some(nx);
+                            self.config.pos_y = Some(ny);
+                        }
+                    }
+                    self.persist_and_notify();
+                }
+            }
+        }
+
+        fn start_flash(&mut self, hwnd: HWND) {
+            self.flash_until = Some(Instant::now() + Duration::from_millis(1350));
+            unsafe {
+                let _ = SetTimer(hwnd, TIMER_FLASH, 55, None);
+            }
+            self.paint(hwnd);
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowCtx;
+        if ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let ctx = &mut *ptr;
+
+        match msg {
+            WM_TIMER => {
+                if wparam.0 == TIMER_SAMPLE {
+                    ctx.sample_telemetry(false);
+                    ctx.paint(hwnd);
+                } else if wparam.0 == TIMER_FLASH {
+                    ctx.paint(hwnd);
+                }
+                LRESULT(0)
+            }
+            MSG_APPLY_CONFIG => {
+                let next = ctx.shared.config.lock().clone();
+                if !next.enabled {
+                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    return LRESULT(0);
+                }
+                let style_changed = next.style != ctx.config.style;
+                ctx.config = next;
+                let (dt, dl) = pick_display_temp(
+                    &ctx.config.temp_source,
+                    ctx.telemetry.gpu_temp_c,
+                    ctx.telemetry.ssd_temp_c,
+                );
+                ctx.telemetry.display_temp_c = dt;
+                ctx.telemetry.display_temp_label = dl.to_string();
+                *ctx.shared.telemetry.lock() = ctx.telemetry.clone();
+                ctx.apply_window_styles(hwnd);
+                ctx.paint(hwnd);
+                if style_changed {
+                    ctx.ensure_visible_after_display_change(hwnd);
+                }
+                LRESULT(0)
+            }
+            MSG_TRIM_FLASH => {
+                ctx.sample_telemetry(false);
+                ctx.start_flash(hwnd);
+                LRESULT(0)
+            }
+            MSG_RESET_POS => {
+                let (dx, dy) = ctx.default_origin();
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    dx,
+                    dy,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                ctx.config.pos_x = Some(dx);
+                ctx.config.pos_y = Some(dy);
+                ctx.persist_and_notify();
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                let cursor_id = if ctx.config.locked {
+                    IDC_ARROW
+                } else {
+                    IDC_HAND
+                };
+                if let Ok(hcur) = LoadCursorW(HINSTANCE::default(), cursor_id) {
+                    windows::Win32::UI::WindowsAndMessaging::SetCursor(hcur);
+                    return LRESULT(1);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_LBUTTONDOWN => {
+                if !ctx.config.locked {
+                    let mut pt = POINT::default();
+                    let mut wr = RECT::default();
+                    if GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() {
+                        ctx.mouse_down = true;
+                        ctx.dragging = false;
+                        ctx.drag_cursor_start = pt;
+                        ctx.drag_win_start = POINT {
+                            x: wr.left,
+                            y: wr.top,
+                        };
+                        SetCapture(hwnd);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                if ctx.mouse_down {
+                    let mut pt = POINT::default();
+                    if GetCursorPos(&mut pt).is_ok() {
+                        let dx = pt.x - ctx.drag_cursor_start.x;
+                        let dy = pt.y - ctx.drag_cursor_start.y;
+                        if !ctx.dragging && (dx.abs() > 3 || dy.abs() > 3) {
+                            ctx.dragging = true;
+                        }
+                        if ctx.dragging {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND::default(),
+                                ctx.drag_win_start.x + dx,
+                                ctx.drag_win_start.y + dy,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                } else {
+                    if !ctx.tracking_leave {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        if TrackMouseEvent(&mut tme).is_ok() {
+                            ctx.tracking_leave = true;
+                        }
+                    }
+                    if !ctx.hovered {
+                        ctx.hovered = true;
+                        ctx.paint(hwnd);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                ctx.tracking_leave = false;
+                if ctx.hovered {
+                    ctx.hovered = false;
+                    ctx.paint(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if ctx.mouse_down {
+                    let was_drag = ctx.dragging;
+                    ctx.mouse_down = false;
+                    ctx.dragging = false;
+                    let _ = ReleaseCapture();
+                    if was_drag {
+                        let mut wr = RECT::default();
+                        if GetWindowRect(hwnd, &mut wr).is_ok() {
+                            let (nx, ny) = ctx.clamp_to_nearest_monitor(wr.left, wr.top, true);
+                            if nx != wr.left || ny != wr.top {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    nx,
+                                    ny,
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
+                            ctx.config.pos_x = Some(nx);
+                            ctx.config.pos_y = Some(ny);
+                            ctx.persist_and_notify();
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONDBLCLK => {
+                if ctx.mouse_down {
+                    ctx.mouse_down = false;
+                    ctx.dragging = false;
+                    let _ = ReleaseCapture();
+                }
+                match ctx.config.double_click_action.as_str() {
+                    "trim_memory" => {
+                        ctx.start_flash(hwnd);
+                        ctx.emit_event(FloatBallEvent::TrimMemoryNow);
+                    }
+                    "open_overview" => {
+                        ctx.emit_event(FloatBallEvent::OpenRoute("overview".into()));
+                    }
+                    _ => {
+                        ctx.emit_event(FloatBallEvent::OpenRoute("hardware:memory".into()));
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                ctx.show_context_menu(hwnd);
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+                if new_dpi >= 72 {
+                    ctx.dpi_scale = (new_dpi as f32 / 96.0).clamp(0.75, 3.5);
+                    if !ctx.dragging && lparam.0 != 0 {
+                        let suggested = &*(lparam.0 as *const RECT);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND::default(),
+                            suggested.left,
+                            suggested.top,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    ctx.paint(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE => {
+                ctx.ensure_visible_after_display_change(hwnd);
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE => {
+                if ctx.config.theme == "auto" {
+                    ctx.paint(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                let _ = KillTimer(hwnd, TIMER_SAMPLE);
+                let _ = KillTimer(hwnd, TIMER_FLASH);
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(ptr));
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    pub fn run_window_loop(shared: Arc<SharedState>, store: Arc<Store>) {
+        unsafe {
+            let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null())
+                .map(Into::into)
+                .unwrap_or_default();
+            let class_w = to_wide(CLASS_NAME);
+            REGISTER_ONCE.call_once(|| {
+                let wc = WNDCLASSW {
+                    style: CS_DBLCLKS,
+                    lpfnWndProc: Some(wnd_proc),
+                    hInstance: hinst,
+                    hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
+                    lpszClassName: PCWSTR(class_w.as_ptr()),
+                    ..zeroed()
+                };
+                let _ = RegisterClassW(&wc);
+            });
+
+            let cfg = shared.config.lock().clone();
+            let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            if cfg.always_on_top {
+                ex |= WS_EX_TOPMOST;
+            }
+            if cfg.click_through {
+                ex |= WS_EX_TRANSPARENT;
+            }
+            let title_w = to_wide("WinDeck 状态悬浮球");
+            let Ok(hwnd) = CreateWindowExW(
+                ex,
+                PCWSTR(class_w.as_ptr()),
+                PCWSTR(title_w.as_ptr()),
+                WS_POPUP,
+                -32000,
+                -32000,
+                258,
+                78,
+                HWND::default(),
+                None,
+                hinst,
+                None,
+            ) else {
+                shared.running.store(false, Ordering::SeqCst);
+                return;
+            };
+            if hwnd.is_invalid() {
+                shared.running.store(false, Ordering::SeqCst);
+                return;
+            }
+
+            let dpi = GetDpiForWindow(hwnd);
+            let dpi_scale = if dpi >= 72 {
+                (dpi as f32 / 96.0).clamp(0.75, 3.5)
+            } else {
+                1.0
+            };
+
+            let nvml = NvmlSession::try_open();
+            let mut cpu = CpuSampler::default();
+            // Seed baseline tick for GetSystemTimes delta.
+            let _ = cpu.sample();
+
+            let interval_ms = cfg.interval_secs.clamp(1, 5) * 1000;
+            let mut ctx = Box::new(WindowCtx {
+                shared: shared.clone(),
+                store,
+                config: cfg,
+                telemetry: FloatBallTelemetry::default(),
+                cpu,
+                nvml,
+                last_ssd_poll: None,
+                last_ssd_temp: None,
+                dpi_scale,
+                dib: None,
+                hovered: false,
+                tracking_leave: false,
+                mouse_down: false,
+                dragging: false,
+                drag_cursor_start: POINT::default(),
+                drag_win_start: POINT::default(),
+                flash_until: None,
+                last_interval_ms: interval_ms,
+            });
+
+            let (init_x, init_y) = match (ctx.config.pos_x, ctx.config.pos_y) {
+                (Some(x), Some(y)) => ctx.clamp_to_nearest_monitor(x, y, false),
+                _ => ctx.default_origin(),
+            };
+            // Verify target monitor exists and refresh DPI for that monitor.
+            let _ = SetWindowPos(
+                hwnd,
+                if ctx.config.always_on_top {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                },
+                init_x,
+                init_y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+            let mon_dpi = GetDpiForWindow(hwnd);
+            if mon_dpi >= 72 {
+                ctx.dpi_scale = (mon_dpi as f32 / 96.0).clamp(0.75, 3.5);
+            }
+
+            ctx.sample_telemetry(true);
+            ctx.paint(hwnd);
+
+            let raw_ptr = Box::into_raw(ctx);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr as isize);
+
+            *shared.hwnd.lock() = Some(hwnd.0 as isize);
+            shared.running.store(true, Ordering::SeqCst);
+
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetTimer(hwnd, TIMER_SAMPLE, interval_ms, None);
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            *shared.hwnd.lock() = None;
+            shared.running.store(false, Ordering::SeqCst);
+        }
+    }
+
+    pub fn post_hwnd(shared: &SharedState, msg: u32) {
+        if let Some(raw) = *shared.hwnd.lock() {
+            if raw != 0 {
+                unsafe {
+                    let _ = PostMessageW(HWND(raw as *mut c_void), msg, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+}
+
+struct SharedState {
+    config: Mutex<FloatBallConfig>,
+    telemetry: Mutex<FloatBallTelemetry>,
+    app_theme: Mutex<String>,
+    callback: Mutex<Option<FloatBallCallback>>,
+    running: AtomicBool,
+    nvml_available: AtomicBool,
+    nvme_temp_available: AtomicBool,
+    #[cfg(windows)]
+    hwnd: Mutex<Option<isize>>,
+}
+
+pub struct FloatBallManager {
+    store: Arc<Store>,
+    shared: Arc<SharedState>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl FloatBallManager {
+    pub fn new(store: Arc<Store>, initial_app_theme: String) -> Arc<Self> {
+        let cfg = load_config(&store);
+        let mgr = Arc::new(Self {
+            store,
+            shared: Arc::new(SharedState {
+                config: Mutex::new(cfg),
+                telemetry: Mutex::new(FloatBallTelemetry::default()),
+                app_theme: Mutex::new(initial_app_theme),
+                callback: Mutex::new(None),
+                running: AtomicBool::new(false),
+                nvml_available: AtomicBool::new(false),
+                nvme_temp_available: AtomicBool::new(false),
+                #[cfg(windows)]
+                hwnd: Mutex::new(None),
+            }),
+            worker: Mutex::new(None),
+        });
+        if mgr.shared.config.lock().enabled {
+            mgr.ensure_started();
+        }
+        mgr
+    }
+
+    pub fn set_callback(&self, cb: FloatBallCallback) {
+        *self.shared.callback.lock() = Some(cb);
+    }
+
+    /// Zero-I/O snapshot of current config (avoids touching NVML / NVMe during tray startup).
+    pub fn config_snapshot(&self) -> FloatBallConfig {
+        self.shared.config.lock().clone()
+    }
+
+    pub fn sync_app_theme(&self, theme: &str) {
+        *self.shared.app_theme.lock() = theme.to_string();
+        #[cfg(windows)]
+        win_window::post_hwnd(&self.shared, win_window::MSG_APPLY_CONFIG);
+    }
+
+    pub fn trigger_trim_flash(&self) {
+        #[cfg(windows)]
+        win_window::post_hwnd(&self.shared, win_window::MSG_TRIM_FLASH);
+    }
+
+    pub fn update_config(&self, incoming: FloatBallConfig) -> AppResult<FloatBallStatus> {
+        let clean = sanitize_config(incoming);
+        save_config_to_store(&self.store, &clean)?;
+        let want_enabled = clean.enabled;
+        *self.shared.config.lock() = clean;
+
+        if want_enabled {
+            if self.shared.running.load(Ordering::SeqCst) {
+                #[cfg(windows)]
+                win_window::post_hwnd(&self.shared, win_window::MSG_APPLY_CONFIG);
+            } else {
+                self.join_finished_worker();
+                self.ensure_started();
+            }
+        } else {
+            self.stop_window();
+        }
+        Ok(self.status())
+    }
+
+    pub fn toggle_enabled(&self, enabled: bool) -> AppResult<FloatBallStatus> {
+        let mut cfg = self.shared.config.lock().clone();
+        cfg.enabled = enabled;
+        self.update_config(cfg)
+    }
+
+    pub fn disable_click_through(&self) -> AppResult<FloatBallStatus> {
+        let mut cfg = self.shared.config.lock().clone();
+        cfg.click_through = false;
+        self.update_config(cfg)
+    }
+
+    pub fn reset_position(&self) -> AppResult<FloatBallStatus> {
+        {
+            let mut cfg = self.shared.config.lock();
+            cfg.pos_x = None;
+            cfg.pos_y = None;
+            save_config_to_store(&self.store, &cfg)?;
+        }
+        #[cfg(windows)]
+        if self.shared.running.load(Ordering::SeqCst) {
+            win_window::post_hwnd(&self.shared, win_window::MSG_RESET_POS);
+        }
+        Ok(self.status())
+    }
+
+    pub fn status(&self) -> FloatBallStatus {
+        let cfg = self.shared.config.lock().clone();
+        let running = self.shared.running.load(Ordering::SeqCst);
+        let (telemetry, nvml_ok, nvme_ok) = if running {
+            (
+                self.shared.telemetry.lock().clone(),
+                self.shared.nvml_available.load(Ordering::Relaxed),
+                self.shared.nvme_temp_available.load(Ordering::Relaxed),
+            )
+        } else {
+            // Live one-shot snapshot when UI inspects settings while ball is off (no polling!).
+            let (total, used, ram_pct) = crate::core::system_info::memory_info();
+            #[cfg(windows)]
+            let (nvml_ok, gpu_t, gpu_u, gpu_name) = sensors::probe_nvml_once();
+            #[cfg(not(windows))]
+            let (nvml_ok, gpu_t, gpu_u, gpu_name) = (false, None, None, None);
+            let ssd_t = crate::core::hardware::query_primary_nvme_temperature_c();
+            let (disp_t, disp_lbl) = pick_display_temp(&cfg.temp_source, gpu_t, ssd_t);
+            let tel = FloatBallTelemetry {
+                ram_percent: ram_pct.min(100),
+                ram_used_bytes: used,
+                ram_total_bytes: total,
+                cpu_percent: 0,
+                gpu_temp_c: gpu_t,
+                gpu_util_percent: gpu_u,
+                gpu_name,
+                ssd_temp_c: ssd_t,
+                display_temp_c: disp_t,
+                display_temp_label: disp_lbl.to_string(),
+            };
+            (tel, nvml_ok, ssd_t.is_some())
+        };
+
+        FloatBallStatus {
+            config: cfg,
+            running,
+            telemetry,
+            nvml_available: nvml_ok,
+            nvme_temp_available: nvme_ok,
+            cpu_temp_note: CPU_TEMP_HONEST_NOTE.to_string(),
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stop_window();
+    }
+
+    fn join_finished_worker(&self) {
+        let mut guard = self.worker.lock();
+        if let Some(handle) = guard.as_ref() {
+            if handle.is_finished() {
+                if let Some(h) = guard.take() {
+                    let _ = h.join();
+                }
+            }
+        }
+    }
+
+    fn ensure_started(&self) {
+        #[cfg(windows)]
+        {
+            let mut guard = self.worker.lock();
+            if let Some(ref h) = *guard {
+                if !h.is_finished() {
+                    return;
+                }
+            }
+            if let Some(h) = guard.take() {
+                let _ = h.join();
+            }
+            let shared = self.shared.clone();
+            let store = self.store.clone();
+            let handle = std::thread::Builder::new()
+                .name("windeck-float-ball".into())
+                .spawn(move || win_window::run_window_loop(shared, store))
+                .ok();
+            *guard = handle;
+            drop(guard);
+
+            // Brief bounded wait (<= 400ms) so `status().running` reflects the newly created HWND.
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while !self.shared.running.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        }
+    }
+
+    fn stop_window(&self) {
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+            win_window::post_hwnd(&self.shared, WM_CLOSE);
+        }
+        if let Some(h) = self.worker.lock().take() {
+            let _ = h.join();
+        }
+        self.shared.running.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_config_clamps_and_normalizes() {
+        let dirty = FloatBallConfig {
+            enabled: true,
+            style: "HEXAGON".into(),
+            theme: "neon".into(),
+            temp_source: "CPU".into(),
+            double_click_action: "explode".into(),
+            interval_secs: 99,
+            opacity_percent: 10,
+            always_on_top: false,
+            snap_to_edge: true,
+            locked: true,
+            click_through: false,
+            pos_x: Some(100),
+            pos_y: None,
+        };
+        let clean = sanitize_config(dirty);
+        assert_eq!(clean.style, "capsule");
+        assert_eq!(clean.theme, "auto");
+        assert_eq!(clean.temp_source, "auto");
+        assert_eq!(clean.double_click_action, "open_memory");
+        assert_eq!(clean.interval_secs, 5);
+        assert_eq!(clean.opacity_percent, 60);
+        assert_eq!(clean.pos_x, None);
+        assert_eq!(clean.pos_y, None);
+    }
+
+    #[test]
+    fn pick_display_temp_respects_priority_and_override() {
+        assert_eq!(pick_display_temp("auto", Some(45), Some(36)), (Some(45), "GPU"));
+        assert_eq!(pick_display_temp("auto", None, Some(36)), (Some(36), "SSD"));
+        assert_eq!(pick_display_temp("auto", None, None), (None, "TEMP"));
+        assert_eq!(pick_display_temp("gpu", None, Some(36)), (None, "GPU"));
+        assert_eq!(pick_display_temp("ssd", Some(45), Some(36)), (Some(36), "SSD"));
+    }
+
+    #[test]
+    fn clamp_and_snap_supports_negative_multimonitor_coords() {
+        // Left secondary monitor: [-1920..0, 0..1040]
+        let (x, y) = clamp_and_snap_pos(
+            -1915, 500, 258, 78, 14, 10, 14, 18, -1920, 0, 0, 1040, true, 18,
+        );
+        // Should snap tightly to left work-area margin (-1920 + 6 - 14 = -1928)
+        assert_eq!(x, -1928);
+        assert_eq!(y, 500);
+
+        // Far off-screen right clamps cleanly to right work-area margin
+        let (rx, ry) = clamp_and_snap_pos(
+            500, 1200, 258, 78, 14, 10, 14, 18, -1920, 0, 0, 1040, true, 18,
+        );
+        assert_eq!(rx, -6 - (258 - 14));
+        assert_eq!(ry, 1040 - 6 - (78 - 18));
+    }
+
+    #[test]
+    fn renders_valid_premultiplied_bgra_for_all_variants() {
+        let sample = FloatBallTelemetry {
+            ram_percent: 46,
+            ram_used_bytes: 15_461_882_266,
+            ram_total_bytes: 33_608_114_176,
+            cpu_percent: 18,
+            gpu_temp_c: Some(45),
+            gpu_util_percent: Some(11),
+            gpu_name: Some("NVIDIA GeForce RTX 5060".into()),
+            ssd_temp_c: Some(36),
+            display_temp_c: Some(45),
+            display_temp_label: "GPU".into(),
+        };
+        let high = FloatBallTelemetry {
+            ram_percent: 88,
+            cpu_percent: 72,
+            gpu_temp_c: Some(76),
+            display_temp_c: Some(76),
+            ..sample.clone()
+        };
+
+        let cases = [
+            ("capsule_dark", "capsule", false, false, false, 0.0, &sample),
+            ("capsule_light", "capsule", true, false, false, 0.0, &sample),
+            ("capsule_bebop", "capsule", false, true, false, 0.0, &sample),
+            ("capsule_bebop_high", "capsule", false, true, true, 0.0, &high),
+            ("capsule_dark_flash", "capsule", false, false, false, 0.85, &sample),
+            ("orb_dark", "orb", false, false, false, 0.0, &sample),
+            ("orb_light", "orb", true, false, false, 0.0, &sample),
+            ("orb_bebop", "orb", false, true, false, 0.0, &sample),
+        ];
+
+        let dump_dir = std::env::var("WINDECK_DUMP_PREVIEW_DIR").ok();
+        let mut sheet_tiles: Vec<(String, i32, i32, Vec<u8>, bool)> = Vec::new();
+
+        for (name, style, light, bebop, hovered, flash, tel) in cases {
+            let (w, h, buf) = render_widget_bgra(&RenderOptions {
+                style,
+                light,
+                bebop,
+                hovered,
+                trim_flash: flash,
+                dpi_scale: 1.5,
+                telemetry: tel,
+            });
+            assert_eq!(buf.len(), (w as usize) * (h as usize) * 4);
+            // Verify strict premultiplied alpha invariant required by UpdateLayeredWindow
+            // AND verify GDI+ actually painted bright/dark text glyphs inside the canvas.
+            let mut opaque_count = 0usize;
+            let mut text_contrast_px = 0usize;
+            for px in buf.chunks_exact(4) {
+                assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3], "invalid premul in {name}");
+                if px[3] > 200 {
+                    opaque_count += 1;
+                    if !light && px[0] > 220 && px[1] > 220 && px[2] > 220 {
+                        text_contrast_px += 1;
+                    } else if light && px[0] < 65 && px[1] < 65 && px[2] < 65 {
+                        text_contrast_px += 1;
+                    }
+                }
+            }
+            assert!(opaque_count > 1000, "empty render in {name}");
+            assert!(text_contrast_px > 40, "missing GDI+ text glyphs in {name}: {text_contrast_px}");
+            // Corner pixel (0,0) must be transparent so shadow never clips harshly.
+            assert!(buf[3] < 4, "shadow clipped at corner in {name}: alpha={}", buf[3]);
+            if dump_dir.is_some() {
+                sheet_tiles.push((name.to_string(), w, h, buf, light));
+            }
+        }
+
+        if let Some(dir) = dump_dir {
+            let _ = std::fs::create_dir_all(&dir);
+            let sw = 920usize;
+            let sh = 620usize;
+            let mut rgba = vec![0u8; sw * sh * 4];
+            // Left half dark desktop wallpaper gradient, right half light wallpaper gradient.
+            for y in 0..sh {
+                let vy = y as f32 / sh as f32;
+                for x in 0..sw {
+                    let vx = x as f32 / sw as f32;
+                    let idx = (y * sw + x) * 4;
+                    if x < sw / 2 {
+                        rgba[idx] = (14.0 + 18.0 * vx + 10.0 * vy) as u8;
+                        rgba[idx + 1] = (20.0 + 26.0 * (1.0 - vy)) as u8;
+                        rgba[idx + 2] = (34.0 + 38.0 * vx + 16.0 * (1.0 - vy)) as u8;
+                    } else {
+                        rgba[idx] = (218.0 + 24.0 * (1.0 - vy)) as u8;
+                        rgba[idx + 1] = (228.0 + 18.0 * (1.0 - vy)) as u8;
+                        rgba[idx + 2] = (242.0 + 10.0 * vy) as u8;
+                    }
+                    rgba[idx + 3] = 255;
+                }
+            }
+            let positions = [
+                (35, 30),   // capsule_dark
+                (495, 30),  // capsule_light
+                (35, 162),  // capsule_bebop
+                (35, 294),  // capsule_bebop_high
+                (495, 390), // capsule_dark_flash (test on light bg too!)
+                (40, 444),  // orb_dark
+                (540, 195), // orb_light
+                (235, 444), // orb_bebop
+            ];
+            for ((_, tw, th, tbuf, _), (ox, oy)) in sheet_tiles.iter().zip(positions.iter()) {
+                for y in 0..(*th as usize) {
+                    let dy = *oy + y;
+                    if dy >= sh {
+                        continue;
+                    }
+                    for x in 0..(*tw as usize) {
+                        let dx = *ox + x;
+                        if dx >= sw {
+                            continue;
+                        }
+                        let si = (y * (*tw as usize) + x) * 4;
+                        let di = (dy * sw + dx) * 4;
+                        let sb = tbuf[si] as f32 / 255.0;
+                        let sg = tbuf[si + 1] as f32 / 255.0;
+                        let sr = tbuf[si + 2] as f32 / 255.0;
+                        let sa = tbuf[si + 3] as f32 / 255.0;
+                        let inv = 1.0 - sa;
+                        rgba[di] = ((sr + rgba[di] as f32 / 255.0 * inv).clamp(0.0, 1.0) * 255.0) as u8;
+                        rgba[di + 1] = ((sg + rgba[di + 1] as f32 / 255.0 * inv).clamp(0.0, 1.0) * 255.0) as u8;
+                        rgba[di + 2] = ((sb + rgba[di + 2] as f32 / 255.0 * inv).clamp(0.0, 1.0) * 255.0) as u8;
+                        rgba[di + 3] = 255;
+                    }
+                }
+            }
+            let png_bytes = encode_uncompressed_png(sw as u32, sh as u32, &rgba);
+            let out_path = std::path::Path::new(&dir).join("float_ball_preview.png");
+            std::fs::write(out_path, png_bytes).expect("write preview png");
+        }
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if (c & 1) != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+
+    fn push_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(payload);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    fn encode_uncompressed_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity((h as usize) * (1 + (w as usize) * 4));
+        for y in 0..(h as usize) {
+            raw.push(0); // filter type None
+            let start = y * (w as usize) * 4;
+            raw.extend_from_slice(&rgba[start..start + (w as usize) * 4]);
+        }
+        // Minimal zlib wrapper with stored deflate blocks (0 external crates).
+        let mut zlib = Vec::with_capacity(raw.len() + 64);
+        zlib.push(0x78);
+        zlib.push(0x01);
+        let mut offset = 0usize;
+        while offset < raw.len() {
+            let chunk = (raw.len() - offset).min(65535);
+            let is_last = offset + chunk >= raw.len();
+            zlib.push(if is_last { 0x01 } else { 0x00 });
+            let len = chunk as u16;
+            zlib.extend_from_slice(&len.to_le_bytes());
+            zlib.extend_from_slice(&(!len).to_le_bytes());
+            zlib.extend_from_slice(&raw[offset..offset + chunk]);
+            offset += chunk;
+        }
+        // Adler-32 checksum
+        let mut s1 = 1u32;
+        let mut s2 = 0u32;
+        for &b in &raw {
+            s1 = (s1 + b as u32) % 65521;
+            s2 = (s2 + s1) % 65521;
+        }
+        zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+
+        let mut png = Vec::with_capacity(zlib.len() + 64);
+        png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        push_chunk(&mut png, b"IHDR", &ihdr);
+        push_chunk(&mut png, b"IDAT", &zlib);
+        push_chunk(&mut png, b"IEND", &[]);
+        png
+    }
+}

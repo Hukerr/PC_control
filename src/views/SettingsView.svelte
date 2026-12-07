@@ -23,6 +23,7 @@
     X,
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
+  import FloatBallCard from '../components/panels/FloatBallCard.svelte';
   import { api, formatApiError } from '../lib/api';
   import { formatBytes, formatCountdown } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
@@ -51,7 +52,7 @@
   let lastNotifiedPhase = '';
 
   let currentVersion = $derived(
-    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.4',
+    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.5',
   );
   let installMode = $derived(
     appStore.lastUpdateCheck?.installMode ?? appStore.overview?.appInstallMode ?? 'portable',
@@ -798,25 +799,36 @@
         </p>
       </button>
     </div>
-    <div class="grid grid-cols-3 gap-2.5 border-t border-border pt-4">
+    <div class="grid grid-cols-2 gap-2.5 border-t border-border pt-4 lg:grid-cols-4">
       {#each [
-        { id: 'system', label: '跟随系统', desc: '自动匹配 Win11 深浅色' },
-        { id: 'light', label: '浅色模式', desc: '白天明亮清爽' },
-        { id: 'dark', label: '深色模式', desc: '夜间柔和护眼' },
+        { id: 'system', label: '跟随系统', desc: '自动匹配 Win11 深浅色', swatches: ['#e9eef5', '#0067c0', '#151b24'] },
+        { id: 'light', label: '浅色模式', desc: '白天明亮清爽', swatches: ['#f2f5fa', '#ffffff', '#0067c0'] },
+        { id: 'dark', label: '深色模式', desc: '夜间柔和护眼', swatches: ['#0c1016', '#151b24', '#38bdf8'] },
+        { id: 'bebop', label: '星际牛仔', desc: '黑胶 Hi-Fi 暗房 · 三原色跳切', swatches: ['#0e0f12', '#f2c12e', '#1a9e96', '#d92b5a'] },
       ] as t}
         <button
           type="button"
           onclick={() => patch({ theme: t.id as AppSettings['theme'] })}
           class="rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer {appStore.settings.theme === t.id
-            ? 'border-accent bg-accent-soft text-ink'
+            ? 'border-accent bg-accent-soft text-ink ring-1 ring-accent/30'
             : 'border-border bg-panel-alt text-ink-muted hover:border-border-strong hover:text-ink'}"
         >
-          <div class="text-[12.5px] font-semibold text-ink">{t.label}</div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[12.5px] font-semibold text-ink">{t.label}</span>
+            <span class="flex items-center overflow-hidden rounded-[2px] ring-1 ring-black/20" aria-hidden="true">
+              {#each t.swatches as hex}
+                <span class="h-2.5 w-2.5" style="background-color: {hex}"></span>
+              {/each}
+            </span>
+          </div>
           <div class="mt-0.5 text-[11px] text-ink-subtle">{t.desc}</div>
         </button>
       {/each}
     </div>
   </section>
+
+  <!-- Floating Desktop Status Ball -->
+  <FloatBallCard {isSimple} />
 
   <!-- Tray & Memory -->
   <section class="rounded-xl border border-border bg-panel p-5 space-y-4">

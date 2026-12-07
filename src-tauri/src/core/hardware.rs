@@ -224,6 +224,17 @@ fn query_nvme_health_log(_device_index: u32) -> Option<NvmeHealthLog> {
     None
 }
 
+/// Lightweight read-only probe returning the first available NVMe composite temperature (°C)
+/// without spawning PowerShell or requiring Administrator privileges.
+pub(crate) fn query_primary_nvme_temperature_c() -> Option<i32> {
+    for idx in 0..4u32 {
+        if let Some(t) = query_nvme_health_log(idx).and_then(|l| l.temperature_c) {
+            return Some(t);
+        }
+    }
+    None
+}
+
 /// Non-elevated temperature fallback via `StorageDeviceTemperatureProperty` (mainly for SATA/SAS/USB drivers that support it).
 #[cfg(windows)]
 fn query_storage_device_temperature(device_index: u32) -> Option<i32> {

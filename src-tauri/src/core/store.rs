@@ -162,7 +162,7 @@ impl Store {
 
     pub fn save_settings(&self, mut settings: AppSettings) -> AppResult<AppSettings> {
         settings.elevation_ttl_secs = settings.elevation_ttl_secs.clamp(60, 1800);
-        if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
+        if !matches!(settings.theme.as_str(), "system" | "light" | "dark" | "bebop") {
             settings.theme = "system".to_string();
         }
         if !matches!(settings.ui_mode.as_str(), "simple" | "expert") {

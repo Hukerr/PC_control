@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Coffee,
+    Disc3,
     Lock,
     MemoryStick,
     Monitor,
@@ -14,11 +15,18 @@
     Sun,
   } from 'lucide-svelte';
   import { api } from '../lib/api';
-  import { getModuleMeta } from '../lib/catalog';
+  import { getModuleMeta, MODULES } from '../lib/catalog';
   import { formatBytes, formatCountdown } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
 
   let refreshing = $state(false);
+  let isBebop = $derived(appStore.settings.theme === 'bebop');
+  let sessionCode = $derived(
+    String(Math.max(1, MODULES.findIndex((m) => m.id === appStore.activeRoute) + 1)).padStart(
+      2,
+      '0',
+    ),
+  );
   let currentMod = $derived(getModuleMeta(appStore.activeRoute));
   let isFav = $derived(appStore.isFavorite(appStore.activeRoute, null));
   let awakeActive = $derived(
@@ -56,10 +64,19 @@
   }
 </script>
 
-<header class="flex h-13.5 shrink-0 items-center justify-between gap-3 border-b border-border bg-panel px-5 shadow-[0_1px_0_0_var(--line-border)]">
+<header
+  class="flex shrink-0 items-center justify-between gap-3 border-b bg-panel px-5 {isBebop
+    ? 'h-10 border-accent/25'
+    : 'h-13.5 border-border shadow-[0_1px_0_0_var(--line-border)]'}"
+>
   <!-- Current page title + star & desktop shortcut -->
   <div class="min-w-0 flex items-center gap-1.5">
-    <h1 class="truncate text-[14.5px] font-semibold tracking-tight text-ink">{currentMod.label}</h1>
+    {#if isBebop}
+      <span class="rounded-[3px] border border-accent/45 bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent tabular-nums">
+        #{sessionCode}
+      </span>
+    {/if}
+    <h1 class="truncate font-semibold tracking-tight text-ink {isBebop ? 'text-[13.5px]' : 'text-[14.5px]'}">{currentMod.label}</h1>
     {#if appStore.activeRoute !== 'overview'}
       <button
         type="button"
@@ -71,7 +88,7 @@
           })}
         title={isFav ? '取消收藏该页面' : '收藏到首页「我的常用」'}
         class="rounded-md p-1 hover:bg-surface cursor-pointer {isFav
-          ? 'text-warn'
+          ? 'text-warn bebop-fav-active'
           : 'text-ink-subtle hover:text-ink'}"
       >
         <Star size={14} fill={isFav ? 'currentColor' : 'none'} />
@@ -209,10 +226,14 @@
     <button
       type="button"
       onclick={() => appStore.cycleTheme()}
-      title="切换主题（跟随系统 / 浅色 / 深色）"
-      class="flex h-7.5 w-7.5 items-center justify-center rounded-lg border border-border bg-panel-alt text-ink-muted hover:border-accent/50 hover:text-ink cursor-pointer"
+      title="切换主题（跟随系统 / 浅色 / 深色 / 星际牛仔）"
+      class="flex h-7.5 w-7.5 items-center justify-center rounded-lg border border-border bg-panel-alt hover:border-accent/50 hover:text-ink cursor-pointer {isBebop
+        ? 'text-accent border-accent/45'
+        : 'text-ink-muted'}"
     >
-      {#if appStore.settings.theme === 'dark'}
+      {#if appStore.settings.theme === 'bebop'}
+        <Disc3 size={13.5} />
+      {:else if appStore.settings.theme === 'dark'}
         <Moon size={13.5} />
       {:else if appStore.settings.theme === 'light'}
         <Sun size={13.5} />

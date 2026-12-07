@@ -2336,3 +2336,112 @@ pub struct MemoryGuardTick {
     pub total_freed_bytes: u64,
     pub new_event: Option<MemoryGuardEvent>,
 }
+
+// ==================== Floating Desktop Status Ball ====================
+
+fn default_fb_style() -> String {
+    "capsule".into()
+}
+
+fn default_fb_theme() -> String {
+    "auto".into()
+}
+
+fn default_fb_temp_source() -> String {
+    "auto".into()
+}
+
+fn default_fb_dblclick() -> String {
+    "open_memory".into()
+}
+
+fn default_fb_interval() -> u32 {
+    1
+}
+
+fn default_fb_opacity() -> u32 {
+    94
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FloatBallConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// "capsule" (sleek glass pill) | "orb" (classic circular dual-ring ball)
+    #[serde(default = "default_fb_style")]
+    pub style: String,
+    /// "auto" | "dark" | "light"
+    #[serde(default = "default_fb_theme")]
+    pub theme: String,
+    /// "auto" (GPU first, fallback SSD) | "gpu" | "ssd"
+    #[serde(default = "default_fb_temp_source")]
+    pub temp_source: String,
+    /// "open_memory" | "trim_memory" | "open_overview"
+    #[serde(default = "default_fb_dblclick")]
+    pub double_click_action: String,
+    /// Sampling interval in seconds (1..=5).
+    #[serde(default = "default_fb_interval")]
+    pub interval_secs: u32,
+    /// Master window opacity percent (60..=100).
+    #[serde(default = "default_fb_opacity")]
+    pub opacity_percent: u32,
+    #[serde(default = "default_true")]
+    pub always_on_top: bool,
+    #[serde(default = "default_true")]
+    pub snap_to_edge: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub click_through: bool,
+    #[serde(default)]
+    pub pos_x: Option<i32>,
+    #[serde(default)]
+    pub pos_y: Option<i32>,
+}
+
+impl Default for FloatBallConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: default_fb_style(),
+            theme: default_fb_theme(),
+            temp_source: default_fb_temp_source(),
+            double_click_action: default_fb_dblclick(),
+            interval_secs: default_fb_interval(),
+            opacity_percent: default_fb_opacity(),
+            always_on_top: true,
+            snap_to_edge: true,
+            locked: false,
+            click_through: false,
+            pos_x: None,
+            pos_y: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FloatBallTelemetry {
+    pub ram_percent: u32,
+    pub ram_used_bytes: u64,
+    pub ram_total_bytes: u64,
+    pub cpu_percent: u32,
+    pub gpu_temp_c: Option<i32>,
+    pub gpu_util_percent: Option<u32>,
+    pub gpu_name: Option<String>,
+    pub ssd_temp_c: Option<i32>,
+    pub display_temp_c: Option<i32>,
+    pub display_temp_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FloatBallStatus {
+    pub config: FloatBallConfig,
+    pub running: bool,
+    pub telemetry: FloatBallTelemetry,
+    pub nvml_available: bool,
+    pub nvme_temp_available: bool,
+    pub cpu_temp_note: String,
+}

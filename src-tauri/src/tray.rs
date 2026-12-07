@@ -67,6 +67,7 @@ pub struct TrayHandles {
     awake_sys: CheckMenuItem<Wry>,
     awake_disp: CheckMenuItem<Wry>,
     mem_monitor: CheckMenuItem<Wry>,
+    float_ball: CheckMenuItem<Wry>,
     last_tooltip: parking_lot::Mutex<String>,
 }
 
@@ -81,6 +82,10 @@ impl TrayHandles {
 
     pub fn sync_mem_monitor(&self, enabled: bool) {
         let _ = self.mem_monitor.set_checked(enabled);
+    }
+
+    pub fn sync_float_ball(&self, enabled: bool) {
+        let _ = self.float_ball.set_checked(enabled);
     }
 }
 
@@ -162,6 +167,22 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         true,
         None::<&str>,
     )?;
+    let fb_enabled = app.state::<AppState>().float_ball.config_snapshot().enabled;
+    let float_ball = CheckMenuItem::with_id(
+        app,
+        "float_ball_toggle",
+        "显示桌面状态悬浮球",
+        true,
+        fb_enabled,
+        None::<&str>,
+    )?;
+    let float_ball_reset = MenuItem::with_id(
+        app,
+        "float_ball_reset",
+        "重置悬浮球位置 / 解除穿透",
+        true,
+        None::<&str>,
+    )?;
     let sep_mem = PredefinedMenuItem::separator(app)?;
 
     let lock_item = MenuItem::with_id(
@@ -183,6 +204,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
             &sep1,
             &mem_monitor,
             &mem_trim_now,
+            &float_ball,
+            &float_ball_reset,
             &sep_mem,
             &awake_off,
             &awake_sys,
@@ -244,7 +267,29 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
                         &json!({ "mode": "working_set" }),
                     );
                     state.mem_guard.record_manual_release_point();
+                    state.float_ball.trigger_trim_flash();
                 });
+            }
+            "float_ball_toggle" => {
+                let state = app.state::<AppState>();
+                let next = !state.float_ball.config_snapshot().enabled;
+                if let Ok(st) = state.float_ball.toggle_enabled(next) {
+                    if let Some(handles) = state.tray.lock().as_ref() {
+                        handles.sync_float_ball(st.config.enabled);
+                    }
+                    if app.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
+                        let _ = app.emit("windeck://float-ball-config", &st.config);
+                    }
+                }
+            }
+            "float_ball_reset" => {
+                let state = app.state::<AppState>();
+                let _ = state.float_ball.disable_click_through();
+                if let Ok(st) = state.float_ball.reset_position() {
+                    if app.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
+                        let _ = app.emit("windeck://float-ball-config", &st.config);
+                    }
+                }
             }
             "release_window" => {
                 release_main_window(app);
@@ -272,6 +317,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         awake_sys,
         awake_disp,
         mem_monitor,
+        float_ball,
         last_tooltip: parking_lot::Mutex::new(
             "WinDeck — 系统控制中心（低占用托盘常驻）".to_string(),
         ),
@@ -319,7 +365,9 @@ pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<()> {
         .get_settings()
         .map(|s| s.theme)
         .unwrap_or_else(|_| "system".into());
-    let bg_color = if prefers_light_window(&theme) {
+    let bg_color = if theme == "bebop" {
+        Color(14, 15, 18, 255)
+    } else if prefers_light_window(&theme) {
         Color(242, 245, 250, 255)
     } else {
         Color(12, 16, 22, 255)
@@ -393,6 +441,7 @@ pub fn release_main_window(app: &AppHandle) {
 pub fn request_full_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.quitting.store(true, Ordering::SeqCst);
+    state.float_ball.stop();
     state.mem_guard.stop();
     let _ = system_info::apply_keep_awake(KeepAwakeMode::Off);
     let _ = state.elevation.lock();

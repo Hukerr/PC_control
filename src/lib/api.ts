@@ -32,6 +32,8 @@ import type {
   FeaturesRuntimesSnapshot,
   FileCertPreview,
   FileLockReport,
+  FloatBallConfig,
+  FloatBallStatus,
   HardwareSpecSheet,
   HealthCheckReport,
   HistoryItem,
@@ -354,6 +356,10 @@ export const api = {
   saveMemoryGuardConfig: (config: MemoryGuardConfig) =>
     invoke<MemoryGuardStatus>('save_memory_guard_config', { config }),
   clearMemoryGuardEvents: () => invoke<void>('clear_memory_guard_events'),
+  getFloatBallStatus: () => invoke<FloatBallStatus>('get_float_ball_status'),
+  saveFloatBallConfig: (config: FloatBallConfig) =>
+    invoke<FloatBallStatus>('save_float_ball_config', { config }),
+  resetFloatBallPosition: () => invoke<FloatBallStatus>('reset_float_ball_position'),
   restartAsAdmin: (openRoute?: string | null) =>
     invoke<string>('restart_as_admin', { openRoute: openRoute ?? null }),
   minimizeToTrayOnly: () => {

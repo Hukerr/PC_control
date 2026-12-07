@@ -4,6 +4,7 @@ pub mod display_ccd;
 pub mod ecoqos;
 pub mod engine;
 pub mod error;
+pub mod float_ball;
 pub mod hardware;
 pub mod mem_guard;
 pub mod network;

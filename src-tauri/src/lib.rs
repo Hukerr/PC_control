@@ -13,14 +13,16 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use crate::core::actions::ElevatedExecutor;
 use crate::core::engine::ActionEngine;
 use crate::core::error::{AppError, AppResult};
+use crate::core::float_ball::{FloatBallEvent, FloatBallManager};
 use crate::core::mem_guard::MemoryGuard;
 use crate::core::store::Store;
 use crate::core::system_info;
 use crate::core::types::{
     ActionPreview, ActionResult, ActionSpec, AppSettings, AuditEntry, DashboardExtra, DefenderInfo,
-    DisplayAudioSnapshot, ElevatedCommand, ElevationStatus, MemoryGuardConfig, MemoryGuardStatus,
-    NativeToolId, NetworkSnapshot, PowerStateSnapshot, ScheduleStateSnapshot, SecuritySnapshot,
-    ServicesSnapshot, StartupInventory, SystemOverview, TweaksSnapshot,
+    DisplayAudioSnapshot, ElevatedCommand, ElevationStatus, FloatBallConfig, FloatBallStatus,
+    MemoryGuardConfig, MemoryGuardStatus, NativeToolId, NetworkSnapshot, PowerStateSnapshot,
+    ScheduleStateSnapshot, SecuritySnapshot, ServicesSnapshot, StartupInventory, SystemOverview,
+    TweaksSnapshot,
 };
 use crate::core::win_util;
 use crate::elevation::client::ElevationManager;
@@ -30,6 +32,7 @@ pub struct AppState {
     pub engine: Arc<ActionEngine>,
     pub elevation: Arc<ElevationManager>,
     pub mem_guard: Arc<MemoryGuard>,
+    pub float_ball: Arc<FloatBallManager>,
     pub quitting: AtomicBool,
     pub tray: Mutex<Option<TrayHandles>>,
     pub pending_open_route: Mutex<Option<String>>,
@@ -153,7 +156,9 @@ async fn execute_action(
     .map_err(|e| AppError::System(format!("后台任务执行异常: {e}")))??;
 
     if is_mem_opt {
-        app.state::<AppState>().mem_guard.record_manual_release_point();
+        let st = app.state::<AppState>();
+        st.mem_guard.record_manual_release_point();
+        st.float_ball.trigger_trim_flash();
     }
     if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
         handles.sync_keep_awake(app.state::<AppState>().engine.keep_awake_mode());
@@ -197,7 +202,9 @@ fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettings> {
 
 #[tauri::command]
 fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> AppResult<AppSettings> {
-    state.engine.save_settings(settings)
+    let saved = state.engine.save_settings(settings)?;
+    state.float_ball.sync_app_theme(&saved.theme);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -869,6 +876,38 @@ fn clear_memory_guard_events(state: State<'_, AppState>) -> AppResult<()> {
 }
 
 #[tauri::command]
+async fn get_float_ball_status(state: State<'_, AppState>) -> AppResult<FloatBallStatus> {
+    let fb = state.float_ball.clone();
+    tauri::async_runtime::spawn_blocking(move || fb.status())
+        .await
+        .map_err(|e| AppError::System(format!("读取悬浮球状态失败: {e}")))
+}
+
+#[tauri::command]
+async fn save_float_ball_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: FloatBallConfig,
+) -> AppResult<FloatBallStatus> {
+    let fb = state.float_ball.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || fb.update_config(config))
+        .await
+        .map_err(|e| AppError::System(format!("保存悬浮球配置失败: {e}")))??;
+    if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
+        handles.sync_float_ball(status.config.enabled);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn reset_float_ball_position(state: State<'_, AppState>) -> AppResult<FloatBallStatus> {
+    let fb = state.float_ball.clone();
+    tauri::async_runtime::spawn_blocking(move || fb.reset_position())
+        .await
+        .map_err(|e| AppError::System(format!("重置悬浮球位置失败: {e}")))?
+}
+
+#[tauri::command]
 fn restart_as_admin(app: AppHandle, open_route: Option<String>) -> AppResult<String> {
     if system_info::is_current_process_elevated() {
         return Ok("当前已处于管理员权限运行".into());
@@ -976,12 +1015,18 @@ pub fn run() {
                 .map(|_| ())
         }
     });
-    let mem_guard = MemoryGuard::new(store, can_silent_fn, purge_standby_fn);
+    let initial_theme = store
+        .get_settings()
+        .map(|s| s.theme)
+        .unwrap_or_else(|_| "system".into());
+    let mem_guard = MemoryGuard::new(store.clone(), can_silent_fn, purge_standby_fn);
+    let float_ball = FloatBallManager::new(store, initial_theme);
 
     let state = AppState {
         engine,
         elevation,
         mem_guard,
+        float_ball,
         quitting: AtomicBool::new(false),
         tray: Mutex::new(None),
         pending_open_route: Mutex::new(initial_open),
@@ -1008,11 +1053,44 @@ pub fn run() {
                 .set_tick_callback(Arc::new(move |tick| {
                     let tip = crate::core::mem_guard::format_tray_tooltip(tick);
                     tray::update_tray_tooltip(&h_tick, &tip);
+                    if tick
+                        .new_event
+                        .as_ref()
+                        .is_some_and(|ev| ev.actual_mode != "skipped")
+                    {
+                        h_tick.state::<AppState>().float_ball.trigger_trim_flash();
+                    }
                     if h_tick
                         .get_webview_window(tray::MAIN_WINDOW_LABEL)
                         .is_some()
                     {
                         let _ = h_tick.emit("windeck://mem-tick", tick);
+                    }
+                }));
+            let h_fb = app.handle().clone();
+            app.state::<AppState>()
+                .float_ball
+                .set_callback(Arc::new(move |ev| match ev {
+                    FloatBallEvent::OpenRoute(route) => {
+                        *h_fb.state::<AppState>().pending_open_route.lock() = Some(route.clone());
+                        let _ = tray::ensure_main_window(&h_fb);
+                        let _ = h_fb.emit("windeck://navigate", route);
+                    }
+                    FloatBallEvent::TrimMemoryNow => {
+                        let st = h_fb.state::<AppState>();
+                        let _ = st.engine.execute_action(
+                            "hardware.memory.optimize",
+                            &serde_json::json!({ "mode": "working_set" }),
+                        );
+                        st.mem_guard.record_manual_release_point();
+                    }
+                    FloatBallEvent::ConfigChanged(cfg) => {
+                        if let Some(handles) = h_fb.state::<AppState>().tray.lock().as_ref() {
+                            handles.sync_float_ball(cfg.enabled);
+                        }
+                        if h_fb.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+                            let _ = h_fb.emit("windeck://float-ball-config", &cfg);
+                        }
                     }
                 }));
             if !start_minimized {
@@ -1107,6 +1185,9 @@ pub fn run() {
             get_memory_guard_status,
             save_memory_guard_config,
             clear_memory_guard_events,
+            get_float_ball_status,
+            save_float_ball_config,
+            reset_float_ball_position,
             restart_as_admin,
             minimize_to_tray_only,
             quit_app,
