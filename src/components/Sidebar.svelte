@@ -26,7 +26,7 @@
     </div>
     <div class="min-w-0">
       <div class="flex items-center gap-1.5">
-        <span class="truncate text-[14.5px] font-semibold tracking-tight text-ink">PC Control</span>
+        <span class="truncate text-[14.5px] font-semibold tracking-tight text-ink">WinDeck</span>
         <span class="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-accent">v2</span>
       </div>
       <div class="truncate text-[11px] text-ink-subtle">轻量全功能本地控制中心</div>
@@ -102,7 +102,7 @@
         type="button"
         onclick={() => appStore.quitApp()}
         disabled={!appStore.inTauri}
-        title="完全退出 PC Control（同时回收防休眠与提权 Worker）"
+        title="完全退出 WinDeck（同时回收防休眠与提权 Worker）"
         class="flex items-center justify-center rounded-lg border border-border bg-panel p-1.5 text-ink-subtle hover:border-danger/50 hover:bg-danger/10 hover:text-danger disabled:opacity-50 cursor-pointer"
       >
         <Power size={13} />

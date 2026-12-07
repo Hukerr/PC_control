@@ -176,11 +176,11 @@ class AppStore {
     const target = tab ? `${route}:${tab}` : route;
     try {
       await api.createDesktopShortcut(
-        `PC Control - ${label}`,
+        `WinDeck - ${label}`,
         target,
-        `直达 PC Control「${label}」`,
+        `直达 WinDeck「${label}」`,
       );
-      this.pushToast('ok', `已在桌面创建快捷方式「PC Control - ${label}」`);
+      this.pushToast('ok', `已在桌面创建快捷方式「WinDeck - ${label}」`);
     } catch (err) {
       this.pushToast('error', `创建快捷方式失败：${formatApiError(err)}`);
     }
@@ -230,7 +230,7 @@ class AppStore {
       if (pending) {
         this.applyDeepLink(pending);
       }
-      this.unlistenNav = await listen<string>('pc-control://navigate', (event) => {
+      this.unlistenNav = await listen<string>('windeck://navigate', (event) => {
         if (event.payload) this.applyDeepLink(event.payload);
       });
     } catch (err) {

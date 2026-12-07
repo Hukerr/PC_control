@@ -29,7 +29,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `pc-control-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `windeck-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
       appStore.pushToast('ok', '已导出全量配置备份（不含任何密码或敏感凭据）');
@@ -328,7 +328,7 @@
         <div class="space-y-1.5 border-t border-border pt-3 text-[12px]">
           <div class="text-ink-subtle">数据库路径</div>
           <div class="break-all rounded bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink-muted ring-1 ring-border">
-            {appStore.overview?.dbPath ?? '%LOCALAPPDATA%\\PCControl\\pc_control.db'}
+            {appStore.overview?.dbPath ?? '%LOCALAPPDATA%\\WinDeck\\windeck.db'}
           </div>
           <div class="flex justify-between pt-1 text-ink-subtle">
             <span>文件大小</span>

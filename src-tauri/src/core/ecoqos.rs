@@ -40,6 +40,7 @@ const DEFAULT_WHITELIST: &[&str] = &[
     "todesk.exe",
     "parsec.exe",
     "everything.exe",
+    "windeck.exe",
     "pc-control.exe",
 ];
 

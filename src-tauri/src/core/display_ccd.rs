@@ -1626,7 +1626,7 @@ mod win_impl {
 
     fn ensure_overlay_class() -> bool {
         *OVERLAY_CLASS_REGISTERED.get_or_init(|| {
-            let class_name = to_wide("PCControlDisplayIdentifyBadge");
+            let class_name = to_wide("WinDeckDisplayIdentifyBadge");
             let wc = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(badge_wnd_proc),
@@ -1776,12 +1776,12 @@ mod win_impl {
         let my_gen = IDENTIFY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
         std::thread::Builder::new()
-            .name("pc-control-disp-id".into())
+            .name("windeck-disp-id".into())
             .spawn(move || {
                 if !ensure_overlay_class() {
                     return;
                 }
-                let class_name = to_wide("PCControlDisplayIdentifyBadge");
+                let class_name = to_wide("WinDeckDisplayIdentifyBadge");
                 let empty_title = to_wide("");
                 let ex_style = WS_EX_TOPMOST
                     | WS_EX_TOOLWINDOW

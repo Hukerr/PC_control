@@ -183,7 +183,7 @@
             </span>
           </div>
           <h2 class="text-[18px] font-semibold tracking-tight text-ink">
-            {ov ? `${ov.boardVendor} ${ov.boardProduct}` : 'PC Control 本地系统控制中心'}
+            {ov ? `${ov.boardVendor} ${ov.boardProduct}` : 'WinDeck 本地系统控制中心'}
           </h2>
           <p class="flex items-center gap-1.5 text-[12.5px] text-ink-muted">
             <Cpu size={14} class="text-ink-subtle shrink-0" />

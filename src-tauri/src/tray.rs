@@ -60,7 +60,7 @@ fn prefers_light_window(theme: &str) -> bool {
 }
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
-const TRAY_ID: &str = "pc-control-tray";
+const TRAY_ID: &str = "windeck-tray";
 
 pub struct TrayHandles {
     awake_off: CheckMenuItem<Wry>,
@@ -128,7 +128,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         None::<&str>,
     )?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "完全退出 PC Control", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "完全退出 WinDeck", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -155,7 +155,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .tooltip("PC Control — 系统控制中心（低占用托盘常驻）")
+        .tooltip("WinDeck — 系统控制中心（低占用托盘常驻）")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -252,7 +252,7 @@ pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<()> {
         MAIN_WINDOW_LABEL,
         WebviewUrl::App("index.html".into()),
     )
-    .title("PC Control — 系统控制中心")
+    .title("WinDeck — 系统控制中心")
     .inner_size(1220.0, 790.0)
     .min_inner_size(900.0, 600.0)
     .background_color(bg_color)

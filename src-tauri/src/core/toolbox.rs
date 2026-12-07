@@ -1140,7 +1140,7 @@ pub fn export_config_bundle(store: &Store) -> AppResult<String> {
         }
     }
     let bundle = json!({
-        "schema": "pc-control-config-v1",
+        "schema": "windeck-config-v1",
         "exportedAt": Utc::now().to_rfc3339(),
         "settings": settings,
         "customProfiles": profiles,
@@ -1156,9 +1156,9 @@ pub fn import_config_bundle(store: &Store, raw_json: &str) -> AppResult<ConfigIm
     let val: Value = serde_json::from_str(raw_json)
         .map_err(|e| AppError::InvalidInput(format!("JSON 格式无效: {e}")))?;
     let schema = val.get("schema").and_then(Value::as_str).unwrap_or("");
-    if schema != "pc-control-config-v1" {
+    if schema != "windeck-config-v1" && schema != "pc-control-config-v1" {
         return Err(AppError::InvalidInput(
-            "不是有效的 PC Control 配置备份文件（缺少 schema: pc-control-config-v1）".into(),
+            "不是有效的 WinDeck 配置备份文件（缺少 schema: windeck-config-v1）".into(),
         ));
     }
 
@@ -1218,7 +1218,7 @@ impl ActionHandler for ConfigImportAction {
         ActionSpec {
             id: "settings.config.import".into(),
             module: "settings".into(),
-            title: "导入 PC Control 配置备份".into(),
+            title: "导入 WinDeck 配置备份".into(),
             description: "还原设置、常用收藏、外部工具、场景方案、WOL 目标与显示预设（支持一键回滚）".into(),
             risk: RiskLevel::Elevated,
             requires_elevation: false,
@@ -1238,8 +1238,9 @@ impl ActionHandler for ConfigImportAction {
             .ok_or_else(|| AppError::InvalidInput("缺少 bundleJson 内容".into()))?;
         let val: Value = serde_json::from_str(raw)
             .map_err(|e| AppError::InvalidInput(format!("JSON 格式无效: {e}")))?;
-        if val.get("schema").and_then(Value::as_str) != Some("pc-control-config-v1") {
-            return Err(AppError::InvalidInput("不是有效的 PC Control 配置备份文件".into()));
+        let schema = val.get("schema").and_then(Value::as_str).unwrap_or("");
+        if schema != "windeck-config-v1" && schema != "pc-control-config-v1" {
+            return Err(AppError::InvalidInput("不是有效的 WinDeck 配置备份文件".into()));
         }
         Ok(ActionPreview {
             action_id: self.spec().id,

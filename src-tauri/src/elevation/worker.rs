@@ -23,7 +23,7 @@ pub fn maybe_run_from_args() -> Option<i32> {
     match parse_args(&args).and_then(run_worker) {
         Ok(()) => Some(0),
         Err(msg) => {
-            eprintln!("[pc-control-worker] error: {msg}");
+            eprintln!("[windeck-worker] error: {msg}");
             Some(1)
         }
     }
@@ -77,7 +77,7 @@ fn parse_args(args: &[String]) -> Result<WorkerArgs, String> {
     }
 
     let pipe_name = pipe_name.ok_or("missing --pipe")?;
-    if !pipe_name.starts_with(r"\\.\pipe\pc-control-elev-") {
+    if !pipe_name.starts_with(r"\\.\pipe\windeck-elev-") {
         return Err("invalid pipe prefix".into());
     }
     let parent_pid = parent_pid.ok_or("missing --parent-pid")?;

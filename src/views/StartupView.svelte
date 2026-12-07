@@ -300,7 +300,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `pc-control-startup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `windeck-startup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     appStore.pushToast('ok', '已导出当前开机自启动清单 JSON 快照');

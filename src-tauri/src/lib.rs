@@ -53,11 +53,27 @@ fn extract_open_arg(args: &[String]) -> Option<String> {
 
 fn resolve_data_dir() -> PathBuf {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        return PathBuf::from(local).join("PCControl");
+        let base = PathBuf::from(&local);
+        let new_dir = base.join("WinDeck");
+        let new_db = new_dir.join("windeck.db");
+        let old_dir = base.join("PCControl");
+        let old_db = old_dir.join("pc_control.db");
+        // Seamless one-time migration from legacy PCControl data directory (keeps old files as backup).
+        if !new_db.exists() && old_db.exists() && std::fs::create_dir_all(&new_dir).is_ok() {
+            if std::fs::copy(&old_db, &new_db).is_ok() {
+                for suffix in ["-wal", "-shm"] {
+                    let old_side = old_dir.join(format!("pc_control.db{suffix}"));
+                    if old_side.exists() {
+                        let _ = std::fs::copy(&old_side, new_dir.join(format!("windeck.db{suffix}")));
+                    }
+                }
+            }
+        }
+        return new_dir;
     }
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".pc-control-data")
+        .join(".windeck-data")
 }
 
 #[tauri::command]
@@ -734,7 +750,7 @@ fn quit_app(app: AppHandle) {
 
 pub fn run() {
     let data_dir = resolve_data_dir();
-    let db_path = data_dir.join("pc_control.db");
+    let db_path = data_dir.join("windeck.db");
     let run_dir = data_dir.join("run");
 
     let store = Arc::new(Store::open(&db_path).expect("failed to initialize SQLite store"));
@@ -761,7 +777,7 @@ pub fn run() {
             }
             let _ = tray::ensure_main_window(app);
             if let Some(t) = target {
-                let _ = app.emit("pc-control://navigate", t);
+                let _ = app.emit("windeck://navigate", t);
             }
         }))
         .manage(state)
@@ -855,7 +871,7 @@ pub fn run() {
             quit_app,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building PC Control application");
+        .expect("error while building WinDeck application");
 
     app.run(|app_handle, event| {
         if let RunEvent::ExitRequested { api, .. } = event {

@@ -397,6 +397,7 @@ pub fn is_protected_process_name(name: &str) -> bool {
             | "dashost.exe"
             | "wudfhost.exe"
             | "ntoskrnl.exe"
+            | "windeck.exe"
             | "pc-control.exe"
     )
 }

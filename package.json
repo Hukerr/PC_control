@@ -1,5 +1,5 @@
 {
-  "name": "pc-control",
+  "name": "windeck",
   "private": true,
   "version": "0.1.0",
   "description": "Lightweight Windows 11 unified system control center (Tauri v2 + Rust + Svelte 5)",

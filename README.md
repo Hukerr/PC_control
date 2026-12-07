@@ -1,4 +1,4 @@
-# PC Control — Windows 11 轻量级系统控制中心
+# WinDeck — Windows 11 轻量级系统控制中心
 
 将分散在 Windows 11 设置、旧版控制面板、注册表、任务管理器、计划任务、服务管理器、设备管理器与命令行中的常用系统控制与维护工具，聚合到一个统一、轻量、安全、可审计回滚的本地桌面应用中。
 
@@ -40,7 +40,7 @@
 
 - **桌面壳 & 后端**：Tauri v2 (`Rust`, Edition 2021) + 系统内置 WebView2 + `windows = "0.58"`（原生 Win32 API）
 - **前端**：Svelte 5 (`Runes`) + TypeScript + Vite 8 + Tailwind CSS v4 + `lucide-svelte`
-- **本地存储**：嵌入式 SQLite（`rusqlite = "0.32"` bundled，WAL 模式，位于 `%LOCALAPPDATA%\PCControl\pc_control.db`）
+- **本地存储**：嵌入式 SQLite（`rusqlite = "0.32"` bundled，WAL 模式，位于 `%LOCALAPPDATA%\WinDeck\windeck.db`（首次启动自动无损迁移旧版 `%LOCALAPPDATA%\PCControl\pc_control.db`））
 
 ## 常用命令
 
@@ -65,11 +65,11 @@ pnpm tauri build --no-bundle
 pnpm tauri build
 
 # 启动时直接进入纯托盘（不创建 WebView2 窗口）
-pc-control.exe --minimized
+windeck.exe --minimized
 
 # 深链直达指定模块/子页（如显示页或宽带测速）
-pc-control.exe --open display
-pc-control.exe --open network:speed
+windeck.exe --open display
+windeck.exe --open network:speed
 ```
 
 ## 目录结构

@@ -286,7 +286,7 @@ fn spawn_worker(
 
     let id = generate_random_hex(12)?;
     let token = generate_random_hex(32)?;
-    let pipe_name = format!(r"\\.\pipe\pc-control-elev-{id}");
+    let pipe_name = format!(r"\\.\pipe\windeck-elev-{id}");
     let token_file = run_dir.join(format!("{id}.tok"));
 
     fs::write(&token_file, &token)

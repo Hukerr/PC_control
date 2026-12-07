@@ -191,7 +191,7 @@ pub fn query_public_ip() -> AppResult<PublicIpInfo> {
     let script = r#"
 $ErrorActionPreference = 'Stop'
 try {
-  $r = Invoke-RestMethod -Uri 'https://myip.ipip.net/json' -TimeoutSec 4 -Headers @{ 'User-Agent' = 'PCControl/1.0' }
+  $r = Invoke-RestMethod -Uri 'https://myip.ipip.net/json' -TimeoutSec 4 -Headers @{ 'User-Agent' = 'WinDeck/1.0' }
   if ($r -and $r.data -and $r.data.ip) {
     $loc = ($r.data.location | Where-Object { $_ -and $_.Trim() -ne '' }) -join ' '
     [PSCustomObject]@{ ip = [string]$r.data.ip; location = $loc; source = 'ipip.net' } | ConvertTo-Json -Compress
@@ -199,7 +199,7 @@ try {
   }
 } catch {}
 try {
-  $r2 = Invoke-RestMethod -Uri 'https://api.ipify.org?format=json' -TimeoutSec 4 -Headers @{ 'User-Agent' = 'PCControl/1.0' }
+  $r2 = Invoke-RestMethod -Uri 'https://api.ipify.org?format=json' -TimeoutSec 4 -Headers @{ 'User-Agent' = 'WinDeck/1.0' }
   if ($r2 -and $r2.ip) {
     [PSCustomObject]@{ ip = [string]$r2.ip; location = '未知归属地'; source = 'ipify.org' } | ConvertTo-Json -Compress
     exit 0

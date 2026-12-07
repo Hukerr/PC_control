@@ -1,5 +1,5 @@
 [package]
-name = "pc-control"
+name = "windeck"
 version = "0.1.0"
 description = "Lightweight unified Windows 11 system control center"
 authors = ["Local Owner"]
@@ -7,7 +7,7 @@ edition = "2021"
 rust-version = "1.82"
 
 [lib]
-name = "pc_control_lib"
+name = "windeck_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

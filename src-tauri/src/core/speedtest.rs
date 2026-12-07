@@ -518,7 +518,7 @@ public static class PcSpeedProbe {{
         }};
         var client = new HttpClient(handler);
         client.Timeout = TimeSpan.FromSeconds(timeoutSec);
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 PCControl-SpeedTest/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 WinDeck-SpeedTest/1.0");
         client.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue {{ NoCache = true, NoStore = true }};
         return client;
     }}
@@ -701,7 +701,7 @@ if ($target -eq 'auto') {{
   $bestMs = 999999.0
   $hc = New-Object System.Net.Http.HttpClient
   $hc.Timeout = [TimeSpan]::FromSeconds(3)
-  $hc.DefaultRequestHeaders.UserAgent.ParseAdd('Mozilla/5.0 PCControl-SpeedTest/1.0')
+  $hc.DefaultRequestHeaders.UserAgent.ParseAdd('Mozilla/5.0 WinDeck-SpeedTest/1.0')
   foreach ($k in $order) {{
     $u = $catalog[$k].urls[0]
     try {{

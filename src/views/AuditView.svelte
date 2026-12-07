@@ -20,7 +20,7 @@
   import type { ActionPreview } from '../lib/types';
 
   let noteInput = $state('快照验证 #' + new Date().getMinutes());
-  let restoreDesc = $state(`PCControl_${new Date().toISOString().slice(0, 10)}`);
+  let restoreDesc = $state(`WinDeck_${new Date().toISOString().slice(0, 10)}`);
   let preview = $state<ActionPreview | null>(null);
   let moduleFilter = $state('all');
   let searchQuery = $state('');
@@ -74,7 +74,7 @@
     appStore.busyLabel = '正在创建 Windows 系统还原点（可能需要数十秒）…';
     try {
       const res = await api.executeAction('system.restore_point.create', {
-        description: restoreDesc.trim() || 'PCControl_Checkpoint',
+        description: restoreDesc.trim() || 'WinDeck_Checkpoint',
       });
       await Promise.all([appStore.refreshAudits(moduleFilter, searchQuery), appStore.refreshElevation()]);
       appStore.pushToast('ok', res.message);

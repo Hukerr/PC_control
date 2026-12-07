@@ -172,7 +172,7 @@ pub fn parse_hosts_groups(content: &str) -> Vec<HostsGroup> {
 
 pub fn render_hosts_groups(groups: &[HostsGroup]) -> String {
     let mut lines = vec![
-        "# Managed by PC Control (rollback snapshots saved automatically in SQLite)".to_string(),
+        "# Managed by WinDeck (rollback snapshots saved automatically in SQLite)".to_string(),
         "# Standard Windows hosts file".to_string(),
         String::new(),
     ];
@@ -765,7 +765,7 @@ pub fn firewall_quick_rule_direct(
                 "UDP" => "UDP",
                 _ => return Err(AppError::InvalidInput("协议仅支持 TCP 或 UDP".into())),
             };
-            let disp = format!("PC Control 放行 {proto} {port} ({clean_name})");
+            let disp = format!("WinDeck 放行 {proto} {port} ({clean_name})");
             let q_disp = ps_quote(&disp)?;
             let ps = format!(
                 "Remove-NetFirewallRule -Name {q_name} -ErrorAction SilentlyContinue; \
@@ -1305,7 +1305,7 @@ impl ActionHandler for NetFirewallRuleAction {
             id: "network.firewall.rule".into(),
             module: "network".into(),
             title: "防火墙快捷放行端口".into(),
-            description: "添加或移除由 PC Control 托管的入站端口放行规则".into(),
+            description: "添加或移除由 WinDeck 托管的入站端口放行规则".into(),
             risk: RiskLevel::High,
             requires_elevation: true,
             reversible: true,

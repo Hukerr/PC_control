@@ -578,7 +578,7 @@ pub fn parse_wslconfig(raw: &str) -> WslConfigData {
 
 pub fn render_wslconfig(data: &WslConfigData) -> String {
     let mut lines = vec![
-        "# Managed by PC Control — 需执行 wsl --shutdown 后重启发行版生效".to_string(),
+        "# Managed by WinDeck — 需执行 wsl --shutdown 后重启发行版生效".to_string(),
         "[wsl2]".to_string(),
     ];
     if !data.memory.trim().is_empty() {

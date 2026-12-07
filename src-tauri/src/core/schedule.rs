@@ -86,7 +86,16 @@ pub fn maybe_run_scheduled_action_from_args() -> Option<i32> {
 
     // Optional audit log write into the shared SQLite DB.
     let db_path = std::env::var("LOCALAPPDATA")
-        .map(|l| std::path::PathBuf::from(l).join("PCControl").join("pc_control.db"))
+        .map(|l| {
+            let base = std::path::PathBuf::from(l);
+            let new_db = base.join("WinDeck").join("windeck.db");
+            let old_db = base.join("PCControl").join("pc_control.db");
+            if new_db.exists() || !old_db.exists() {
+                new_db
+            } else {
+                old_db
+            }
+        })
         .ok();
     let log_event = |status: &str, summary: &str| {
         if let Some(ref p) = db_path {
@@ -653,7 +662,7 @@ pub fn build_managed_task_xml(
             .to_string()
     };
 
-    let mut desc = format!("PC Control · {}", kind.label());
+    let mut desc = format!("WinDeck · {}", kind.label());
     if !clean_guards.is_empty() {
         desc.push_str(&format!(" | 守护进程: {}", clean_guards.join(",")));
     }
@@ -671,7 +680,7 @@ pub fn build_managed_task_xml(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Author>PC Control</Author>
+    <Author>WinDeck</Author>
     <Description>{desc}</Description>
   </RegistrationInfo>
   <Triggers>
@@ -1362,7 +1371,7 @@ impl ActionHandler for CreateRestorePointAction {
         let desc = input
             .get("description")
             .and_then(Value::as_str)
-            .unwrap_or("PC Control Manual Checkpoint")
+            .unwrap_or("WinDeck Manual Checkpoint")
             .trim();
         Ok(ActionPreview {
             action_id: self.spec().id,
@@ -1380,7 +1389,7 @@ impl ActionHandler for CreateRestorePointAction {
         let desc = input
             .get("description")
             .and_then(Value::as_str)
-            .unwrap_or("PC Control Checkpoint")
+            .unwrap_or("WinDeck Checkpoint")
             .trim()
             .to_string();
         let res = ctx

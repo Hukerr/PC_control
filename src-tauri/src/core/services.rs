@@ -729,7 +729,7 @@ Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object {{
         let friendly_desc = if !desc.is_empty() {
             truncate_chars(&desc, 85)
         } else if group == "pccontrol" {
-            "由 PC Control 托管创建的自动化定时任务".into()
+            "由 WinDeck 托管创建的自动化定时任务".into()
         } else if name.to_lowercase().contains("update") || name.contains("更新") {
             "软件自带的定时检查更新任务，不需要自动更新时可关闭".into()
         } else {
