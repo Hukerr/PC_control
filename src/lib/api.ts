@@ -53,6 +53,7 @@ import type {
   TimeSyncSnapshot,
   TrafficSample,
   TweaksSnapshot,
+  UpdateCheckResult,
   UwpAppItem,
   WifiProfileSecret,
   WindowManagerSnapshot,
@@ -325,6 +326,8 @@ export const api = {
     invoke<SpeedTestResult>('run_speed_test', { nodeId, durationSecs, includeUpload }),
   listSpeedtestHistory: () => invoke<SpeedTestResult[]>('list_speedtest_history'),
   clearSpeedtestHistory: () => invoke<void>('clear_speedtest_history'),
+  checkAppUpdate: () => invoke<UpdateCheckResult>('check_app_update'),
+  openReleaseUrl: (url: string) => invoke<void>('open_release_url', { url }),
   minimizeToTrayOnly: () => {
     clearAllCache();
     return invoke<void>('minimize_to_tray_only');

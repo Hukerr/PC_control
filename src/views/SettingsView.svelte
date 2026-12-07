@@ -1,11 +1,18 @@
 <script lang="ts">
   import {
+    AlertTriangle,
+    ArrowUpCircle,
+    CheckCircle2,
+    ChevronDown,
+    ChevronRight,
     Database,
     Download,
+    ExternalLink,
     Globe,
     Lock,
     Minimize2,
     Palette,
+    RefreshCw,
     Shield,
     Unlock,
     Upload,
@@ -19,6 +26,56 @@
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
   let backupBusy = $state(false);
   let fileInputEl = $state<HTMLInputElement | null>(null);
+
+  const REPO_URL = 'https://github.com/Hukerr/windeck';
+  const RELEASES_URL = 'https://github.com/Hukerr/windeck/releases';
+  let updateChecking = $state(false);
+  let updateError = $state<string | null>(null);
+  let showReleaseNotes = $state(false);
+
+  let currentVersion = $derived(
+    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.1',
+  );
+  let updateResult = $derived(appStore.lastUpdateCheck);
+  let installerAsset = $derived(
+    updateResult?.assets.find((a) => a.kind === 'installer') ?? null,
+  );
+  let portableAsset = $derived(
+    updateResult?.assets.find((a) => a.kind === 'portable') ?? null,
+  );
+
+  async function checkForUpdate() {
+    if (!appStore.inTauri || updateChecking) return;
+    updateChecking = true;
+    updateError = null;
+    try {
+      const res = await api.checkAppUpdate();
+      appStore.lastUpdateCheck = res;
+      if (res.hasUpdate) {
+        showReleaseNotes = true;
+        appStore.pushToast('info', `发现新版本 ${res.latestTag}，可点击下载更新`);
+      } else if (res.isAhead) {
+        appStore.pushToast('ok', `当前 v${res.currentVersion} 较线上最新 ${res.latestTag} 更新`);
+      } else {
+        appStore.pushToast('ok', `当前已是最新版本 (v${res.currentVersion})`);
+      }
+    } catch (err) {
+      const msg = formatApiError(err);
+      updateError = msg;
+      appStore.pushToast('warn', `检查更新失败：${msg}`);
+    } finally {
+      updateChecking = false;
+    }
+  }
+
+  async function openExternalRelease(url: string) {
+    if (!appStore.inTauri) return;
+    try {
+      await api.openReleaseUrl(url);
+    } catch (err) {
+      appStore.pushToast('error', formatApiError(err));
+    }
+  }
 
   async function exportConfig() {
     if (!appStore.inTauri) return;
@@ -274,6 +331,179 @@
     {#if !isSimple}
       <div class="rounded-lg border border-border bg-surface/70 px-3.5 py-2.5 text-[11.5px] text-ink-subtle leading-relaxed">
         安全边界：提权 Worker 以 <code class="font-mono text-ink-muted">--elevated-worker</code> 无头模式启动（无 WebView2），命名管道启用 <code class="font-mono text-ink-muted">PIPE_REJECT_REMOTE_CLIENTS</code>、SDDL 仅允许 SYSTEM/Administrators/当前用户 SID、强校验父进程 PID 与 32 字节一次性 CSPRNG Token，且仅接受强类型白名单 Action，禁止任意 shell 命令透传。
+      </div>
+    {/if}
+  </section>
+
+  <!-- Version & Manual Update Check -->
+  <section class="rounded-xl border border-border bg-panel p-5 space-y-3.5">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-0.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <ArrowUpCircle size={16} class="text-accent" />
+          <h3 class="text-[14.5px] font-semibold text-ink">版本与检查更新</h3>
+          <span class="rounded-full bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-ink ring-1 ring-border">
+            v{currentVersion}
+          </span>
+          <span class="rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] font-medium text-accent">
+            仅手动触发
+          </span>
+        </div>
+        <p class="text-[12px] text-ink-subtle">
+          {isSimple
+            ? '平时绝不偷偷联网；仅在你点击“检查更新”时查询 GitHub 官方最新版本，下载后会通过浏览器获取。'
+            : '零后台自动请求；仅手动点击时通过 WinHTTP 访问官方白名单 GitHub Releases Latest 接口（自动遵循系统代理）。'}
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onclick={() => void openExternalRelease(REPO_URL)}
+          disabled={!appStore.inTauri}
+          class="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[12px] font-medium text-ink-muted hover:border-border-strong hover:text-ink disabled:opacity-50 cursor-pointer"
+        >
+          <ExternalLink size={13} />
+          <span>GitHub</span>
+        </button>
+        <button
+          type="button"
+          onclick={() => void checkForUpdate()}
+          disabled={updateChecking || !appStore.inTauri}
+          class="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium text-accent-ink hover:opacity-90 disabled:opacity-50 cursor-pointer"
+        >
+          <RefreshCw size={13.5} class={updateChecking ? 'animate-spin' : ''} />
+          <span>{updateChecking ? '正在检查…' : '检查更新'}</span>
+        </button>
+      </div>
+    </div>
+
+    {#if updateError}
+      <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-warn/40 bg-warn/10 px-3.5 py-2.5 text-[12px]">
+        <div class="flex items-center gap-2 text-ink">
+          <AlertTriangle size={15} class="shrink-0 text-warn" />
+          <span>{updateError}</span>
+        </div>
+        <button
+          type="button"
+          onclick={() => void openExternalRelease(RELEASES_URL)}
+          class="inline-flex shrink-0 items-center gap-1 rounded-md border border-warn/40 bg-panel px-2.5 py-1 text-[11.5px] font-medium text-ink hover:border-warn cursor-pointer"
+        >
+          <ExternalLink size={12} />
+          <span>浏览器查看发行版</span>
+        </button>
+      </div>
+    {/if}
+
+    {#if updateResult}
+      <div
+        class="space-y-3 rounded-xl border px-4 py-3.5 {updateResult.hasUpdate
+          ? 'border-accent/45 bg-accent-soft/45'
+          : 'border-border bg-panel-alt/70'}"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 text-[13px] font-semibold text-ink">
+            {#if updateResult.hasUpdate}
+              <ArrowUpCircle size={16} class="shrink-0 text-accent" />
+              <span>
+                发现新版本 <span class="font-mono text-accent">{updateResult.latestTag}</span>
+              </span>
+              <span class="rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-ink">
+                可更新
+              </span>
+            {:else if updateResult.isAhead}
+              <CheckCircle2 size={16} class="shrink-0 text-accent" />
+              <span>
+                当前为较新的本地版本（<span class="font-mono">v{updateResult.currentVersion}</span>，线上最新 <span class="font-mono">{updateResult.latestTag}</span>）
+              </span>
+            {:else}
+              <CheckCircle2 size={16} class="shrink-0 text-ok" />
+              <span>
+                当前已是最新版本（<span class="font-mono">{updateResult.latestTag}</span>）
+              </span>
+            {/if}
+          </div>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-subtle tabular-nums">
+            {#if updateResult.publishedAt}
+              <span>发布于 {updateResult.publishedAt}</span>
+            {/if}
+            <span>检查于 {updateResult.checkedAt}</span>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          {#if updateResult.hasUpdate && installerAsset}
+            <button
+              type="button"
+              onclick={() => void openExternalRelease(installerAsset.downloadUrl)}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-ink hover:opacity-90 cursor-pointer"
+            >
+              <Download size={13.5} />
+              <span>下载安装包 ({formatBytes(installerAsset.sizeBytes)})</span>
+            </button>
+          {/if}
+          {#if updateResult.hasUpdate && portableAsset}
+            <button
+              type="button"
+              onclick={() => void openExternalRelease(portableAsset.downloadUrl)}
+              class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent hover:text-accent cursor-pointer"
+            >
+              <Download size={13.5} />
+              <span>下载便携版 ({formatBytes(portableAsset.sizeBytes)})</span>
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={() => void openExternalRelease(updateResult.releaseUrl)}
+            class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink cursor-pointer"
+          >
+            <ExternalLink size={12.5} />
+            <span>打开发行版页面</span>
+          </button>
+          {#if updateResult.releaseNotes}
+            <button
+              type="button"
+              onclick={() => (showReleaseNotes = !showReleaseNotes)}
+              class="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-ink-subtle hover:bg-surface hover:text-ink cursor-pointer"
+            >
+              {#if showReleaseNotes}
+                <ChevronDown size={13} />
+                <span>收起更新说明</span>
+              {:else}
+                <ChevronRight size={13} />
+                <span>查看更新说明</span>
+              {/if}
+            </button>
+          {/if}
+        </div>
+
+        {#if showReleaseNotes && updateResult.releaseNotes}
+          <pre class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface/85 px-3.5 py-2.5 font-sans text-[12px] leading-relaxed text-ink-muted select-text">{updateResult.releaseNotes}</pre>
+        {/if}
+
+        {#if !isSimple}
+          <div class="space-y-1.5 border-t border-border/80 pt-2.5 text-[11px] text-ink-subtle">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
+              <span>API: {updateResult.sourceUrl}</span>
+              <span>Tag: {updateResult.latestTag}</span>
+            </div>
+            {#if updateResult.assets.length > 0}
+              <div class="flex flex-wrap gap-1.5 pt-0.5">
+                {#each updateResult.assets as asset (asset.name)}
+                  <button
+                    type="button"
+                    onclick={() => void openExternalRelease(asset.downloadUrl)}
+                    title={asset.downloadUrl}
+                    class="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink-muted hover:border-accent hover:text-accent cursor-pointer"
+                  >
+                    <Download size={10.5} />
+                    <span>{asset.name}</span>
+                    <span class="opacity-70">({formatBytes(asset.sizeBytes)})</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
       </div>
     {/if}
   </section>

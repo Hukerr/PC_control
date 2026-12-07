@@ -101,6 +101,7 @@ export interface PowerCapabilitiesSummary {
 }
 
 export interface SystemOverview {
+  appVersion: string;
   computerName: string;
   osProductName: string;
   osDisplayVersion: string;
@@ -164,10 +165,14 @@ export type RouteId =
 export type StartupSource =
   | 'hkcu_run'
   | 'hkcu_run_once'
+  | 'hkcu_run_wow64'
+  | 'hkcu_run_once_wow64'
+  | 'hkcu_policy_run'
   | 'hklm_run'
   | 'hklm_run_once'
   | 'hklm_run_wow64'
   | 'hklm_run_once_wow64'
+  | 'hklm_policy_run'
   | 'folder_user'
   | 'folder_common'
   | 'scheduled_task'
@@ -1414,4 +1419,29 @@ export interface SpeedTestResult {
   connectionKind?: string | null;
   connectionSummary?: string | null;
   proxyEnabled?: boolean | null;
+}
+
+// ==================== App Update Checker ====================
+
+export interface ReleaseAssetInfo {
+  name: string;
+  sizeBytes: number;
+  downloadUrl: string;
+  kind: 'installer' | 'portable' | 'checksum' | 'other' | string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  latestTag: string;
+  hasUpdate: boolean;
+  isAhead: boolean;
+  releaseName: string;
+  publishedAt: string | null;
+  releaseNotes: string;
+  releaseUrl: string;
+  repoUrl: string;
+  assets: ReleaseAssetInfo[];
+  checkedAt: string;
+  sourceUrl: string;
 }

@@ -14,6 +14,7 @@ import type {
   RouteId,
   SystemOverview,
   UiMode,
+  UpdateCheckResult,
 } from '../types';
 
 export interface ToastItem {
@@ -62,6 +63,7 @@ class AppStore {
   history = $state<HistoryItem[]>([]);
   externalTools = $state<ExternalToolEntry[]>([]);
   toasts = $state<ToastItem[]>([]);
+  lastUpdateCheck = $state<UpdateCheckResult | null>(null);
 
   private toastSeq = 0;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;

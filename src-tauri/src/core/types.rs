@@ -245,6 +245,7 @@ pub struct PowerCapabilitiesSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemOverview {
+    pub app_version: String,
     pub computer_name: String,
     pub os_product_name: String,
     pub os_display_version: String,
@@ -313,10 +314,14 @@ pub enum RegHive {
 pub enum StartupSource {
     HkcuRun,
     HkcuRunOnce,
+    HkcuRunWow64,
+    HkcuRunOnceWow64,
+    HkcuPolicyRun,
     HklmRun,
     HklmRunOnce,
     HklmRunWow64,
     HklmRunOnceWow64,
+    HklmPolicyRun,
     FolderUser,
     FolderCommon,
     ScheduledTask,
@@ -2120,4 +2125,34 @@ pub struct SpeedTestResult {
     pub connection_summary: Option<String>,
     #[serde(default)]
     pub proxy_enabled: Option<bool>,
+}
+
+// ==================== App Update Checker (Opt-in Manual GitHub Release Check) ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseAssetInfo {
+    pub name: String,
+    pub size_bytes: u64,
+    pub download_url: String,
+    /// "installer" | "portable" | "checksum" | "other"
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub latest_tag: String,
+    pub has_update: bool,
+    pub is_ahead: bool,
+    pub release_name: String,
+    pub published_at: Option<String>,
+    pub release_notes: String,
+    pub release_url: String,
+    pub repo_url: String,
+    pub assets: Vec<ReleaseAssetInfo>,
+    pub checked_at: String,
+    pub source_url: String,
 }

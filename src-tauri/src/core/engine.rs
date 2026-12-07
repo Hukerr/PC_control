@@ -269,6 +269,7 @@ impl ActionEngine {
         let sandbox_note = self.store.get_sandbox_note()?;
 
         Ok(SystemOverview {
+            app_version: crate::core::updater::current_app_version().to_string(),
             computer_name,
             os_product_name,
             os_display_version,
@@ -571,6 +572,14 @@ impl ActionEngine {
 
     pub fn clear_speedtest_history(&self) -> AppResult<()> {
         crate::core::speedtest::clear_speedtest_history(&self.store)
+    }
+
+    pub fn check_app_update(&self) -> AppResult<crate::core::types::UpdateCheckResult> {
+        crate::core::updater::check_latest_release()
+    }
+
+    pub fn open_release_url(&self, url: &str) -> AppResult<()> {
+        crate::core::updater::open_allowed_release_url(url)
     }
 }
 

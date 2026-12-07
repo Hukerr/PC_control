@@ -29,6 +29,8 @@ const KNOWN_RULES: &[KnownRule] = &[
     KnownRule { needle: "rtkauduservice", display_name: "Realtek 声卡服务", desc: "板载声卡与音频接口检测后台服务", category: "hardware", advice: "recommend_keep" },
     KnownRule { needle: "nvbackend", display_name: "NVIDIA 驱动后台", desc: "显卡驱动配套辅助服务", category: "hardware", advice: "neutral" },
     KnownRule { needle: "igfx", display_name: "Intel 核显控制组件", desc: "英特尔集成显卡托盘与显示配置服务", category: "hardware", advice: "neutral" },
+    KnownRule { needle: "intelgraphicssoftware", display_name: "Intel® Graphics Software", desc: "英特尔显卡控制面板与驱动托盘程序（商店/MSIX 应用）", category: "hardware", advice: "neutral" },
+    KnownRule { needle: "intelarcsoftware", display_name: "Intel® Graphics Software", desc: "英特尔显卡控制面板与驱动托盘程序（商店/MSIX 应用）", category: "hardware", advice: "neutral" },
     KnownRule { needle: "acpowernotification", display_name: "华硕电源状态提示", desc: "ASUS 奥创中心电源通知组件", category: "hardware", advice: "safe_to_disable" },
     KnownRule { needle: "armourysocketserver", display_name: "华硕奥创后台服务", desc: "ASUS Armoury Crate 硬件灯效与外设通信组件", category: "hardware", advice: "neutral" },
     KnownRule { needle: "noisecancelingengine", display_name: "华硕 AI 降噪引擎", desc: "ASUS 麦克风/扬声器双向降噪后台", category: "hardware", advice: "safe_to_disable" },
@@ -40,6 +42,8 @@ const KNOWN_RULES: &[KnownRule] = &[
     KnownRule { needle: "wpsupdate", display_name: "WPS 自动更新", desc: "WPS Office 登录后台更新与加速进程，关闭不影响打开文档", category: "updater", advice: "recommend_disable" },
     KnownRule { needle: "baiduyundetect", display_name: "百度网盘后台检测", desc: "百度网盘常驻更新与网页唤起检测，关闭不影响手动使用网盘", category: "updater", advice: "recommend_disable" },
     KnownRule { needle: "ituneshelper", display_name: "iTunes 设备连接助手", desc: "检测 iPhone/iPad 插入自动打开 iTunes，不常用可关闭", category: "updater", advice: "recommend_disable" },
+    KnownRule { needle: "applemobiledevicelauncher", display_name: "Apple 设备", desc: "检测 iPhone/iPad 连接的后台启动器（商店/MSIX 应用），不常连线可关闭", category: "updater", advice: "safe_to_disable" },
+    KnownRule { needle: "appleinc.appledevices", display_name: "Apple 设备", desc: "检测 iPhone/iPad 连接的后台启动器（商店/MSIX 应用），不常连线可关闭", category: "updater", advice: "safe_to_disable" },
     KnownRule { needle: "edgeupdate", display_name: "Edge 自动更新", desc: "微软 Edge 浏览器后台更新检查", category: "updater", advice: "safe_to_disable" },
     KnownRule { needle: "googleupdate", display_name: "Google 自动更新", desc: "Chrome 浏览器后台更新检查", category: "updater", advice: "safe_to_disable" },
     KnownRule { needle: "apifoxappagent", display_name: "Apifox 本地代理", desc: "Apifox 网页版调试本地接口的常驻代理，用桌面端时可关闭", category: "updater", advice: "safe_to_disable" },
@@ -56,6 +60,15 @@ const KNOWN_RULES: &[KnownRule] = &[
     KnownRule { needle: "epicgameslauncher", display_name: "Epic 游戏商城", desc: "开机静默启动游戏平台，玩游戏时再手动打开即可", category: "app", advice: "safe_to_disable" },
     KnownRule { needle: "heyboxdesktop", display_name: "小黑盒", desc: "游戏社区与辅助工具，可按需关闭自启", category: "app", advice: "safe_to_disable" },
     KnownRule { needle: "leigod", display_name: "雷神加速器", desc: "游戏网络加速器，玩游戏时再打开即可", category: "app", advice: "safe_to_disable" },
+    KnownRule { needle: "openai.codex", display_name: "ChatGPT", desc: "OpenAI ChatGPT 桌面端 AI 助手（商店/MSIX 应用），不需开机常驻可关闭", category: "app", advice: "safe_to_disable" },
+    KnownRule { needle: "chatgpt", display_name: "ChatGPT", desc: "OpenAI ChatGPT 桌面端 AI 助手，不需开机常驻可关闭", category: "app", advice: "safe_to_disable" },
+    KnownRule { needle: "claude", display_name: "Claude", desc: "Anthropic Claude 桌面端 AI 助手（商店/MSIX 应用），可按需关闭自启", category: "app", advice: "safe_to_disable" },
+    KnownRule { needle: "copilotapp_proxy", display_name: "Microsoft Copilot", desc: "微软 Copilot / Microsoft 365 伴侣后台组件，不用可关闭", category: "app", advice: "safe_to_disable" },
+    KnownRule { needle: "microsoftofficehub", display_name: "Microsoft Copilot", desc: "微软 Copilot / Microsoft 365 伴侣后台组件，不用可关闭", category: "app", advice: "safe_to_disable" },
+    KnownRule { needle: "kdeconnect", display_name: "KDE Connect", desc: "手机与电脑跨设备互联工具（商店/MSIX 应用），常用传文件/同步通知可保留", category: "app", advice: "neutral" },
+    KnownRule { needle: "windowsterminal", display_name: "Windows 终端", desc: "开机自动打开 Windows Terminal，一般按需手动打开即可", category: "app", advice: "safe_to_disable" },
+    KnownRule { needle: "xboxpctray", display_name: "Xbox", desc: "Xbox 游戏应用后台托盘组件，不常玩 PC Game Pass 可关闭", category: "app", advice: "safe_to_disable" },
+    KnownRule { needle: "microsoft.gamingapp", display_name: "Xbox", desc: "Xbox 游戏应用后台托盘组件，不常玩 PC Game Pass 可关闭", category: "app", advice: "safe_to_disable" },
     KnownRule { needle: "doubao", display_name: "豆包", desc: "AI 桌面助手，不常用快捷键呼出可关闭自启", category: "app", advice: "safe_to_disable" },
     KnownRule { needle: "doudouai", display_name: "逗逗 AI", desc: "AI 桌宠/游戏陪伴助手，可按需关闭自启", category: "app", advice: "safe_to_disable" },
     KnownRule { needle: "qwen.work", display_name: "通义 / Qwen Work", desc: "AI 办公桌面端，可按需关闭自启", category: "app", advice: "safe_to_disable" },
@@ -171,6 +184,29 @@ pub fn enrich_startup_item(
     is_system_task: bool,
     existing_author: Option<&str>,
 ) -> FriendlyMeta {
+    enrich_startup_item_with_name(
+        raw_name,
+        location,
+        command,
+        target_path,
+        target_exists,
+        is_system_task,
+        existing_author,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn enrich_startup_item_with_name(
+    raw_name: &str,
+    location: &str,
+    command: &str,
+    target_path: Option<&str>,
+    target_exists: bool,
+    is_system_task: bool,
+    existing_author: Option<&str>,
+    preferred_name: Option<&str>,
+) -> FriendlyMeta {
     let exe_info = target_path
         .filter(|_| target_exists)
         .map(read_exe_version_info)
@@ -182,11 +218,16 @@ pub fn enrich_startup_item(
         .map(str::to_string)
         .or_else(|| exe_info.company_name.clone());
 
+    let preferred_clean = preferred_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.to_ascii_lowercase().starts_with("ms-resource:"));
+
     let hay = format!(
-        "{} {} {}",
+        "{} {} {} {}",
         raw_name.to_lowercase(),
         location.to_lowercase(),
-        target_path.unwrap_or(command).to_lowercase()
+        target_path.unwrap_or(command).to_lowercase(),
+        preferred_clean.unwrap_or("").to_lowercase()
     );
 
     if is_system_task {
@@ -226,8 +267,10 @@ pub fn enrich_startup_item(
         }
     }
 
-    // Generic heuristic fallback using exe PE version info & folder/file name.
-    let display_name = if let Some(ref prod) = exe_info.product_name {
+    // Generic heuristic fallback using preferred localized name (e.g. MSIX manifest), PE version info, or cleaned key name.
+    let display_name = if let Some(pref) = preferred_clean.filter(|p| !is_generic_version_text(p)) {
+        pref.to_string()
+    } else if let Some(ref prod) = exe_info.product_name {
         if !is_generic_version_text(prod) {
             prod.clone()
         } else {
@@ -390,5 +433,33 @@ mod tests {
         );
         assert_eq!(upd.category, "updater");
         assert_eq!(upd.advice, "recommend_disable");
+
+        let gpt = enrich_startup_item_with_name(
+            "OpenAI.Codex (App)",
+            "UWP\\OpenAI.Codex",
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",
+            None,
+            true,
+            false,
+            Some("OpenAI"),
+            Some("ChatGPT"),
+        );
+        assert_eq!(gpt.display_name, "ChatGPT");
+        assert_eq!(gpt.category, "app");
+        assert_eq!(gpt.advice, "safe_to_disable");
+        assert_eq!(gpt.publisher.as_deref(), Some("OpenAI"));
+
+        let custom_msix = enrich_startup_item_with_name(
+            "12345.ExampleStoreApp (AutoStart)",
+            "UWP\\12345.ExampleStoreApp",
+            "12345.ExampleStoreApp_abc123",
+            None,
+            true,
+            false,
+            Some("Example Studio"),
+            Some("示例商店应用"),
+        );
+        assert_eq!(custom_msix.display_name, "示例商店应用");
+        assert_eq!(custom_msix.category, "app");
     }
 }

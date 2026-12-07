@@ -739,6 +739,21 @@ fn create_desktop_shortcut(
 }
 
 #[tauri::command]
+async fn check_app_update(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::UpdateCheckResult> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.check_app_update())
+        .await
+        .map_err(|e| AppError::System(format!("检查更新任务异常: {e}")))?
+}
+
+#[tauri::command]
+fn open_release_url(state: State<'_, AppState>, url: String) -> AppResult<()> {
+    state.engine.open_release_url(&url)
+}
+
+#[tauri::command]
 fn minimize_to_tray_only(app: AppHandle) {
     tray::release_main_window(&app);
 }
@@ -867,6 +882,8 @@ pub fn run() {
             clear_speedtest_history,
             pick_path_dialog,
             create_desktop_shortcut,
+            check_app_update,
+            open_release_url,
             minimize_to_tray_only,
             quit_app,
         ])

@@ -13,6 +13,32 @@ pub fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Resolves a Windows indirect / PRI resource string (such as
+/// `@{PackageFullName?ms-resource://Pkg/Resources/AppDisplayName}`) via `SHLoadIndirectString`.
+pub fn load_indirect_string(source: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::SHLoadIndirectString;
+        let src_w = to_wide(source);
+        let mut buf = vec![0u16; 512];
+        let res = unsafe { SHLoadIndirectString(PCWSTR(src_w.as_ptr()), &mut buf, None) };
+        if res.is_ok() {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let decoded = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = source;
+        None
+    }
+}
+
 /// Converts current UTC time into Windows FILETIME (100-ns intervals since 1601-01-01).
 pub fn current_windows_filetime() -> u64 {
     let dur = SystemTime::now()

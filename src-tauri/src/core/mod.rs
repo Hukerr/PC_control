@@ -27,4 +27,5 @@ pub mod toolbox;
 pub mod tweaks;
 pub mod tweaks_extra;
 pub mod types;
+pub mod updater;
 pub mod win_util;

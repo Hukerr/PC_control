@@ -129,11 +129,18 @@
     const q = query.trim().toLowerCase();
     return inventory.items.filter((it) => {
       if (sourceFilter !== 'all') {
-        if (sourceFilter === 'reg_hkcu' && !['hkcu_run', 'hkcu_run_once'].includes(it.source)) {
+        if (
+          sourceFilter === 'reg_hkcu' &&
+          !['hkcu_run', 'hkcu_run_once', 'hkcu_run_wow64', 'hkcu_run_once_wow64', 'hkcu_policy_run'].includes(
+            it.source,
+          )
+        ) {
           return false;
         } else if (
           sourceFilter === 'reg_hklm' &&
-          !['hklm_run', 'hklm_run_once', 'hklm_run_wow64', 'hklm_run_once_wow64'].includes(it.source)
+          !['hklm_run', 'hklm_run_once', 'hklm_run_wow64', 'hklm_run_once_wow64', 'hklm_policy_run'].includes(
+            it.source,
+          )
         ) {
           return false;
         } else if (
@@ -166,6 +173,7 @@
     if (item.source === 'scheduled_task') return '后台计划任务';
     if (item.source === 'folder_user' || item.source === 'folder_common') return '启动文件夹';
     if (item.source === 'uwp_task') return '商店应用';
+    if (item.source === 'hkcu_policy_run' || item.source === 'hklm_policy_run') return '组策略启动';
     return '常规启动';
   }
 
@@ -351,6 +359,11 @@
               更新/助手
             </span>
           {/if}
+          {#if item.source === 'uwp_task' && !isDup}
+            <span class="rounded bg-surface px-1.5 py-0.5 text-[10px] text-ink-subtle">
+              商店应用
+            </span>
+          {/if}
         </div>
         <p class="truncate text-[12.5px] text-ink-muted" title={item.friendlyDesc}>
           {item.friendlyDesc}
@@ -483,9 +496,9 @@
           {/if}
         </p>
       {:else}
-        <h2 class="text-[15.5px] font-semibold text-ink">开机自启动 · 专业模式（7 大系统来源全量视图）</h2>
+        <h2 class="text-[15.5px] font-semibold text-ink">开机自启动 · 专业模式（全量系统来源视图）</h2>
         <p class="text-[12px] text-ink-subtle">
-          显示原始注册表键名、命令行、计划任务与 UWP 启动项；禁用状态与任务管理器 <code class="font-mono">StartupApproved</code> 双向同步，删除前自动备份快照。
+          覆盖 Run / RunOnce / WOW64 / 组策略 Run、启动文件夹、计划任务与 MSIX/UWP 商店应用；禁用状态与任务管理器 <code class="font-mono">StartupApproved</code> / <code class="font-mono">SystemAppData</code> 双向同步，删除前自动备份快照。
         </p>
       {/if}
     </div>
@@ -694,18 +707,27 @@
         </section>
       {/if}
 
-      <div class="flex items-center justify-between rounded-lg border border-border bg-panel/60 px-4 py-2.5 text-[12px] text-ink-subtle">
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-panel/60 px-4 py-2.5 text-[12px] text-ink-subtle">
         <span class="flex items-center gap-1.5">
           <Info size={13.5} class="text-accent shrink-0" />
-          <span>想查看完整注册表路径、删除残留项、导出备份或查看微软系统计划任务？</span>
+          <span>部分软件还会通过 Windows 后台服务随开机运行；如需查看服务或完整注册表路径：</span>
         </span>
-        <button
-          type="button"
-          onclick={() => void appStore.setUiMode('expert')}
-          class="shrink-0 font-medium text-accent hover:underline cursor-pointer"
-        >
-          切到专业模式 →
-        </button>
+        <div class="flex shrink-0 items-center gap-3">
+          <button
+            type="button"
+            onclick={() => appStore.navigate('services')}
+            class="font-medium text-ink-muted hover:text-accent hover:underline cursor-pointer"
+          >
+            查看后台服务 →
+          </button>
+          <button
+            type="button"
+            onclick={() => void appStore.setUiMode('expert')}
+            class="font-medium text-accent hover:underline cursor-pointer"
+          >
+            切到专业模式 →
+          </button>
+        </div>
       </div>
     {/if}
 
@@ -827,7 +849,7 @@
       </div>
 
       {#if loading && !inventory}
-        <div class="py-16 text-center text-[13px] text-ink-subtle">正在聚合扫描 7 大开机自启动来源…</div>
+        <div class="py-16 text-center text-[13px] text-ink-subtle">正在聚合扫描全量开机自启动来源…</div>
       {:else if expertFilteredItems.length === 0}
         <div class="py-16 text-center text-[13px] text-ink-subtle">当前筛选条件下没有匹配的开机自启动项</div>
       {:else}

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::core::actions::{ActionHandler, ExecutionContext};
 use crate::core::error::{AppError, AppResult};
-use crate::core::startup_meta::enrich_startup_item;
+use crate::core::startup_meta::{enrich_startup_item, enrich_startup_item_with_name};
 use crate::core::types::{
     ActionPreview, ActionSpec, ElevatedCommand, RegHive, RiskLevel, StartupInventory, StartupItem,
     StartupSource,
@@ -20,6 +20,8 @@ use crate::core::win_util::{
 
 pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_ONCE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+pub const POLICY_RUN_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run";
 pub const APPROVED_RUN: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 pub const APPROVED_RUN32: &str =
@@ -28,9 +30,58 @@ pub const APPROVED_FOLDER: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 const UWP_APP_DATA: &str =
     r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
+#[cfg(windows)]
+const UWP_REPO_PACKAGES: &str =
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+
+const UWP_SYSTEM_SUBKEYS: &[&str] = &[
+    "HAM",
+    "PSR",
+    "Schemas",
+    "SplashScreen",
+    "ApplicationFrame",
+    "PersistedTitleBarData",
+    "StartupTask",
+];
 
 pub fn is_allowed_run_subkey(subkey: &str) -> bool {
-    subkey.eq_ignore_ascii_case(RUN_SUBKEY) || subkey.eq_ignore_ascii_case(RUN_ONCE_SUBKEY)
+    subkey.eq_ignore_ascii_case(RUN_SUBKEY)
+        || subkey.eq_ignore_ascii_case(RUN_ONCE_SUBKEY)
+        || subkey.eq_ignore_ascii_case(POLICY_RUN_SUBKEY)
+}
+
+fn is_uwp_system_subkey(name: &str) -> bool {
+    UWP_SYSTEM_SUBKEYS
+        .iter()
+        .any(|s| name.eq_ignore_ascii_case(s))
+}
+
+/// Validates a UWP/MSIX `StartupTask` registry subkey under `HKCU\...\AppModel\SystemAppData`.
+/// Accepts both the standard Windows 10/11 layout (`<PFN>\<TaskId>`) and legacy `<PFN>\StartupTask\<TaskId>`.
+pub fn validate_uwp_task_key(raw_key: &str) -> AppResult<()> {
+    let trimmed = raw_key.trim();
+    if trimmed.len() > 512 || trimmed.contains("..") || trimmed.contains('/') || trimmed.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput("非法 UWP StartupTask 注册表路径".into()));
+    }
+    let Some(rest) = trimmed
+        .strip_prefix(UWP_APP_DATA)
+        .and_then(|s| s.strip_prefix('\\'))
+    else {
+        return Err(AppError::InvalidInput("非法 UWP StartupTask 注册表路径".into()));
+    };
+    let parts: Vec<&str> = rest.split('\\').collect();
+    let valid_seg = |s: &str| !s.is_empty() && s != "." && s != "..";
+    let ok = match parts.as_slice() {
+        [pfn, task] => valid_seg(pfn) && valid_seg(task) && !is_uwp_system_subkey(task),
+        [pfn, mid, task] => {
+            valid_seg(pfn) && mid.eq_ignore_ascii_case("StartupTask") && valid_seg(task)
+        }
+        _ => false,
+    };
+    if !ok {
+        return Err(AppError::InvalidInput("非法 UWP StartupTask 注册表路径".into()));
+    }
+    Ok(())
 }
 
 pub fn is_allowed_approved_subkey(subkey: &str) -> bool {
@@ -82,10 +133,14 @@ fn source_label(src: StartupSource) -> &'static str {
     match src {
         StartupSource::HkcuRun => "注册表 · 当前用户 Run",
         StartupSource::HkcuRunOnce => "注册表 · 当前用户 RunOnce",
+        StartupSource::HkcuRunWow64 => "注册表 · 当前用户 32位 Run",
+        StartupSource::HkcuRunOnceWow64 => "注册表 · 当前用户 32位 RunOnce",
+        StartupSource::HkcuPolicyRun => "组策略 · 当前用户 Run",
         StartupSource::HklmRun => "注册表 · 所有用户 Run",
         StartupSource::HklmRunOnce => "注册表 · 所有用户 RunOnce",
         StartupSource::HklmRunWow64 => "注册表 · 32位 WOW64 Run",
         StartupSource::HklmRunOnceWow64 => "注册表 · 32位 WOW64 RunOnce",
+        StartupSource::HklmPolicyRun => "组策略 · 所有用户 Run",
         StartupSource::FolderUser => "启动文件夹 · 当前用户",
         StartupSource::FolderCommon => "启动文件夹 · 所有用户",
         StartupSource::ScheduledTask => "任务计划程序",
@@ -97,10 +152,14 @@ fn source_key(src: StartupSource) -> &'static str {
     match src {
         StartupSource::HkcuRun => "hkcu_run",
         StartupSource::HkcuRunOnce => "hkcu_run_once",
+        StartupSource::HkcuRunWow64 => "hkcu_run_wow64",
+        StartupSource::HkcuRunOnceWow64 => "hkcu_run_once_wow64",
+        StartupSource::HkcuPolicyRun => "hkcu_policy_run",
         StartupSource::HklmRun => "hklm_run",
         StartupSource::HklmRunOnce => "hklm_run_once",
         StartupSource::HklmRunWow64 => "hklm_run_wow64",
         StartupSource::HklmRunOnceWow64 => "hklm_run_once_wow64",
+        StartupSource::HklmPolicyRun => "hklm_policy_run",
         StartupSource::FolderUser => "folder_user",
         StartupSource::FolderCommon => "folder_common",
         StartupSource::ScheduledTask => "scheduled_task",
@@ -112,10 +171,14 @@ fn parse_source(s: &str) -> AppResult<StartupSource> {
     match s {
         "hkcu_run" => Ok(StartupSource::HkcuRun),
         "hkcu_run_once" => Ok(StartupSource::HkcuRunOnce),
+        "hkcu_run_wow64" => Ok(StartupSource::HkcuRunWow64),
+        "hkcu_run_once_wow64" => Ok(StartupSource::HkcuRunOnceWow64),
+        "hkcu_policy_run" => Ok(StartupSource::HkcuPolicyRun),
         "hklm_run" => Ok(StartupSource::HklmRun),
         "hklm_run_once" => Ok(StartupSource::HklmRunOnce),
         "hklm_run_wow64" => Ok(StartupSource::HklmRunWow64),
         "hklm_run_once_wow64" => Ok(StartupSource::HklmRunOnceWow64),
+        "hklm_policy_run" => Ok(StartupSource::HklmPolicyRun),
         "folder_user" => Ok(StartupSource::FolderUser),
         "folder_common" => Ok(StartupSource::FolderCommon),
         "scheduled_task" => Ok(StartupSource::ScheduledTask),
@@ -128,15 +191,20 @@ fn registry_source_meta(src: StartupSource) -> Option<(RegHive, &'static str, bo
     match src {
         StartupSource::HkcuRun => Some((RegHive::Hkcu, RUN_SUBKEY, false, Some(APPROVED_RUN))),
         StartupSource::HkcuRunOnce => Some((RegHive::Hkcu, RUN_ONCE_SUBKEY, false, None)),
+        StartupSource::HkcuRunWow64 => Some((RegHive::Hkcu, RUN_SUBKEY, true, Some(APPROVED_RUN32))),
+        StartupSource::HkcuRunOnceWow64 => Some((RegHive::Hkcu, RUN_ONCE_SUBKEY, true, None)),
+        StartupSource::HkcuPolicyRun => Some((RegHive::Hkcu, POLICY_RUN_SUBKEY, false, None)),
         StartupSource::HklmRun => Some((RegHive::Hklm, RUN_SUBKEY, false, Some(APPROVED_RUN))),
         StartupSource::HklmRunOnce => Some((RegHive::Hklm, RUN_ONCE_SUBKEY, false, None)),
         StartupSource::HklmRunWow64 => Some((RegHive::Hklm, RUN_SUBKEY, true, Some(APPROVED_RUN32))),
         StartupSource::HklmRunOnceWow64 => Some((RegHive::Hklm, RUN_ONCE_SUBKEY, true, None)),
+        StartupSource::HklmPolicyRun => Some((RegHive::Hklm, POLICY_RUN_SUBKEY, false, None)),
         _ => None,
     }
 }
 
-/// Scans all 7 Windows startup locations and merges Task Manager `StartupApproved` states.
+/// Scans all Windows startup locations (Registry Run/RunOnce/WOW64/Policy, Startup Folders,
+/// MSIX/UWP StartupTasks, and Task Scheduler Logon/Boot tasks) and merges `StartupApproved` states.
 pub fn list_startup_items(include_system_tasks: bool) -> AppResult<StartupInventory> {
     // Launch Task Scheduler scan concurrently while registry/folder/UWP lookups execute locally.
     let task_handle =
@@ -147,14 +215,18 @@ pub fn list_startup_items(include_system_tasks: bool) -> AppResult<StartupInvent
     {
         use crate::core::win_util::reg;
 
-        // 1-3. Registry Run & RunOnce (HKCU, HKLM, HKLM WOW6432Node)
+        // 1-3. Registry Run, RunOnce & Explorer Policy Run (HKCU/HKLM, native & WOW6432Node)
         let reg_sources = [
             (StartupSource::HkcuRun, "HKCU\\...\\Run"),
             (StartupSource::HkcuRunOnce, "HKCU\\...\\RunOnce"),
+            (StartupSource::HkcuRunWow64, "HKCU\\WOW6432Node\\...\\Run"),
+            (StartupSource::HkcuRunOnceWow64, "HKCU\\WOW6432Node\\...\\RunOnce"),
+            (StartupSource::HkcuPolicyRun, "HKCU\\...\\Policies\\Explorer\\Run"),
             (StartupSource::HklmRun, "HKLM\\...\\Run"),
             (StartupSource::HklmRunOnce, "HKLM\\...\\RunOnce"),
             (StartupSource::HklmRunWow64, "HKLM\\WOW6432Node\\...\\Run"),
             (StartupSource::HklmRunOnceWow64, "HKLM\\WOW6432Node\\...\\RunOnce"),
+            (StartupSource::HklmPolicyRun, "HKLM\\...\\Policies\\Explorer\\Run"),
         ];
 
         for (src, loc_label) in reg_sources {
@@ -196,10 +268,15 @@ pub fn list_startup_items(include_system_tasks: bool) -> AppResult<StartupInvent
                     requires_elevation: hive == RegHive::Hklm,
                     location: loc_label.to_string(),
                     publisher_or_author: meta.publisher,
-                    trigger_info: Some(if approved_key.is_some() {
-                        "登录时".into()
-                    } else {
-                        "下次登录执行一次".into()
+                    trigger_info: Some(match src {
+                        StartupSource::HkcuRunOnce
+                        | StartupSource::HkcuRunOnceWow64
+                        | StartupSource::HklmRunOnce
+                        | StartupSource::HklmRunOnceWow64 => "下次登录执行一次".into(),
+                        StartupSource::HkcuPolicyRun | StartupSource::HklmPolicyRun => {
+                            "登录时（组策略）".into()
+                        }
+                        _ => "登录时".into(),
                     }),
                     delay: None,
                     run_elevated: false,
@@ -276,63 +353,8 @@ pub fn list_startup_items(include_system_tasks: bool) -> AppResult<StartupInvent
             }
         }
 
-        // 7. UWP / MSIX StartupTask entries
-        for pkg in reg::enum_subkeys(RegHive::Hkcu, UWP_APP_DATA, false) {
-            let st_root = format!(r"{UWP_APP_DATA}\{pkg}\StartupTask");
-            for task_id in reg::enum_subkeys(RegHive::Hkcu, &st_root, false) {
-                let full_key = format!(r"{st_root}\{task_id}");
-                let state = reg::read_dword(RegHive::Hkcu, &full_key, "State", false).unwrap_or(0);
-                // 0 = Disabled, 1 = DisabledByUser, 2 = Enabled, 3 = DisabledByPolicy, 4 = EnabledByPolicy
-                let enabled = state == 2 || state == 4;
-                let locked_by_policy = state == 3 || state == 4;
-                let short_pkg = pkg.split('_').next().unwrap_or(&pkg).to_string();
-                let display_name = if task_id.eq_ignore_ascii_case("StartupTask") {
-                    short_pkg.clone()
-                } else {
-                    format!("{short_pkg} ({task_id})")
-                };
-                let loc_str = format!("UWP\\{short_pkg}");
-                let meta = enrich_startup_item(
-                    &display_name,
-                    &loc_str,
-                    &pkg,
-                    None,
-                    true,
-                    false,
-                    None,
-                );
-                items.push(StartupItem {
-                    id: format!("uwp_task:{pkg}\\{task_id}"),
-                    name: display_name,
-                    display_name: meta.display_name,
-                    friendly_desc: meta.friendly_desc,
-                    category: meta.category,
-                    advice: meta.advice,
-                    advice_label: meta.advice_label,
-                    source: StartupSource::UwpTask,
-                    source_label: source_label(StartupSource::UwpTask).to_string(),
-                    command: pkg.clone(),
-                    target_path: None,
-                    target_exists: true,
-                    enabled,
-                    requires_elevation: false,
-                    location: loc_str,
-                    publisher_or_author: meta.publisher,
-                    trigger_info: Some(if locked_by_policy {
-                        "登录时（受策略锁定）".into()
-                    } else {
-                        "登录时 (MSIX)".into()
-                    }),
-                    delay: None,
-                    run_elevated: false,
-                    is_system_task: false,
-                    can_toggle: !locked_by_policy,
-                    can_delete: false,
-                    raw_key: full_key,
-                    raw_name: task_id,
-                });
-            }
-        }
+        // 7. UWP / MSIX StartupTask entries (Windows 10/11 direct `SystemAppData\<PFN>\<TaskId>` + legacy `StartupTask\<TaskId>`)
+        items.extend(scan_uwp_startup_tasks());
     }
 
     // 6. Task Scheduler Logon / Boot tasks (joined from concurrent thread)
@@ -375,6 +397,565 @@ pub fn list_startup_items(include_system_tasks: bool) -> AppResult<StartupInvent
     })
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AppxStartupMeta {
+    app_display_name: Option<String>,
+    publisher_display_name: Option<String>,
+    task_display_name: Option<String>,
+    executable: Option<String>,
+    parameters: Option<String>,
+}
+
+fn xml_unescape(raw: &str) -> String {
+    if !raw.contains('&') {
+        return raw.to_string();
+    }
+    raw.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn local_xml_name(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+/// Finds the byte index of the closing `>` of an XML tag starting at `tag_start` (`<`),
+/// ignoring `>` characters that appear inside single- or double-quoted attribute values.
+fn find_xml_tag_end(s: &str, tag_start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = tag_start + 1;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Parses attributes inside an XML tag slice (excluding the leading `<tagName` and trailing `>` / `/>`).
+fn parse_xml_attrs(attr_src: &str) -> Vec<(String, String)> {
+    let bytes = attr_src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+            && bytes[i] != b'>'
+        {
+            i += 1;
+        }
+        let name = &attr_src[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let q = bytes[i];
+        if q != b'"' && q != b'\'' {
+            continue;
+        }
+        i += 1;
+        let val_start = i;
+        while i < bytes.len() && bytes[i] != q {
+            i += 1;
+        }
+        let val = xml_unescape(&attr_src[val_start..i]);
+        if !name.is_empty() {
+            out.push((name.to_string(), val));
+        }
+        if i < bytes.len() {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn get_xml_attr<'a>(attrs: &'a [(String, String)], local_key: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(k, _)| local_xml_name(k).eq_ignore_ascii_case(local_key))
+        .map(|(_, v)| v.as_str())
+}
+
+fn strip_xml_comments(xml: &str) -> String {
+    let src = xml.strip_prefix('\u{feff}').unwrap_or(xml);
+    if !src.contains("<!--") {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_xml_element_text(xml: &str, local_tag: &str) -> Option<String> {
+    let mut pos = 0usize;
+    while let Some(rel) = xml[pos..].find('<') {
+        let start = pos + rel;
+        let end = find_xml_tag_end(xml, start)?;
+        let inner = xml[start + 1..end].trim();
+        if inner.starts_with('/') || inner.starts_with('?') || inner.starts_with('!') || inner.ends_with('/') {
+            pos = end + 1;
+            continue;
+        }
+        let tag_name = inner.split_whitespace().next().unwrap_or("");
+        if local_xml_name(tag_name).eq_ignore_ascii_case(local_tag) {
+            let content_start = end + 1;
+            let mut scan = content_start;
+            while let Some(crel) = xml[scan..].find("</") {
+                let cstart = scan + crel;
+                let cend = find_xml_tag_end(xml, cstart)?;
+                let cname = xml[cstart + 2..cend].trim();
+                if local_xml_name(cname).eq_ignore_ascii_case(local_tag) {
+                    let text = xml_unescape(xml[content_start..cstart].trim());
+                    if !text.is_empty() {
+                        return Some(text);
+                    }
+                    break;
+                }
+                scan = cend + 1;
+            }
+        }
+        pos = end + 1;
+    }
+    None
+}
+
+fn parse_appx_startup_manifest(xml: &str, task_id: &str) -> AppxStartupMeta {
+    let clean = strip_xml_comments(xml);
+    let mut meta = AppxStartupMeta::default();
+
+    // Extract app-level DisplayName & PublisherDisplayName from <Properties>...</Properties>.
+    let mut pos = 0usize;
+    while let Some(rel) = clean[pos..].find('<') {
+        let start = pos + rel;
+        let Some(end) = find_xml_tag_end(&clean, start) else {
+            break;
+        };
+        let inner = clean[start + 1..end].trim();
+        if inner.starts_with('/') || inner.starts_with('?') || inner.starts_with('!') || inner.ends_with('/') {
+            pos = end + 1;
+            continue;
+        }
+        let name_end = inner
+            .find(|c: char| c.is_ascii_whitespace() || c == '/')
+            .unwrap_or(inner.len());
+        let tag_name = &inner[..name_end];
+        let local = local_xml_name(tag_name);
+
+        if local.eq_ignore_ascii_case("Properties") && meta.app_display_name.is_none() {
+            let body_start = end + 1;
+            let mut closed_end = None;
+            let mut scan = body_start;
+            while let Some(close_rel) = clean[scan..].find("</") {
+                let cstart = scan + close_rel;
+                let Some(cend) = find_xml_tag_end(&clean, cstart) else {
+                    break;
+                };
+                let cname = clean[cstart + 2..cend].trim();
+                if local_xml_name(cname).eq_ignore_ascii_case("Properties") {
+                    let props = &clean[body_start..cstart];
+                    meta.app_display_name = extract_xml_element_text(props, "DisplayName");
+                    meta.publisher_display_name =
+                        extract_xml_element_text(props, "PublisherDisplayName");
+                    closed_end = Some(cend + 1);
+                    break;
+                }
+                scan = cend + 1;
+            }
+            pos = closed_end.unwrap_or(end + 1);
+            continue;
+        }
+
+        if local.eq_ignore_ascii_case("Extension") {
+            let ext_attrs = parse_xml_attrs(&inner[name_end..]);
+            let is_startup = get_xml_attr(&ext_attrs, "Category")
+                .map(|c| c.eq_ignore_ascii_case("windows.startupTask"))
+                .unwrap_or(false);
+            if is_startup {
+                let body_start = end + 1;
+                let mut scan = body_start;
+                let mut ext_end = None;
+                while let Some(crel) = clean[scan..].find("</") {
+                    let cstart = scan + crel;
+                    let Some(cend) = find_xml_tag_end(&clean, cstart) else {
+                        break;
+                    };
+                    let cname = clean[cstart + 2..cend].trim();
+                    if local_xml_name(cname).eq_ignore_ascii_case("Extension") {
+                        ext_end = Some((cstart, cend));
+                        break;
+                    }
+                    scan = cend + 1;
+                }
+                if let Some((body_end, close_end)) = ext_end {
+                    let body = &clean[body_start..body_end];
+                    let mut bpos = 0usize;
+                    while let Some(trel) = body[bpos..].find('<') {
+                        let tstart = bpos + trel;
+                        let Some(tend) = find_xml_tag_end(body, tstart) else {
+                            break;
+                        };
+                        let tinner = body[tstart + 1..tend].trim();
+                        if !tinner.starts_with('/') && !tinner.starts_with('!') && !tinner.starts_with('?') {
+                            let tn_end = tinner
+                                .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                                .unwrap_or(tinner.len());
+                            if local_xml_name(&tinner[..tn_end]).eq_ignore_ascii_case("StartupTask") {
+                                let tattrs = parse_xml_attrs(&tinner[tn_end..]);
+                                let matches_id = get_xml_attr(&tattrs, "TaskId")
+                                    .map(|id| id.eq_ignore_ascii_case(task_id))
+                                    .unwrap_or(false);
+                                if matches_id {
+                                    meta.task_display_name = get_xml_attr(&tattrs, "DisplayName")
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    meta.executable = get_xml_attr(&ext_attrs, "Executable")
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    meta.parameters = get_xml_attr(&ext_attrs, "Parameters")
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    break;
+                                }
+                            }
+                        }
+                        bpos = tend + 1;
+                    }
+                    pos = close_end + 1;
+                    continue;
+                }
+            }
+        }
+        pos = end + 1;
+    }
+
+    meta
+}
+
+/// Builds `SHLoadIndirectString` candidate expressions for an MSIX `ms-resource:` reference.
+fn msix_resource_candidates(
+    raw: &str,
+    package_full_name: &str,
+    package_name: &str,
+) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 12 || !trimmed[..12].eq_ignore_ascii_case("ms-resource:") {
+        return Vec::new();
+    }
+    let rest = trimmed[12..].trim();
+    if rest.is_empty() || package_full_name.trim().is_empty() || package_name.trim().is_empty() {
+        return Vec::new();
+    }
+    if rest.starts_with("//") {
+        vec![format!("@{{{package_full_name}?ms-resource:{rest}}}")]
+    } else if rest.starts_with('/') {
+        vec![format!("@{{{package_full_name}?ms-resource://{package_name}{rest}}}")]
+    } else if rest.contains('/') {
+        vec![
+            format!("@{{{package_full_name}?ms-resource://{package_name}/{rest}}}"),
+            format!("@{{{package_full_name}?ms-resource://{package_name}/Resources/{rest}}}"),
+        ]
+    } else {
+        vec![
+            format!("@{{{package_full_name}?ms-resource://{package_name}/Resources/{rest}}}"),
+            format!("@{{{package_full_name}?ms-resource://{package_name}/{rest}}}"),
+        ]
+    }
+}
+
+#[cfg(windows)]
+fn resolve_msix_resource(
+    raw: Option<&str>,
+    package_full_name: Option<&str>,
+    package_name: &str,
+) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.len() >= 12 && text[..12].eq_ignore_ascii_case("ms-resource:") {
+        let full = package_full_name?;
+        for expr in msix_resource_candidates(text, full, package_name) {
+            if let Some(resolved) = crate::core::win_util::load_indirect_string(&expr) {
+                if !resolved.to_ascii_lowercase().starts_with("ms-resource:") {
+                    return Some(resolved);
+                }
+            }
+        }
+        return None;
+    }
+    Some(text.to_string())
+}
+
+#[cfg(windows)]
+fn find_repo_package_by_family(repo_keys: &[String], pfn: &str) -> Option<String> {
+    let (pkg_name, pub_id) = pfn.rsplit_once('_')?;
+    let prefix = format!("{pkg_name}_");
+    let suffix = format!("__{pub_id}");
+    repo_keys
+        .iter()
+        .find(|k| {
+            k.len() > prefix.len() + suffix.len()
+                && k[..prefix.len()].eq_ignore_ascii_case(&prefix)
+                && k[k.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)
+        })
+        .cloned()
+}
+
+/// Scans Windows 10/11 MSIX / UWP `StartupTask` entries under `HKCU\...\AppModel\SystemAppData`.
+/// Resolves localized app names, publishers, and executable paths via `Repository\Packages`,
+/// `AppxManifest.xml`, and `SHLoadIndirectString` with zero PowerShell spawns.
+#[cfg(windows)]
+fn scan_uwp_startup_tasks() -> Vec<StartupItem> {
+    use crate::core::win_util::reg;
+
+    let mut out = Vec::new();
+    let mut repo_keys_cache: Option<Vec<String>> = None;
+    let windows_apps_dir = std::env::var("ProgramFiles")
+        .ok()
+        .map(|pf| PathBuf::from(pf).join("WindowsApps"))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\WindowsApps"));
+
+    for pkg in reg::enum_subkeys(RegHive::Hkcu, UWP_APP_DATA, false) {
+        let pkg_root = format!(r"{UWP_APP_DATA}\{pkg}");
+        let mut tasks: Vec<(String, String, u32)> = Vec::new();
+
+        // Standard Windows 10/11 layout: SystemAppData\<PFN>\<TaskId> containing DWORD `State`.
+        for sub in reg::enum_subkeys(RegHive::Hkcu, &pkg_root, false) {
+            if is_uwp_system_subkey(&sub) {
+                continue;
+            }
+            let full_key = format!(r"{pkg_root}\{sub}");
+            if let Some(state) = reg::read_dword(RegHive::Hkcu, &full_key, "State", false) {
+                tasks.push((sub, full_key, state));
+            }
+        }
+
+        // Legacy fallback layout: SystemAppData\<PFN>\StartupTask\<TaskId>.
+        let legacy_root = format!(r"{pkg_root}\StartupTask");
+        for task_id in reg::enum_subkeys(RegHive::Hkcu, &legacy_root, false) {
+            if tasks
+                .iter()
+                .any(|(existing, _, _)| existing.eq_ignore_ascii_case(&task_id))
+            {
+                continue;
+            }
+            let full_key = format!(r"{legacy_root}\{task_id}");
+            if let Some(state) = reg::read_dword(RegHive::Hkcu, &full_key, "State", false) {
+                tasks.push((task_id, full_key, state));
+            }
+        }
+
+        if tasks.is_empty() {
+            continue;
+        }
+
+        let short_pkg = pkg.split('_').next().unwrap_or(&pkg).to_string();
+        let schemas_key = format!(r"{pkg_root}\Schemas");
+        let mut full_name = reg::read_string(RegHive::Hkcu, &schemas_key, "PackageFullName", false)
+            .map(|(s, _)| s)
+            .filter(|s| !s.trim().is_empty());
+
+        let mut repo_key = full_name
+            .as_deref()
+            .map(|f| format!(r"{UWP_REPO_PACKAGES}\{f}"));
+        let mut repo_root = repo_key
+            .as_deref()
+            .and_then(|rk| reg::read_string(RegHive::Hkcu, rk, "PackageRootFolder", false))
+            .map(|(s, _)| PathBuf::from(s));
+
+        if repo_root.is_none() {
+            let keys = repo_keys_cache
+                .get_or_insert_with(|| reg::enum_subkeys(RegHive::Hkcu, UWP_REPO_PACKAGES, false));
+            if let Some(matched) = find_repo_package_by_family(keys, &pkg) {
+                let rk = format!(r"{UWP_REPO_PACKAGES}\{matched}");
+                repo_root = reg::read_string(RegHive::Hkcu, &rk, "PackageRootFolder", false)
+                    .map(|(s, _)| PathBuf::from(s));
+                full_name = Some(matched);
+                repo_key = Some(rk);
+            }
+        }
+
+        let repo_display_raw = repo_key
+            .as_deref()
+            .and_then(|rk| reg::read_string(RegHive::Hkcu, rk, "DisplayName", false))
+            .map(|(s, _)| s);
+
+        let winapps_pkg_dir = full_name.as_deref().map(|f| windows_apps_dir.join(f));
+        let manifest_pair = repo_root
+            .as_ref()
+            .map(|d| (d.clone(), d.join("AppxManifest.xml")))
+            .filter(|(_, m)| m.is_file())
+            .or_else(|| {
+                winapps_pkg_dir
+                    .as_ref()
+                    .map(|d| (d.clone(), d.join("AppxManifest.xml")))
+                    .filter(|(_, m)| m.is_file())
+            });
+        let manifest_xml = manifest_pair
+            .as_ref()
+            .and_then(|(_, m)| fs::read_to_string(m).ok());
+        let manifest_dir = manifest_pair.as_ref().map(|(d, _)| d.clone());
+
+        let pkg_installed = repo_root.as_ref().is_some_and(|d| d.exists())
+            || manifest_dir.is_some();
+
+        for (task_id, full_key, state) in tasks {
+            // 0 = Disabled, 1 = DisabledByUser, 2 = Enabled, 3 = DisabledByPolicy, 4 = EnabledByPolicy
+            let enabled = state == 2 || state == 4;
+            let locked_by_policy = state == 3 || state == 4;
+
+            // Skip orphaned disabled keys left behind by uninstalled MSIX apps (matches Task Manager).
+            if !pkg_installed && !enabled {
+                continue;
+            }
+
+            let parsed_manifest = manifest_xml
+                .as_deref()
+                .map(|xml| parse_appx_startup_manifest(xml, &task_id))
+                .unwrap_or_default();
+
+            let app_disp = resolve_msix_resource(
+                parsed_manifest.app_display_name.as_deref(),
+                full_name.as_deref(),
+                &short_pkg,
+            )
+            .or_else(|| {
+                resolve_msix_resource(
+                    repo_display_raw.as_deref(),
+                    full_name.as_deref(),
+                    &short_pkg,
+                )
+            });
+            let task_disp = resolve_msix_resource(
+                parsed_manifest.task_display_name.as_deref(),
+                full_name.as_deref(),
+                &short_pkg,
+            );
+            let preferred_name = app_disp.or(task_disp);
+
+            let (target_path, target_exists, command) =
+                if let Some(ref rel_exe) = parsed_manifest.executable {
+                    let norm_rel = rel_exe.replace('/', "\\");
+                    let resolved = repo_root
+                        .as_ref()
+                        .map(|d| d.join(&norm_rel))
+                        .filter(|p| p.is_file())
+                        .or_else(|| {
+                            manifest_dir
+                                .as_ref()
+                                .map(|d| d.join(&norm_rel))
+                                .filter(|p| p.is_file())
+                        })
+                        .or_else(|| repo_root.as_ref().map(|d| d.join(&norm_rel)))
+                        .or_else(|| manifest_dir.as_ref().map(|d| d.join(&norm_rel)));
+                    if let Some(exe_path) = resolved {
+                        let exists = exe_path.is_file();
+                        let exe_str = exe_path.to_string_lossy().into_owned();
+                        let cmd = match parsed_manifest.parameters.as_deref() {
+                            Some(params) if !params.is_empty() => format!("\"{exe_str}\" {params}"),
+                            _ => format!("\"{exe_str}\""),
+                        };
+                        (Some(exe_str), exists, cmd)
+                    } else {
+                        (None, pkg_installed, pkg.clone())
+                    }
+                } else {
+                    (None, pkg_installed, pkg.clone())
+                };
+
+            let raw_name_display = if task_id.eq_ignore_ascii_case("StartupTask") {
+                short_pkg.clone()
+            } else {
+                format!("{short_pkg} ({task_id})")
+            };
+            let loc_str = format!("MSIX\\{pkg}\\{task_id}");
+            let meta = enrich_startup_item_with_name(
+                &raw_name_display,
+                &loc_str,
+                &command,
+                target_path.as_deref(),
+                target_exists,
+                false,
+                parsed_manifest.publisher_display_name.as_deref(),
+                preferred_name.as_deref(),
+            );
+
+            out.push(StartupItem {
+                id: format!("uwp_task:{pkg}\\{task_id}"),
+                name: raw_name_display,
+                display_name: meta.display_name,
+                friendly_desc: meta.friendly_desc,
+                category: meta.category,
+                advice: meta.advice,
+                advice_label: meta.advice_label,
+                source: StartupSource::UwpTask,
+                source_label: source_label(StartupSource::UwpTask).to_string(),
+                command,
+                target_path,
+                target_exists,
+                enabled,
+                requires_elevation: false,
+                location: loc_str,
+                publisher_or_author: meta.publisher,
+                trigger_info: Some(if locked_by_policy {
+                    "登录时（受策略锁定）".into()
+                } else {
+                    "登录时 (MSIX)".into()
+                }),
+                delay: None,
+                run_elevated: false,
+                is_system_task: false,
+                can_toggle: !locked_by_policy,
+                can_delete: false,
+                raw_key: full_key,
+                raw_name: task_id,
+            });
+        }
+    }
+
+    out
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PsStartupTask {
@@ -400,7 +981,7 @@ $res = @(Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object {
   [PSCustomObject]@{
     taskName = $_.TaskName
     taskPath = $_.TaskPath
-    enabled = [bool]$_.Settings.Enabled
+    enabled = [bool]($_.State -ne 'Disabled' -and $_.Settings.Enabled -and (@($trigs | Where-Object { $_.Enabled }).Count -gt 0))
     author = $_.Author
     runLevel = [string]$_.Principal.RunLevel
     triggerTypes = $tNames
@@ -719,7 +1300,10 @@ impl StartupToggleAction {
     fn read_item_snapshot(src: StartupSource, raw_key: &str, raw_name: &str) -> AppResult<(bool, Value)> {
         use crate::core::win_util::reg;
         match src {
-            StartupSource::HkcuRun | StartupSource::HklmRun | StartupSource::HklmRunWow64 => {
+            StartupSource::HkcuRun
+            | StartupSource::HkcuRunWow64
+            | StartupSource::HklmRun
+            | StartupSource::HklmRunWow64 => {
                 let (hive, _, _, approved) = registry_source_meta(src).unwrap();
                 let ak = approved.unwrap();
                 let prev = reg::read_binary(hive, ak, raw_name, false);
@@ -762,10 +1346,9 @@ impl StartupToggleAction {
                 ))
             }
             StartupSource::UwpTask => {
-                if !raw_key.starts_with(UWP_APP_DATA) {
-                    return Err(AppError::InvalidInput("非法 UWP StartupTask 注册表路径".into()));
-                }
-                let state = reg::read_dword(RegHive::Hkcu, raw_key, "State", false).unwrap_or(0);
+                validate_uwp_task_key(raw_key)?;
+                let state = reg::read_dword(RegHive::Hkcu, raw_key, "State", false)
+                    .ok_or_else(|| AppError::NotFound(format!("未找到 UWP 启动项状态: {raw_name}")))?;
                 if state == 3 || state == 4 {
                     return Err(AppError::InvalidInput("该 UWP 启动项受系统策略锁定，无法修改".into()));
                 }
@@ -799,7 +1382,7 @@ impl StartupToggleAction {
                     }),
                 ))
             }
-            _ => Err(AppError::InvalidInput("RunOnce 启动项不支持软禁用，可直接删除（支持快照回滚）".into())),
+            _ => Err(AppError::InvalidInput("RunOnce / 组策略启动项不支持软禁用，可直接删除（支持快照回滚）".into())),
         }
     }
 }
@@ -865,12 +1448,17 @@ impl ActionHandler for StartupToggleAction {
         {
             use crate::core::win_util::reg;
             match src {
-                StartupSource::HkcuRun => {
+                StartupSource::HkcuRun | StartupSource::HkcuRunWow64 => {
+                    let ak = if src == StartupSource::HkcuRun {
+                        APPROVED_RUN
+                    } else {
+                        APPROVED_RUN32
+                    };
                     let bytes = make_startup_approved_bytes(target_enabled);
-                    reg::write_binary(RegHive::Hkcu, APPROVED_RUN, &raw_name, &bytes, false)?;
+                    reg::write_binary(RegHive::Hkcu, ak, &raw_name, &bytes, false)?;
                     Ok((
-                        format!("{verb}「{raw_name}」(HKCU Run)"),
-                        json!({ "source": "hkcu_run", "rawName": raw_name, "enabled": target_enabled }),
+                        format!("{verb}「{raw_name}」({})", source_label(src)),
+                        json!({ "source": source_key(src), "rawName": raw_name, "enabled": target_enabled }),
                         false,
                     ))
                 }
@@ -903,13 +1491,16 @@ impl ActionHandler for StartupToggleAction {
                     ))
                 }
                 StartupSource::UwpTask => {
-                    if !raw_key.starts_with(UWP_APP_DATA) {
-                        return Err(AppError::InvalidInput("非法 UWP 键路径".into()));
+                    validate_uwp_task_key(&raw_key)?;
+                    let cur_state = reg::read_dword(RegHive::Hkcu, &raw_key, "State", false)
+                        .ok_or_else(|| AppError::NotFound(format!("未找到 UWP 启动项状态: {raw_name}")))?;
+                    if cur_state == 3 || cur_state == 4 {
+                        return Err(AppError::InvalidInput("该 UWP 启动项受系统策略锁定，无法修改".into()));
                     }
                     let new_state = if target_enabled { 2u32 } else { 1u32 };
                     reg::write_dword(RegHive::Hkcu, &raw_key, "State", new_state, false)?;
                     Ok((
-                        format!("{verb}「{raw_name}」(UWP)"),
+                        format!("{verb}「{raw_name}」(MSIX/UWP)"),
                         json!({ "source": "uwp_task", "rawKey": raw_key, "enabled": target_enabled, "state": new_state }),
                         false,
                     ))
@@ -966,11 +1557,11 @@ impl ActionHandler for StartupToggleAction {
         {
             use crate::core::win_util::reg;
             match src {
-                StartupSource::HkcuRun | StartupSource::FolderUser => {
-                    let ak = if src == StartupSource::HkcuRun {
-                        APPROVED_RUN
-                    } else {
-                        APPROVED_FOLDER
+                StartupSource::HkcuRun | StartupSource::HkcuRunWow64 | StartupSource::FolderUser => {
+                    let ak = match src {
+                        StartupSource::HkcuRun => APPROVED_RUN,
+                        StartupSource::HkcuRunWow64 => APPROVED_RUN32,
+                        _ => APPROVED_FOLDER,
                     };
                     if let Some(hex) = snapshot.get("prevBytesHex").and_then(Value::as_str) {
                         let bytes = hex_to_bytes(hex)?;
@@ -1006,6 +1597,7 @@ impl ActionHandler for StartupToggleAction {
                     ))
                 }
                 StartupSource::UwpTask => {
+                    validate_uwp_task_key(raw_key)?;
                     let prev_state = snapshot
                         .get("prevState")
                         .and_then(Value::as_u64)
@@ -1420,6 +2012,7 @@ impl ActionHandler for StartupRemoveAction {
                 | StartupSource::HklmRunOnce
                 | StartupSource::HklmRunWow64
                 | StartupSource::HklmRunOnceWow64
+                | StartupSource::HklmPolicyRun
                 | StartupSource::FolderCommon
                 | StartupSource::ScheduledTask
         );
@@ -1655,10 +2248,19 @@ mod tests {
     fn allowlists_block_arbitrary_registry_and_paths() {
         assert!(is_allowed_run_subkey(RUN_SUBKEY));
         assert!(is_allowed_run_subkey(RUN_ONCE_SUBKEY));
+        assert!(is_allowed_run_subkey(POLICY_RUN_SUBKEY));
         assert!(!is_allowed_run_subkey(r"SYSTEM\CurrentControlSet\Services"));
 
         assert!(is_allowed_approved_subkey(APPROVED_RUN));
         assert!(!is_allowed_approved_subkey(r"Software\Evil"));
+
+        assert!(validate_uwp_task_key(&format!(r"{UWP_APP_DATA}\OpenAI.Codex_2p2nqsd0c76g0\App")).is_ok());
+        assert!(validate_uwp_task_key(&format!(r"{UWP_APP_DATA}\Pkg_abc\StartupTask\MyTask")).is_ok());
+        assert!(validate_uwp_task_key(&format!(r"{UWP_APP_DATA}\Pkg_abc\Schemas")).is_err());
+        assert!(validate_uwp_task_key(&format!(r"{UWP_APP_DATA}\Pkg_abc")).is_err());
+        assert!(validate_uwp_task_key(&format!(r"{UWP_APP_DATA}\Pkg_abc\..\Evil\App")).is_err());
+        assert!(validate_uwp_task_key(&format!(r"{UWP_APP_DATA}\Pkg_abc\Other\App")).is_err());
+        assert!(validate_uwp_task_key(r"Software\Evil\App").is_err());
 
         assert!(validate_single_filename("app.lnk").is_ok());
         assert!(validate_single_filename("desktop.ini").is_err());
@@ -1682,5 +2284,90 @@ mod tests {
         assert!(xml.contains("A &amp; B &lt;test&gt;"));
         assert!(xml.contains("<Delay>PT30S</Delay>"));
         assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+    }
+
+    #[test]
+    fn parse_appx_manifest_extracts_startup_task_metadata() {
+        let chatgpt_xml = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>
+        <Package>
+          <!-- <DisplayName>Ignored Comment</DisplayName> -->
+          <Properties>
+            <DisplayName>ChatGPT</DisplayName>
+            <PublisherDisplayName>OpenAI &amp; Partners</PublisherDisplayName>
+          </Properties>
+          <Applications>
+            <Application Id=\"App\">
+              <Extensions>
+                <uap5:Extension Category=\"windows.startupTask\" Executable=\"app/ChatGPT.exe\" EntryPoint=\"Windows.FullTrustApplication\">
+                  <uap5:StartupTask TaskId=\"App\" Enabled=\"false\" DisplayName=\"ChatGPT\" />
+                </uap5:Extension>
+                <desktop:Extension
+                    Category=\"windows.startupTask\"
+                    Executable=\"app\\Helper.exe\"
+                    uap10:Parameters=\"--startup\">
+                  <desktop:StartupTask TaskId=\"HelperTask\" Enabled=\"true\" DisplayName=\"Helper\" />
+                </desktop:Extension>
+              </Extensions>
+            </Application>
+          </Applications>
+        </Package>";
+
+        let m = parse_appx_startup_manifest(chatgpt_xml, "App");
+        assert_eq!(m.app_display_name.as_deref(), Some("ChatGPT"));
+        assert_eq!(m.publisher_display_name.as_deref(), Some("OpenAI & Partners"));
+        assert_eq!(m.task_display_name.as_deref(), Some("ChatGPT"));
+        assert_eq!(m.executable.as_deref(), Some("app/ChatGPT.exe"));
+        assert_eq!(m.parameters, None);
+
+        let h = parse_appx_startup_manifest(chatgpt_xml, "helpertask");
+        assert_eq!(h.task_display_name.as_deref(), Some("Helper"));
+        assert_eq!(h.executable.as_deref(), Some(r"app\Helper.exe"));
+        assert_eq!(h.parameters.as_deref(), Some("--startup"));
+
+        let term_xml = r#"<Package><Properties><DisplayName>ms-resource:AppStoreName</DisplayName><PublisherDisplayName>Microsoft Corporation</PublisherDisplayName></Properties><uap5:Extension Category="windows.startupTask"><uap5:StartupTask TaskId="StartTerminalOnLoginTask" Enabled="false" DisplayName="ms-resource:AppName" /></uap5:Extension></Package>"#;
+        let t = parse_appx_startup_manifest(term_xml, "StartTerminalOnLoginTask");
+        assert_eq!(t.app_display_name.as_deref(), Some("ms-resource:AppStoreName"));
+        assert_eq!(t.task_display_name.as_deref(), Some("ms-resource:AppName"));
+        assert_eq!(t.executable, None);
+    }
+
+    #[test]
+    fn msix_resource_candidate_formatting() {
+        assert!(msix_resource_candidates("ChatGPT", "Pkg_1_x64__abc", "Pkg").is_empty());
+        assert_eq!(
+            msix_resource_candidates("ms-resource:AppDisplayName", "Pkg_1_x64__abc", "Pkg"),
+            vec![
+                "@{Pkg_1_x64__abc?ms-resource://Pkg/Resources/AppDisplayName}",
+                "@{Pkg_1_x64__abc?ms-resource://Pkg/AppDisplayName}",
+            ]
+        );
+        assert_eq!(
+            msix_resource_candidates("ms-resource:Resources/Foo", "Pkg_1_x64__abc", "Pkg")[0],
+            "@{Pkg_1_x64__abc?ms-resource://Pkg/Resources/Foo}"
+        );
+        assert_eq!(
+            msix_resource_candidates("ms-resource://Other/Resources/Bar", "Pkg_1_x64__abc", "Pkg"),
+            vec!["@{Pkg_1_x64__abc?ms-resource://Other/Resources/Bar}"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scan_uwp_startup_tasks_smoke_read_only() {
+        let items = scan_uwp_startup_tasks();
+        for it in &items {
+            assert_eq!(it.source, StartupSource::UwpTask);
+            assert!(validate_uwp_task_key(&it.raw_key).is_ok());
+            assert!(!it.display_name.trim().is_empty());
+            eprintln!(
+                "MSIX startup: display='{}' raw='{}' enabled={} exists={} pub={:?} cmd='{}'",
+                it.display_name,
+                it.name,
+                it.enabled,
+                it.target_exists,
+                it.publisher_or_author,
+                it.command
+            );
+        }
     }
 }
