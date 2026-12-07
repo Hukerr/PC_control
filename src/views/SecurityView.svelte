@@ -605,7 +605,7 @@
       <div class="flex flex-wrap gap-2">
         <input
           bind:value={newExclPath}
-          placeholder="粘贴文件夹完整路径，例如 D:\Projects 或 C:\Users\a1\.cargo"
+          placeholder="粘贴文件夹完整路径，例如 D:\Projects 或 C:\Users\YourName\.cargo"
           class="min-w-64 flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
         />
         <button type="button" onclick={() => void modifyDefenderExcl('add', newExclPath)} disabled={!!appStore.busyLabel} class="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium text-accent-ink cursor-pointer">

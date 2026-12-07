@@ -2,6 +2,7 @@
   import {
     Coffee,
     Lock,
+    MemoryStick,
     Monitor,
     Moon,
     Pin,
@@ -14,7 +15,7 @@
   } from 'lucide-svelte';
   import { api } from '../lib/api';
   import { getModuleMeta } from '../lib/catalog';
-  import { formatCountdown } from '../lib/format';
+  import { formatBytes, formatCountdown } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
 
   let refreshing = $state(false);
@@ -23,6 +24,23 @@
   let awakeActive = $derived(
     appStore.overview ? appStore.overview.keepAwakeMode !== 'off' : false,
   );
+  let liveMem = $derived(
+    appStore.memTick?.monitorEnabled && appStore.memTick?.showTopbarPill
+      ? appStore.memTick
+      : null,
+  );
+  let liveMemTone = $derived.by(() => {
+    if (!liveMem) return 'text-ink-muted border-border bg-surface';
+    const pct = liveMem.current.loadPercent;
+    const thr = liveMem.thresholdPercent;
+    if (liveMem.autoReleaseEnabled && pct >= thr) {
+      return 'text-danger border-danger/45 bg-danger/10';
+    }
+    if (pct >= Math.max(70, thr - 8)) {
+      return 'text-warn border-warn/45 bg-warn/10';
+    }
+    return 'text-ink border-border bg-surface hover:border-accent/55';
+  });
 
   async function forceRefreshGlobal() {
     if (!appStore.inTauri || refreshing) return;
@@ -113,6 +131,18 @@
         专业
       </button>
     </div>
+
+    {#if liveMem}
+      <button
+        type="button"
+        onclick={() => appStore.navigate('hardware', 'memory')}
+        title={`实时内存：${formatBytes(liveMem.current.usedBytes)} / ${formatBytes(liveMem.current.totalBytes)} (${liveMem.current.loadPercent}%)${liveMem.autoReleaseEnabled ? ` · 自动释放阈值 ≥${liveMem.thresholdPercent}%` : ''} · 点击打开监控`}
+        class="hidden items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] font-medium tabular-nums transition-colors cursor-pointer md:inline-flex {liveMemTone}"
+      >
+        <MemoryStick size={12.5} />
+        <span>{liveMem.current.loadPercent}%</span>
+      </button>
+    {/if}
 
     {#if awakeActive}
       <button

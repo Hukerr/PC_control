@@ -5,6 +5,7 @@ pub mod ecoqos;
 pub mod engine;
 pub mod error;
 pub mod hardware;
+pub mod mem_guard;
 pub mod network;
 pub mod network_extra;
 pub mod power;

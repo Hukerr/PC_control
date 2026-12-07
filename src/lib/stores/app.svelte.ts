@@ -10,6 +10,7 @@ import type {
   FavoriteItem,
   HistoryItem,
   KeepAwakeMode,
+  MemoryGuardTick,
   NativeToolId,
   RouteId,
   SystemOverview,
@@ -66,11 +67,14 @@ class AppStore {
   toasts = $state<ToastItem[]>([]);
   lastUpdateCheck = $state<UpdateCheckResult | null>(null);
   updateAutoApply = $state(false);
+  memTick = $state<MemoryGuardTick | null>(null);
 
   private toastSeq = 0;
   private autoUpdateCheckedOnce = false;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private unlistenNav: UnlistenFn | null = null;
+  private unlistenMemTick: UnlistenFn | null = null;
+  private lastMemEventId = '';
 
   navigate(route: RouteId, tab: string | null = null, labelOverride?: string) {
     this.activeRoute = route;
@@ -238,6 +242,49 @@ class AppStore {
       this.unlistenNav = await listen<string>('windeck://navigate', (event) => {
         if (event.payload) this.applyDeepLink(event.payload);
       });
+      if (this.unlistenMemTick) {
+        this.unlistenMemTick();
+      }
+      this.unlistenMemTick = await listen<MemoryGuardTick>('windeck://mem-tick', (event) => {
+        const tick = event.payload;
+        if (!tick) return;
+        this.memTick = tick;
+        if (tick.newEvent && tick.newEvent.id !== this.lastMemEventId) {
+          this.lastMemEventId = tick.newEvent.id;
+          if (tick.newEvent.actualMode === 'skipped') {
+            this.pushToast('warn', `内存自动守护：${tick.newEvent.note}`);
+          } else {
+            const freedMb = Math.round(tick.newEvent.freedBytes / (1024 * 1024));
+            this.pushToast(
+              'ok',
+              `内存自动释放：${tick.newEvent.triggerLoadPercent}% → ${tick.newEvent.afterLoadPercent}%（回落约 ${freedMb} MB）`,
+            );
+          }
+        }
+      });
+      void api
+        .getMemoryGuardStatus()
+        .then((st) => {
+          if (st.config.monitorEnabled) {
+            this.memTick = {
+              running: st.running,
+              monitorEnabled: st.config.monitorEnabled,
+              autoReleaseEnabled: st.config.autoReleaseEnabled,
+              thresholdPercent: st.config.thresholdPercent,
+              showTopbarPill: st.config.showTopbarPill,
+              showTrayPercent: st.config.showTrayPercent,
+              canSilentDeepRelease: st.canSilentDeepRelease,
+              isSelfElevated: st.isSelfElevated,
+              current: st.current,
+              aboveThresholdSecs: st.aboveThresholdSecs,
+              cooldownRemainingSecs: st.cooldownRemainingSecs,
+              totalAutoReleases: st.totalAutoReleases,
+              totalFreedBytes: st.totalFreedBytes,
+              newEvent: null,
+            };
+          }
+        })
+        .catch(() => {});
       if (settings.autoCheckUpdates && !this.autoUpdateCheckedOnce && !this.lastUpdateCheck) {
         this.autoUpdateCheckedOnce = true;
         setTimeout(() => {

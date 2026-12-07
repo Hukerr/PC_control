@@ -1664,6 +1664,22 @@ pub struct DiskSmartInfo {
     pub power_on_hours: Option<u64>,
     pub read_errors: Option<u64>,
     pub write_errors: Option<u64>,
+    #[serde(default)]
+    pub firmware_version: Option<String>,
+    #[serde(default)]
+    pub available_spare_percent: Option<u32>,
+    #[serde(default)]
+    pub data_read_bytes: Option<u64>,
+    #[serde(default)]
+    pub data_written_bytes: Option<u64>,
+    #[serde(default)]
+    pub power_cycles: Option<u64>,
+    #[serde(default)]
+    pub unsafe_shutdowns: Option<u64>,
+    #[serde(default)]
+    pub media_errors: Option<u64>,
+    #[serde(default)]
+    pub critical_warning: Option<u8>,
     pub friendly_desc: String,
 }
 
@@ -2184,4 +2200,139 @@ pub struct UpdateDownloadStatus {
     pub error: Option<String>,
     pub can_apply: bool,
     pub apply_mode: Option<String>,
+}
+
+// ==================== Continuous Memory Monitor & Auto-Release Guard ====================
+
+fn default_mem_interval() -> u32 {
+    2
+}
+fn default_mem_threshold() -> u32 {
+    85
+}
+fn default_mem_mode() -> String {
+    "both".into()
+}
+fn default_mem_sustain() -> u32 {
+    6
+}
+fn default_mem_cooldown() -> u32 {
+    180
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryGuardConfig {
+    #[serde(default)]
+    pub monitor_enabled: bool,
+    #[serde(default = "default_mem_interval")]
+    pub sample_interval_secs: u32,
+    #[serde(default)]
+    pub auto_release_enabled: bool,
+    #[serde(default = "default_mem_threshold")]
+    pub threshold_percent: u32,
+    /// "both" (工作集 + Standby List 深度释放) | "working_set" | "standby"
+    #[serde(default = "default_mem_mode")]
+    pub release_mode: String,
+    #[serde(default = "default_mem_sustain")]
+    pub sustain_secs: u32,
+    #[serde(default = "default_mem_cooldown")]
+    pub cooldown_secs: u32,
+    /// When mode needs elevation (`both`) and app is not currently elevated, fall back to
+    /// working-set trim silently instead of popping a surprise UAC prompt.
+    #[serde(default = "default_true")]
+    pub fallback_to_working_set: bool,
+    #[serde(default)]
+    pub exclude_processes: Vec<String>,
+    #[serde(default = "default_true")]
+    pub show_tray_percent: bool,
+    #[serde(default = "default_true")]
+    pub show_topbar_pill: bool,
+}
+
+impl Default for MemoryGuardConfig {
+    fn default() -> Self {
+        Self {
+            monitor_enabled: false,
+            sample_interval_secs: default_mem_interval(),
+            auto_release_enabled: false,
+            threshold_percent: default_mem_threshold(),
+            release_mode: default_mem_mode(),
+            sustain_secs: default_mem_sustain(),
+            cooldown_secs: default_mem_cooldown(),
+            fallback_to_working_set: true,
+            exclude_processes: Vec::new(),
+            show_tray_percent: true,
+            show_topbar_pill: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySamplePoint {
+    pub ts_ms: u64,
+    pub load_percent: u32,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+    pub commit_bytes: u64,
+    pub commit_limit_bytes: u64,
+    pub cache_bytes: u64,
+    #[serde(default)]
+    pub released: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryGuardEvent {
+    pub id: String,
+    pub timestamp: String,
+    pub trigger_load_percent: u32,
+    pub after_load_percent: u32,
+    pub before_used_bytes: u64,
+    pub after_used_bytes: u64,
+    pub freed_bytes: u64,
+    pub requested_mode: String,
+    /// "both" | "working_set" | "standby" | "skipped"
+    pub actual_mode: String,
+    pub trimmed_processes: usize,
+    pub purged_standby: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryGuardStatus {
+    pub config: MemoryGuardConfig,
+    pub running: bool,
+    pub can_silent_deep_release: bool,
+    pub is_self_elevated: bool,
+    pub current: MemorySamplePoint,
+    pub samples: Vec<MemorySamplePoint>,
+    pub above_threshold_secs: u32,
+    pub cooldown_remaining_secs: u32,
+    pub total_auto_releases: u64,
+    pub total_freed_bytes: u64,
+    pub last_event: Option<MemoryGuardEvent>,
+    pub events: Vec<MemoryGuardEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryGuardTick {
+    pub running: bool,
+    pub monitor_enabled: bool,
+    pub auto_release_enabled: bool,
+    pub threshold_percent: u32,
+    pub show_topbar_pill: bool,
+    pub show_tray_percent: bool,
+    pub can_silent_deep_release: bool,
+    pub is_self_elevated: bool,
+    pub current: MemorySamplePoint,
+    pub above_threshold_secs: u32,
+    pub cooldown_remaining_secs: u32,
+    pub total_auto_releases: u64,
+    pub total_freed_bytes: u64,
+    pub new_event: Option<MemoryGuardEvent>,
 }

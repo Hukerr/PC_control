@@ -1030,6 +1030,14 @@ export interface DiskSmartInfo {
   powerOnHours: number | null;
   readErrors: number | null;
   writeErrors: number | null;
+  firmwareVersion?: string | null;
+  availableSparePercent?: number | null;
+  dataReadBytes?: number | null;
+  dataWrittenBytes?: number | null;
+  powerCycles?: number | null;
+  unsafeShutdowns?: number | null;
+  mediaErrors?: number | null;
+  criticalWarning?: number | null;
   friendlyDesc: string;
 }
 
@@ -1473,4 +1481,81 @@ export interface UpdateDownloadStatus {
   error: string | null;
   canApply: boolean;
   applyMode: 'portable' | 'nsis' | string | null;
+}
+
+// ==================== Continuous Memory Monitor & Auto-Release Guard ====================
+
+export type MemoryReleaseMode = 'both' | 'working_set' | 'standby';
+
+export interface MemoryGuardConfig {
+  monitorEnabled: boolean;
+  sampleIntervalSecs: number;
+  autoReleaseEnabled: boolean;
+  thresholdPercent: number;
+  releaseMode: MemoryReleaseMode | string;
+  sustainSecs: number;
+  cooldownSecs: number;
+  fallbackToWorkingSet: boolean;
+  excludeProcesses: string[];
+  showTrayPercent: boolean;
+  showTopbarPill: boolean;
+}
+
+export interface MemorySamplePoint {
+  tsMs: number;
+  loadPercent: number;
+  usedBytes: number;
+  availableBytes: number;
+  totalBytes: number;
+  commitBytes: number;
+  commitLimitBytes: number;
+  cacheBytes: number;
+  released: boolean;
+}
+
+export interface MemoryGuardEvent {
+  id: string;
+  timestamp: string;
+  triggerLoadPercent: number;
+  afterLoadPercent: number;
+  beforeUsedBytes: number;
+  afterUsedBytes: number;
+  freedBytes: number;
+  requestedMode: string;
+  actualMode: 'both' | 'working_set' | 'standby' | 'skipped' | string;
+  trimmedProcesses: number;
+  purgedStandby: boolean;
+  note: string;
+}
+
+export interface MemoryGuardStatus {
+  config: MemoryGuardConfig;
+  running: boolean;
+  canSilentDeepRelease: boolean;
+  isSelfElevated: boolean;
+  current: MemorySamplePoint;
+  samples: MemorySamplePoint[];
+  aboveThresholdSecs: number;
+  cooldownRemainingSecs: number;
+  totalAutoReleases: number;
+  totalFreedBytes: number;
+  lastEvent: MemoryGuardEvent | null;
+  events: MemoryGuardEvent[];
+}
+
+export interface MemoryGuardTick {
+  running: boolean;
+  monitorEnabled: boolean;
+  autoReleaseEnabled: boolean;
+  thresholdPercent: number;
+  showTopbarPill: boolean;
+  showTrayPercent: boolean;
+  canSilentDeepRelease: boolean;
+  isSelfElevated: boolean;
+  current: MemorySamplePoint;
+  aboveThresholdSecs: number;
+  cooldownRemainingSecs: number;
+  totalAutoReleases: number;
+  totalFreedBytes: number;
+  newEvent: MemoryGuardEvent | null;
 }

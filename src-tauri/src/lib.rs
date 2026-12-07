@@ -10,15 +10,17 @@ use parking_lot::Mutex;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
+use crate::core::actions::ElevatedExecutor;
 use crate::core::engine::ActionEngine;
 use crate::core::error::{AppError, AppResult};
+use crate::core::mem_guard::MemoryGuard;
 use crate::core::store::Store;
 use crate::core::system_info;
 use crate::core::types::{
     ActionPreview, ActionResult, ActionSpec, AppSettings, AuditEntry, DashboardExtra, DefenderInfo,
-    DisplayAudioSnapshot, ElevationStatus, NativeToolId, NetworkSnapshot, PowerStateSnapshot,
-    ScheduleStateSnapshot, SecuritySnapshot, ServicesSnapshot, StartupInventory, SystemOverview,
-    TweaksSnapshot,
+    DisplayAudioSnapshot, ElevatedCommand, ElevationStatus, MemoryGuardConfig, MemoryGuardStatus,
+    NativeToolId, NetworkSnapshot, PowerStateSnapshot, ScheduleStateSnapshot, SecuritySnapshot,
+    ServicesSnapshot, StartupInventory, SystemOverview, TweaksSnapshot,
 };
 use crate::core::win_util;
 use crate::elevation::client::ElevationManager;
@@ -27,9 +29,46 @@ use crate::tray::TrayHandles;
 pub struct AppState {
     pub engine: Arc<ActionEngine>,
     pub elevation: Arc<ElevationManager>,
+    pub mem_guard: Arc<MemoryGuard>,
     pub quitting: AtomicBool,
     pub tray: Mutex<Option<TrayHandles>>,
     pub pending_open_route: Mutex<Option<String>>,
+}
+
+/// Optional handoff helper (`--wait-pid <pid>`) used when relaunching elevated so the previous
+/// non-elevated instance exits cleanly before `tauri_plugin_single_instance` acquires its lock.
+fn wait_for_previous_pid_if_requested(args: &[String]) {
+    let mut target_pid: Option<u32> = None;
+    for (i, a) in args.iter().enumerate() {
+        if a == "--wait-pid" {
+            if let Some(p) = args.get(i + 1).and_then(|s| s.trim().parse::<u32>().ok()) {
+                target_pid = Some(p);
+                break;
+            }
+        } else if let Some(rest) = a.strip_prefix("--wait-pid=") {
+            if let Ok(p) = rest.trim().parse::<u32>() {
+                target_pid = Some(p);
+                break;
+            }
+        }
+    }
+    let Some(pid) = target_pid.filter(|&p| p > 4 && p != std::process::id()) else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        if let Ok(h) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+            unsafe {
+                let _ = WaitForSingleObject(h, 5_000);
+                let _ = CloseHandle(h);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
 }
 
 fn extract_open_arg(args: &[String]) -> Option<String> {
@@ -106,12 +145,16 @@ async fn execute_action(
     input: Value,
 ) -> AppResult<ActionResult> {
     let engine = state.engine.clone();
+    let is_mem_opt = action_id == "hardware.memory.optimize";
     let result = tauri::async_runtime::spawn_blocking(move || {
         engine.execute_action(&action_id, &input)
     })
     .await
     .map_err(|e| AppError::System(format!("后台任务执行异常: {e}")))??;
 
+    if is_mem_opt {
+        app.state::<AppState>().mem_guard.record_manual_release_point();
+    }
     if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
         handles.sync_keep_awake(app.state::<AppState>().engine.keep_awake_mode());
     }
@@ -803,6 +846,94 @@ async fn apply_downloaded_update(
 }
 
 #[tauri::command]
+fn get_memory_guard_status(state: State<'_, AppState>) -> MemoryGuardStatus {
+    state.mem_guard.status()
+}
+
+#[tauri::command]
+fn save_memory_guard_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: MemoryGuardConfig,
+) -> AppResult<MemoryGuardStatus> {
+    let status = state.mem_guard.update_config(config)?;
+    if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
+        handles.sync_mem_monitor(status.config.monitor_enabled);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn clear_memory_guard_events(state: State<'_, AppState>) -> AppResult<()> {
+    state.mem_guard.clear_events()
+}
+
+#[tauri::command]
+fn restart_as_admin(app: AppHandle, open_route: Option<String>) -> AppResult<String> {
+    if system_info::is_current_process_elevated() {
+        return Ok("当前已处于管理员权限运行".into());
+    }
+    let clean_route = match open_route.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) => {
+            if r.len() > 64
+                || !r
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+            {
+                return Err(AppError::InvalidInput("非法的重启目标页面参数".into()));
+            }
+            Some(r.to_string())
+        }
+        None => None,
+    };
+
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe()
+            .map_err(|e| AppError::System(format!("无法获取当前程序路径: {e}")))?;
+        let pid = std::process::id();
+        let params = match clean_route {
+            Some(r) => format!("--wait-pid {pid} --open {r}"),
+            None => format!("--wait-pid {pid}"),
+        };
+        let verb_w = win_util::to_wide("runas");
+        let exe_w = win_util::to_wide(&exe.to_string_lossy());
+        let params_w = win_util::to_wide(&params);
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(exe_w.as_ptr()),
+                PCWSTR(params_w.as_ptr()),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        let code = hinst.0 as isize;
+        if code <= 32 {
+            return Err(AppError::System(format!(
+                "未能以管理员身份重启（可能已取消 UAC 授权，code={code}）"
+            )));
+        }
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(140));
+            tray::request_full_exit(&app_handle);
+        });
+        Ok("正在以管理员身份重启 WinDeck…".into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, clean_route);
+        Err(AppError::System("仅支持 Windows".into()))
+    }
+}
+
+#[tauri::command]
 fn minimize_to_tray_only(app: AppHandle) {
     tray::release_main_window(&app);
 }
@@ -813,21 +944,44 @@ fn quit_app(app: AppHandle) {
 }
 
 pub fn run() {
+    let raw_args: Vec<String> = std::env::args().collect();
+    wait_for_previous_pid_if_requested(&raw_args);
+    let start_minimized = raw_args.iter().any(|a| a == "--minimized");
+    let initial_open = extract_open_arg(&raw_args);
+
     let data_dir = resolve_data_dir();
     let db_path = data_dir.join("windeck.db");
     let run_dir = data_dir.join("run");
 
     let store = Arc::new(Store::open(&db_path).expect("failed to initialize SQLite store"));
     let elevation = Arc::new(ElevationManager::new(store.clone(), run_dir));
-    let engine = Arc::new(ActionEngine::new(store, elevation.clone()));
+    let engine = Arc::new(ActionEngine::new(store.clone(), elevation.clone()));
 
-    let raw_args: Vec<String> = std::env::args().collect();
-    let start_minimized = raw_args.iter().any(|a| a == "--minimized");
-    let initial_open = extract_open_arg(&raw_args);
+    let elev_check = elevation.clone();
+    let can_silent_fn: crate::core::mem_guard::SilentElevationCheck =
+        Arc::new(move || elev_check.status().active);
+    let elev_purge = elevation.clone();
+    let purge_standby_fn: crate::core::mem_guard::PurgeStandbyFn = Arc::new(move || {
+        let st = elev_purge.status();
+        if !st.active {
+            return Err(AppError::ElevationRequired(
+                "管理员授权窗已过期，已跳过自动清空备用列表以避免弹出 UAC".into(),
+            ));
+        }
+        if st.is_self_elevated {
+            crate::core::hardware::purge_standby_memory_direct().map(|_| ())
+        } else {
+            elev_purge
+                .execute(ElevatedCommand::PurgeStandbyMemory)
+                .map(|_| ())
+        }
+    });
+    let mem_guard = MemoryGuard::new(store, can_silent_fn, purge_standby_fn);
 
     let state = AppState {
         engine,
         elevation,
+        mem_guard,
         quitting: AtomicBool::new(false),
         tray: Mutex::new(None),
         pending_open_route: Mutex::new(initial_open),
@@ -848,6 +1002,19 @@ pub fn run() {
         .setup(move |app| {
             let handles = tray::setup_tray(app.handle())?;
             *app.state::<AppState>().tray.lock() = Some(handles);
+            let h_tick = app.handle().clone();
+            app.state::<AppState>()
+                .mem_guard
+                .set_tick_callback(Arc::new(move |tick| {
+                    let tip = crate::core::mem_guard::format_tray_tooltip(tick);
+                    tray::update_tray_tooltip(&h_tick, &tip);
+                    if h_tick
+                        .get_webview_window(tray::MAIN_WINDOW_LABEL)
+                        .is_some()
+                    {
+                        let _ = h_tick.emit("windeck://mem-tick", tick);
+                    }
+                }));
             if !start_minimized {
                 tray::ensure_main_window(app.handle())?;
             } else {
@@ -937,6 +1104,10 @@ pub fn run() {
             get_update_download_status,
             cancel_update_download,
             apply_downloaded_update,
+            get_memory_guard_status,
+            save_memory_guard_config,
+            clear_memory_guard_events,
+            restart_as_admin,
             minimize_to_tray_only,
             quit_app,
         ])

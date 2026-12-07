@@ -5,7 +5,7 @@ use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 
 use crate::core::system_info;
 use crate::core::types::KeepAwakeMode;
@@ -66,6 +66,8 @@ pub struct TrayHandles {
     awake_off: CheckMenuItem<Wry>,
     awake_sys: CheckMenuItem<Wry>,
     awake_disp: CheckMenuItem<Wry>,
+    mem_monitor: CheckMenuItem<Wry>,
+    last_tooltip: parking_lot::Mutex<String>,
 }
 
 impl TrayHandles {
@@ -75,6 +77,29 @@ impl TrayHandles {
         let _ = self
             .awake_disp
             .set_checked(mode == KeepAwakeMode::SystemAndDisplay);
+    }
+
+    pub fn sync_mem_monitor(&self, enabled: bool) {
+        let _ = self.mem_monitor.set_checked(enabled);
+    }
+}
+
+/// Updates the system tray tooltip only when the formatted text actually changes.
+pub fn update_tray_tooltip(app: &AppHandle, text: &str) {
+    let state = app.state::<AppState>();
+    let guard = state.tray.lock();
+    let Some(handles) = guard.as_ref() else {
+        return;
+    };
+    let mut last = handles.last_tooltip.lock();
+    if last.as_str() == text {
+        return;
+    }
+    *last = text.to_string();
+    drop(last);
+    drop(guard);
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(text));
     }
 }
 
@@ -120,6 +145,25 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let scene_download = MenuItem::with_id(app, "scene_download", "场景：夜间挂机下载", true, None::<&str>)?;
     let sep_scene = PredefinedMenuItem::separator(app)?;
 
+    let open_memory = MenuItem::with_id(app, "open_memory", "打开内存实时监控", true, None::<&str>)?;
+    let mem_monitor_enabled = app.state::<AppState>().mem_guard.status().config.monitor_enabled;
+    let mem_monitor = CheckMenuItem::with_id(
+        app,
+        "mem_monitor_toggle",
+        "后台持续监控内存",
+        true,
+        mem_monitor_enabled,
+        None::<&str>,
+    )?;
+    let mem_trim_now = MenuItem::with_id(
+        app,
+        "mem_trim_now",
+        "立即整理内存（温和）",
+        true,
+        None::<&str>,
+    )?;
+    let sep_mem = PredefinedMenuItem::separator(app)?;
+
     let lock_item = MenuItem::with_id(
         app,
         "lock_elevation",
@@ -134,8 +178,12 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         app,
         &[
             &open_item,
+            &open_memory,
             &release_item,
             &sep1,
+            &mem_monitor,
+            &mem_trim_now,
+            &sep_mem,
             &awake_off,
             &awake_sys,
             &awake_disp,
@@ -172,6 +220,32 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
             "open" => {
                 let _ = ensure_main_window(app);
             }
+            "open_memory" => {
+                *app.state::<AppState>().pending_open_route.lock() =
+                    Some("hardware:memory".to_string());
+                let _ = ensure_main_window(app);
+                let _ = app.emit("windeck://navigate", "hardware:memory");
+            }
+            "mem_monitor_toggle" => {
+                let state = app.state::<AppState>();
+                let next = !state.mem_guard.status().config.monitor_enabled;
+                if let Ok(st) = state.mem_guard.toggle_monitor(next) {
+                    if let Some(handles) = state.tray.lock().as_ref() {
+                        handles.sync_mem_monitor(st.config.monitor_enabled);
+                    }
+                }
+            }
+            "mem_trim_now" => {
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    let state = app_clone.state::<AppState>();
+                    let _ = state.engine.execute_action(
+                        "hardware.memory.optimize",
+                        &json!({ "mode": "working_set" }),
+                    );
+                    state.mem_guard.record_manual_release_point();
+                });
+            }
             "release_window" => {
                 release_main_window(app);
             }
@@ -197,6 +271,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         awake_off,
         awake_sys,
         awake_disp,
+        mem_monitor,
+        last_tooltip: parking_lot::Mutex::new(
+            "WinDeck — 系统控制中心（低占用托盘常驻）".to_string(),
+        ),
     })
 }
 
@@ -315,6 +393,7 @@ pub fn release_main_window(app: &AppHandle) {
 pub fn request_full_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.quitting.store(true, Ordering::SeqCst);
+    state.mem_guard.stop();
     let _ = system_info::apply_keep_awake(KeepAwakeMode::Off);
     let _ = state.elevation.lock();
     app.exit(0);

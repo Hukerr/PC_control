@@ -36,6 +36,8 @@ import type {
   HealthCheckReport,
   HistoryItem,
   InstalledAppItem,
+  MemoryGuardConfig,
+  MemoryGuardStatus,
   MemorySnapshot,
   NativeToolId,
   NetworkSnapshot,
@@ -348,6 +350,12 @@ export const api = {
   cancelUpdateDownload: () =>
     invoke<UpdateDownloadStatus>('cancel_update_download'),
   applyDownloadedUpdate: () => invoke<string>('apply_downloaded_update'),
+  getMemoryGuardStatus: () => invoke<MemoryGuardStatus>('get_memory_guard_status'),
+  saveMemoryGuardConfig: (config: MemoryGuardConfig) =>
+    invoke<MemoryGuardStatus>('save_memory_guard_config', { config }),
+  clearMemoryGuardEvents: () => invoke<void>('clear_memory_guard_events'),
+  restartAsAdmin: (openRoute?: string | null) =>
+    invoke<string>('restart_as_admin', { openRoute: openRoute ?? null }),
   minimizeToTrayOnly: () => {
     clearAllCache();
     return invoke<void>('minimize_to_tray_only');

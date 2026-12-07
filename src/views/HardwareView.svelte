@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
-    Activity,
     ArrowUpLeft,
     CheckCircle2,
     Cpu,
@@ -19,13 +18,13 @@
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
   import HardwareSpecsPanel from '../components/panels/HardwareSpecsPanel.svelte';
+  import MemoryMonitorPanel from '../components/panels/MemoryMonitorPanel.svelte';
   import { api, formatApiError } from '../lib/api';
   import { formatBytes } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
   import type {
     AppCacheItem,
     DiskHealthSnapshot,
-    MemorySnapshot,
     SpaceAnalysisResult,
   } from '../lib/types';
 
@@ -37,6 +36,7 @@
   let diskSnap = $state<DiskHealthSnapshot | null>(null);
   let diskLoading = $state(false);
   let trimBusy = $state<string | null>(null);
+  let smartElevBusy = $state(false);
 
   // Space Analyzer
   let scanRoot = $state('C:\\');
@@ -50,12 +50,6 @@
   let cacheChecked = $state<Record<string, boolean>>({});
   let cleaning = $state(false);
 
-  // Memory
-  let memSnap = $state<MemorySnapshot | null>(null);
-  let memLoading = $state(false);
-  let memBusy = $state(false);
-  let memQuery = $state('');
-
   let selectedCacheIds = $derived(
     caches.filter((c) => c.canClean && cacheChecked[c.id]).map((c) => c.id),
   );
@@ -64,14 +58,6 @@
       .filter((c) => c.canClean && cacheChecked[c.id])
       .reduce((acc, c) => acc + c.sizeBytes, 0),
   );
-  let filteredMemProcs = $derived.by(() => {
-    const list = memSnap?.topProcesses ?? [];
-    const q = memQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (p) => p.name.toLowerCase().includes(q) || String(p.pid).includes(q),
-    );
-  });
 
   function syncRequestedTab() {
     const req = appStore.consumeTabFor('hardware');
@@ -89,7 +75,6 @@
     if (!appStore.inTauri) return;
     if (tab === 'smart' && !diskSnap && !diskLoading) void loadDiskHealth();
     if (tab === 'caches' && caches.length === 0 && !cacheLoading) void loadCaches();
-    if (tab === 'memory' && !memSnap && !memLoading) void loadMemory();
   });
 
   onMount(() => {
@@ -105,6 +90,18 @@
       appStore.pushToast('error', `读取硬盘健康状态失败：${formatApiError(err)}`);
     } finally {
       diskLoading = false;
+    }
+  }
+
+  async function restartAdminForSmart() {
+    if (!appStore.inTauri || smartElevBusy) return;
+    smartElevBusy = true;
+    try {
+      const msg = await api.restartAsAdmin('hardware:smart');
+      appStore.pushToast('ok', msg);
+    } catch (err) {
+      smartElevBusy = false;
+      appStore.pushToast('warn', formatApiError(err));
     }
   }
 
@@ -203,37 +200,6 @@
     }
   }
 
-  async function loadMemory() {
-    memLoading = true;
-    try {
-      memSnap = await api.getMemorySnapshot();
-    } catch (err) {
-      appStore.pushToast('error', `读取内存信息失败：${formatApiError(err)}`);
-    } finally {
-      memLoading = false;
-    }
-  }
-
-  async function optimizeMemory(mode: 'working_set' | 'standby' | 'both') {
-    memBusy = true;
-    appStore.busyLabel = '正在按需整理内存…';
-    try {
-      const res = await api.executeAction('hardware.memory.optimize', { mode });
-      appStore.pushToast('ok', res.message);
-      await Promise.all([
-        loadMemory(),
-        appStore.refreshOverview(),
-        appStore.refreshElevation(),
-        appStore.refreshAudits(),
-      ]);
-    } catch (err) {
-      appStore.pushToast('error', formatApiError(err));
-    } finally {
-      memBusy = false;
-      appStore.busyLabel = null;
-    }
-  }
-
   const cacheCategoryBadge = (cat: string): { label: string; cls: string } | null => {
     switch (cat) {
       case 'ai':
@@ -278,9 +244,9 @@
     },
     {
       id: 'memory',
-      label: '内存占用与按需释放',
-      simpleLabel: '内存体检与释放',
-      desc: '查看内存大户，支持手动整理进程工作集与清空备用列表（绝不后台定时狂清）',
+      label: '内存监控与自动释放',
+      simpleLabel: '内存监控与释放',
+      desc: '持续监控物理内存实时曲线，支持手动释放与可选阈值自动深度释放守护',
     },
   ];
 </script>
@@ -394,29 +360,84 @@
                   <div class="flex items-center justify-center gap-1 text-[11px] text-ink-subtle">
                     <Thermometer size={12} /> 温度
                   </div>
-                  <div class="mt-0.5 text-[15px] font-semibold font-mono text-ink">
+                  <div
+                    class="mt-0.5 text-[15px] font-semibold font-mono {d.temperatureC === null
+                      ? 'text-ink-subtle'
+                      : d.temperatureC >= 65
+                        ? 'text-danger'
+                        : d.temperatureC >= 55
+                          ? 'text-warn'
+                          : 'text-ink'}"
+                  >
                     {d.temperatureC !== null ? `${d.temperatureC}°C` : '—'}
                   </div>
                 </div>
                 <div class="rounded-lg border border-border bg-surface/60 p-2.5">
                   <div class="text-[11px] text-ink-subtle">剩余寿命</div>
-                  <div class="mt-0.5 text-[15px] font-semibold font-mono text-ok">
+                  <div
+                    class="mt-0.5 text-[15px] font-semibold font-mono {d.remainingLifePercent === null
+                      ? 'text-ink-subtle'
+                      : d.remainingLifePercent <= 15
+                        ? 'text-danger'
+                        : d.remainingLifePercent <= 40
+                          ? 'text-warn'
+                          : 'text-ok'}"
+                  >
                     {d.remainingLifePercent !== null ? `${d.remainingLifePercent}%` : '—'}
                   </div>
+                  {#if d.wearPercent !== null}
+                    <div class="text-[10px] font-mono text-ink-subtle">已用损耗 {d.wearPercent}%</div>
+                  {/if}
                 </div>
                 <div class="rounded-lg border border-border bg-surface/60 p-2.5">
                   <div class="text-[11px] text-ink-subtle">通电时长</div>
-                  <div class="mt-0.5 text-[15px] font-semibold font-mono text-ink">
-                    {d.powerOnHours !== null ? `${d.powerOnHours}h` : '—'}
+                  <div
+                    class="mt-0.5 text-[15px] font-semibold font-mono {d.powerOnHours === null
+                      ? 'text-ink-subtle'
+                      : 'text-ink'}"
+                  >
+                    {d.powerOnHours !== null ? `${d.powerOnHours.toLocaleString()}h` : '—'}
                   </div>
+                  {#if d.powerOnHours !== null && d.powerOnHours >= 24}
+                    <div class="text-[10px] font-mono text-ink-subtle">
+                      约 {Math.round(d.powerOnHours / 24).toLocaleString()} 天
+                    </div>
+                  {/if}
                 </div>
               </div>
+
+              {#if d.temperatureC === null && d.remainingLifePercent === null && d.powerOnHours === null}
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface/40 px-3 py-2 text-[11.5px] text-ink-subtle">
+                  <span>
+                    {appStore.elevation.isSelfElevated
+                      ? '该硬盘或当前存储控制器未暴露 SMART 详细传感器（常见于部分 USB / RAID 阵列）。'
+                      : '当前为普通权限，部分 SATA / USB / RAID 硬盘的 SMART 传感器需以管理员身份读取。'}
+                  </span>
+                  {#if !appStore.elevation.isSelfElevated}
+                    <button
+                      type="button"
+                      onclick={() => void restartAdminForSmart()}
+                      disabled={smartElevBusy}
+                      class="shrink-0 rounded-md border border-border bg-panel px-2 py-1 text-[11px] text-ink hover:border-accent hover:text-accent disabled:opacity-50 cursor-pointer"
+                    >
+                      {smartElevBusy ? '重启中…' : '以管理员身份重启'}
+                    </button>
+                  {/if}
+                </div>
+              {/if}
 
               {#if !isSimple}
                 <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono text-ink-subtle border-t border-border pt-2">
                   <span>容量：{formatBytes(d.sizeBytes)}</span>
                   <span>总线：{d.busType} / {d.mediaType}</span>
+                  {#if d.firmwareVersion}<span>固件：{d.firmwareVersion}</span>{/if}
                   {#if d.serialRaw}<span>SN：{d.serialRaw}</span>{/if}
+                  {#if d.dataReadBytes != null}<span>累计读：{formatBytes(d.dataReadBytes)}</span>{/if}
+                  {#if d.dataWrittenBytes != null}<span>累计写：{formatBytes(d.dataWrittenBytes)}</span>{/if}
+                  {#if d.availableSparePercent != null}<span>备用空间：{d.availableSparePercent}%</span>{/if}
+                  {#if d.powerCycles != null}<span>通电次数：{d.powerCycles.toLocaleString()}</span>{/if}
+                  {#if d.unsafeShutdowns != null}<span>异常断电：{d.unsafeShutdowns.toLocaleString()}</span>{/if}
+                  {#if d.mediaErrors != null}<span>介质错误：{d.mediaErrors}</span>{/if}
                   {#if d.readErrors !== null}<span>读错：{d.readErrors}</span>{/if}
                   {#if d.writeErrors !== null}<span>写错：{d.writeErrors}</span>{/if}
                 </div>
@@ -735,149 +756,8 @@
       {/if}
     </div>
 
-  <!-- TAB 4: Memory Manager -->
+  <!-- TAB 4: Continuous Memory Monitor & Auto-Release Guard -->
   {:else}
-    <div class="space-y-4">
-      {#if memSnap}
-        <div class="rounded-xl border border-border bg-panel p-4 space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 class="text-[14px] font-semibold text-ink">物理内存实时概览（按需采样）</h3>
-              <p class="text-[12px] text-ink-subtle">
-                Windows 会主动用空闲内存做文件缓存（备用列表）来加速程序启动；仅在跑大模型/游戏吃紧时手动释放即可，不做后台定时狂清。
-              </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onclick={() => void optimizeMemory('working_set')}
-                disabled={memBusy}
-                class="rounded-lg border border-border bg-surface px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent hover:text-accent disabled:opacity-50 cursor-pointer"
-              >
-                温和整理工作集
-              </button>
-              <button
-                type="button"
-                onclick={() => void optimizeMemory('standby')}
-                disabled={memBusy}
-                class="rounded-lg border border-warn/40 bg-warn/10 px-3 py-1.5 text-[12px] font-medium text-warn hover:bg-warn hover:text-white disabled:opacity-50 cursor-pointer"
-              >
-                释放备用列表 (UAC)
-              </button>
-              <button
-                type="button"
-                onclick={() => void optimizeMemory('both')}
-                disabled={memBusy}
-                class="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
-              >
-                <Activity size={13.5} />
-                <span>深度释放</span>
-              </button>
-              <button
-                type="button"
-                onclick={loadMemory}
-                disabled={memLoading}
-                class="rounded-lg border border-border bg-surface p-1.5 text-ink-muted hover:text-ink cursor-pointer"
-              >
-                <RefreshCw size={14} class={memLoading ? 'animate-spin' : ''} />
-              </button>
-            </div>
-          </div>
-
-          <div class="grid gap-3 {isSimple ? 'sm:grid-cols-3' : 'sm:grid-cols-4'}">
-            <div class="rounded-lg border border-border bg-surface/60 p-3">
-              <div class="text-[11.5px] text-ink-subtle">已用内存 / 占用率</div>
-              <div class="mt-1 text-[17px] font-semibold font-mono text-ink">
-                {formatBytes(memSnap.usedBytes)} <span class="text-[13px] text-accent">({memSnap.loadPercent}%)</span>
-              </div>
-            </div>
-            <div class="rounded-lg border border-border bg-surface/60 p-3">
-              <div class="text-[11.5px] text-ink-subtle">当前可用物理内存</div>
-              <div class="mt-1 text-[17px] font-semibold font-mono text-ok">
-                {formatBytes(memSnap.availableBytes)}
-              </div>
-            </div>
-            <div class="rounded-lg border border-border bg-surface/60 p-3">
-              <div class="text-[11.5px] text-ink-subtle">总物理内存 / 进程数</div>
-              <div class="mt-1 text-[17px] font-semibold font-mono text-ink">
-                {formatBytes(memSnap.totalBytes)} <span class="text-[12px] text-ink-subtle">· {memSnap.processCount}</span>
-              </div>
-            </div>
-            {#if !isSimple}
-              <div class="rounded-lg border border-border bg-surface/60 p-3">
-                <div class="text-[11.5px] text-ink-subtle">已提交 / 分页池</div>
-                <div class="mt-1 text-[13px] font-semibold font-mono text-ink">
-                  {formatBytes(memSnap.commitTotalBytes)} / {formatBytes(memSnap.commitLimitBytes)}
-                </div>
-                <div class="text-[10.5px] font-mono text-ink-subtle">
-                  内核池：{formatBytes(memSnap.pagedPoolBytes)} + {formatBytes(memSnap.nonPagedPoolBytes)}
-                </div>
-              </div>
-            {/if}
-          </div>
-
-          <div class="flex items-center justify-between gap-2 pt-1">
-            <h4 class="text-[13px] font-semibold text-ink">内存占用 Top 40 进程</h4>
-            <input
-              bind:value={memQuery}
-              type="text"
-              placeholder="筛选进程名或 PID…"
-              class="w-48 rounded-lg border border-border bg-surface px-3 py-1 text-[12px] text-ink outline-none focus:border-accent"
-            />
-          </div>
-
-          <div class="max-h-96 overflow-y-auto divide-y divide-border rounded-lg border border-border">
-            {#each filteredMemProcs as p (p.pid)}
-              <div class="flex items-center justify-between gap-3 px-3.5 py-2 hover:bg-surface/60">
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2 text-[12.5px]">
-                    <span class="truncate font-medium text-ink">{p.name}</span>
-                    {#if !isSimple}
-                      <code class="font-mono text-[11px] text-ink-subtle">PID {p.pid}</code>
-                    {/if}
-                    {#if p.isProtected}
-                      <span class="rounded bg-surface px-1.5 py-0.5 text-[10px] text-ink-subtle ring-1 ring-border">系统</span>
-                    {/if}
-                  </div>
-                  {#if !isSimple && p.exePath}
-                    <div class="truncate font-mono text-[10.5px] text-ink-subtle">{p.exePath}</div>
-                  {/if}
-                </div>
-                <div class="flex shrink-0 items-center gap-3">
-                  <div class="text-right font-mono">
-                    <div class="text-[12.5px] font-semibold text-ink">{formatBytes(p.workingSetBytes)}</div>
-                    <div class="text-[10.5px] text-ink-subtle">{p.sharePercent.toFixed(1)}%</div>
-                  </div>
-                  {#if !p.isProtected}
-                    <button
-                      type="button"
-                      onclick={async () => {
-                        try {
-                          const res = await api.executeAction('toolbox.file_lock.kill', {
-                            pid: p.pid,
-                            processName: p.name,
-                          });
-                          appStore.pushToast('ok', res.message);
-                          void loadMemory();
-                        } catch (err) {
-                          appStore.pushToast('error', formatApiError(err));
-                        }
-                      }}
-                      class="rounded border border-danger/35 bg-danger/10 px-2 py-0.5 text-[11px] text-danger hover:bg-danger hover:text-white cursor-pointer"
-                    >
-                      结束
-                    </button>
-                  {/if}
-                </div>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {:else}
-        <div class="rounded-xl border border-border bg-panel py-10 text-center text-[13px] text-ink-subtle">
-          正在读取内存快照…
-        </div>
-      {/if}
-    </div>
+    <MemoryMonitorPanel {isSimple} />
   {/if}
 </div>

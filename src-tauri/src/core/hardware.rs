@@ -26,14 +26,265 @@ fn mask_serial(raw: &str) -> String {
     format!("{head}••••{tail}")
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct NvmeHealthLog {
+    critical_warning: u8,
+    temperature_c: Option<i32>,
+    available_spare_percent: Option<u32>,
+    wear_percent: u32,
+    data_read_bytes: Option<u64>,
+    data_written_bytes: Option<u64>,
+    power_cycles: Option<u64>,
+    power_on_hours: Option<u64>,
+    unsafe_shutdowns: Option<u64>,
+    media_errors: u64,
+}
+
+fn read_u128_le(slice: &[u8], offset: usize) -> Option<u128> {
+    let bytes: [u8; 16] = slice.get(offset..offset + 16)?.try_into().ok()?;
+    Some(u128::from_le_bytes(bytes))
+}
+
+fn clamp_u128_to_u64(v: u128) -> u64 {
+    u64::try_from(v).unwrap_or(u64::MAX)
+}
+
+/// Parses an NVMe SMART / Health Information Log Page (`Log Identifier = 0x02`, 512 bytes).
+fn parse_nvme_health_log(log: &[u8]) -> Option<NvmeHealthLog> {
+    if log.len() < 192 {
+        return None;
+    }
+    let critical_warning = log[0];
+    let temp_k = u16::from_le_bytes([log[1], log[2]]);
+    // Accept plausible SSD temperature range (-100°C..=300°C in Kelvin) to reject zeroed/bogus buffers.
+    let temperature_c = if (173..=573).contains(&temp_k) {
+        Some(temp_k as i32 - 273)
+    } else {
+        None
+    };
+    let available_spare_percent = if log[3] <= 100 {
+        Some(log[3] as u32)
+    } else {
+        None
+    };
+    let wear_percent = (log[5] as u32).min(100);
+
+    // Per NVMe Base Spec, Data Units Read/Written are reported in thousands of 512-byte blocks (0 = unreported).
+    const NVME_DATA_UNIT_BYTES: u128 = 512_000;
+    let data_read_bytes = read_u128_le(log, 32)
+        .filter(|&u| u > 0)
+        .map(|u| clamp_u128_to_u64(u.saturating_mul(NVME_DATA_UNIT_BYTES)));
+    let data_written_bytes = read_u128_le(log, 48)
+        .filter(|&u| u > 0)
+        .map(|u| clamp_u128_to_u64(u.saturating_mul(NVME_DATA_UNIT_BYTES)));
+    let power_cycles = read_u128_le(log, 112).map(clamp_u128_to_u64);
+    let power_on_hours = read_u128_le(log, 128).map(clamp_u128_to_u64);
+    let unsafe_shutdowns = read_u128_le(log, 144).map(clamp_u128_to_u64);
+    let media_errors = read_u128_le(log, 160).map(clamp_u128_to_u64).unwrap_or(0);
+
+    Some(NvmeHealthLog {
+        critical_warning,
+        temperature_c,
+        available_spare_percent,
+        wear_percent,
+        data_read_bytes,
+        data_written_bytes,
+        power_cycles,
+        power_on_hours,
+        unsafe_shutdowns,
+        media_errors,
+    })
+}
+
+#[cfg(windows)]
+fn open_physical_drive_readonly_meta(device_index: u32) -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    let path: Vec<u16> = format!(r"\\.\PhysicalDrive{device_index}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // dwDesiredAccess = 0 opens a metadata/query handle without requiring Administrator privileges.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(path.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    }
+    .ok()?;
+    if handle.is_invalid() || handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    Some(handle)
+}
+
+/// Queries NVMe Log Page `0x02` via `IOCTL_STORAGE_QUERY_PROPERTY` without needing elevation.
+#[cfg(windows)]
+fn query_nvme_health_log(device_index: u32) -> Option<NvmeHealthLog> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::IO::DeviceIoControl;
+
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY: u32 = 49;
+    const STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY: u32 = 50;
+    const PROPERTY_STANDARD_QUERY: u32 = 0;
+    const PROTOCOL_TYPE_NVME: u32 = 3;
+    const NVME_DATA_TYPE_LOG_PAGE: u32 = 2;
+    const NVME_LOG_PAGE_HEALTH_INFO: u32 = 2;
+    const HEADER_BYTES: usize = 8; // Version+Size / PropertyId+QueryType
+    const PROTO_SPEC_BYTES: usize = 40; // sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA)
+    const LOG_PAGE_BYTES: usize = 512;
+    const TOTAL_WORDS: usize = (HEADER_BYTES + PROTO_SPEC_BYTES + LOG_PAGE_BYTES) / 4; // 140 * 4 = 560
+
+    struct HandleGuard(windows::Win32::Foundation::HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    let handle = HandleGuard(open_physical_drive_readonly_meta(device_index)?);
+
+    for prop_id in [
+        STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY,
+        STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY,
+    ] {
+        // 4-byte aligned buffer matching STORAGE_PROPERTY_QUERY + STORAGE_PROTOCOL_SPECIFIC_DATA + 512B payload.
+        let mut words = [0u32; TOTAL_WORDS];
+        words[0] = prop_id;
+        words[1] = PROPERTY_STANDARD_QUERY;
+        words[2] = PROTOCOL_TYPE_NVME;
+        words[3] = NVME_DATA_TYPE_LOG_PAGE;
+        words[4] = NVME_LOG_PAGE_HEALTH_INFO;
+        words[5] = 0; // SubValue (namespace 0 = controller-wide)
+        words[6] = PROTO_SPEC_BYTES as u32;
+        words[7] = LOG_PAGE_BYTES as u32;
+
+        let total_bytes = (TOTAL_WORDS * 4) as u32;
+        let mut returned: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle.0,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                Some(words.as_ptr() as *const c_void),
+                total_bytes,
+                Some(words.as_mut_ptr() as *mut c_void),
+                total_bytes,
+                Some(&mut returned),
+                None,
+            )
+        }
+        .is_ok();
+        if !ok || (returned as usize) < HEADER_BYTES + PROTO_SPEC_BYTES {
+            continue;
+        }
+        let ret_proto = words[2];
+        let ret_dtype = words[3];
+        let data_offset = words[6] as usize;
+        let data_len = words[7] as usize;
+        if ret_proto != PROTOCOL_TYPE_NVME || ret_dtype != NVME_DATA_TYPE_LOG_PAGE {
+            continue;
+        }
+        if data_offset < PROTO_SPEC_BYTES || data_len < 192 {
+            continue;
+        }
+        let Some(payload_start) = HEADER_BYTES.checked_add(data_offset) else {
+            continue;
+        };
+        let Some(payload_end) = payload_start.checked_add(data_len) else {
+            continue;
+        };
+        if payload_end > (returned as usize) || payload_end > TOTAL_WORDS * 4 {
+            continue;
+        }
+        let bytes = unsafe {
+            std::slice::from_raw_parts(words.as_ptr() as *const u8, TOTAL_WORDS * 4)
+        };
+        if let Some(parsed) = parse_nvme_health_log(&bytes[payload_start..payload_end]) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn query_nvme_health_log(_device_index: u32) -> Option<NvmeHealthLog> {
+    None
+}
+
+/// Non-elevated temperature fallback via `StorageDeviceTemperatureProperty` (mainly for SATA/SAS/USB drivers that support it).
+#[cfg(windows)]
+fn query_storage_device_temperature(device_index: u32) -> Option<i32> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::IO::DeviceIoControl;
+
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const STORAGE_DEVICE_TEMPERATURE_PROPERTY: u32 = 15;
+
+    let handle = open_physical_drive_readonly_meta(device_index)?;
+    let query: [u32; 3] = [STORAGE_DEVICE_TEMPERATURE_PROPERTY, 0, 0];
+    let mut out = [0u8; 256];
+    let mut returned: u32 = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(query.as_ptr() as *const c_void),
+            std::mem::size_of_val(&query) as u32,
+            Some(out.as_mut_ptr() as *mut c_void),
+            out.len() as u32,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if !ok || returned < 40 {
+        return None;
+    }
+    let desc_size = u32::from_le_bytes([out[4], out[5], out[6], out[7]]);
+    let info_count = u16::from_le_bytes([out[12], out[13]]);
+    if desc_size < 40 || info_count == 0 {
+        return None;
+    }
+    let temp = i16::from_le_bytes([out[26], out[27]]) as i32;
+    if (1..=150).contains(&temp) {
+        Some(temp)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn query_storage_device_temperature(_device_index: u32) -> Option<i32> {
+    None
+}
+
 pub fn get_disk_health() -> AppResult<DiskHealthSnapshot> {
     let script = r#"
 $disks = @(Get-PhysicalDisk | ForEach-Object {
   $rel = $null
   try { $rel = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue } catch {}
   [PSCustomObject]@{
+    DeviceId = [string]$_.DeviceId
     FriendlyName = [string]$_.FriendlyName
     SerialNumber = [string]$_.SerialNumber
+    FirmwareVersion = [string]$_.FirmwareVersion
     MediaType = [string]$_.MediaType
     BusType = [string]$_.BusType
     HealthStatus = [string]$_.HealthStatus
@@ -73,6 +324,10 @@ $vols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixe
 
     let mut physical_disks = Vec::new();
     for d in disk_vals {
+        let device_index = d
+            .get("DeviceId")
+            .and_then(Value::as_str)
+            .and_then(|s| s.trim().parse::<u32>().ok());
         let friendly_name = d
             .get("FriendlyName")
             .and_then(Value::as_str)
@@ -85,6 +340,12 @@ $vols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixe
             .unwrap_or("")
             .trim()
             .to_string();
+        let firmware_version = d
+            .get("FirmwareVersion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let media_type = d
             .get("MediaType")
             .and_then(Value::as_str)
@@ -95,27 +356,74 @@ $vols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixe
             .and_then(Value::as_str)
             .unwrap_or("Unknown")
             .to_string();
-        let health_status = d
+        let mut health_status = d
             .get("HealthStatus")
             .and_then(Value::as_str)
             .unwrap_or("Unknown")
             .to_string();
-        let health_label = match health_status.as_str() {
+        let mut health_label = match health_status.as_str() {
             "Healthy" => "健康良好".into(),
             "Warning" => "需留意警告".into(),
             "Unhealthy" => "异常风险，请及时备份".into(),
             other => other.to_string(),
         };
         let size_bytes = d.get("Size").and_then(Value::as_u64).unwrap_or(0);
-        let temperature_c = d.get("Temperature").and_then(Value::as_i64).map(|v| v as i32);
-        let wear_percent = d
+        let mut temperature_c = d.get("Temperature").and_then(Value::as_i64).map(|v| v as i32);
+        let mut wear_percent = d
             .get("Wear")
             .and_then(Value::as_u64)
             .map(|v| v.min(100) as u32);
-        let remaining_life_percent = wear_percent.map(|w| 100u32.saturating_sub(w));
-        let power_on_hours = d.get("PowerOnHours").and_then(Value::as_u64);
+        let mut power_on_hours = d.get("PowerOnHours").and_then(Value::as_u64);
         let read_errors = d.get("ReadErrorsTotal").and_then(Value::as_u64);
         let write_errors = d.get("WriteErrorsTotal").and_then(Value::as_u64);
+
+        // Windows denies standard users access to MSFT_StorageReliabilityCounter; query NVMe Log Page 0x02 natively.
+        let nvme = match device_index {
+            Some(idx) if bus_type.eq_ignore_ascii_case("NVMe") || bus_type.eq_ignore_ascii_case("Unknown") => {
+                query_nvme_health_log(idx)
+            }
+            _ => None,
+        };
+        let (
+            available_spare_percent,
+            data_read_bytes,
+            data_written_bytes,
+            power_cycles,
+            unsafe_shutdowns,
+            media_errors,
+            critical_warning,
+        ) = if let Some(ref n) = nvme {
+            if temperature_c.is_none() {
+                temperature_c = n.temperature_c;
+            }
+            if wear_percent.is_none() {
+                wear_percent = Some(n.wear_percent);
+            }
+            if power_on_hours.is_none() {
+                power_on_hours = n.power_on_hours;
+            }
+            if n.critical_warning != 0 && health_status.eq_ignore_ascii_case("Healthy") {
+                health_status = "Warning".into();
+                health_label = "SMART 告警".into();
+            }
+            (
+                n.available_spare_percent,
+                n.data_read_bytes,
+                n.data_written_bytes,
+                n.power_cycles,
+                n.unsafe_shutdowns,
+                Some(n.media_errors),
+                Some(n.critical_warning),
+            )
+        } else {
+            if temperature_c.is_none() {
+                if let Some(idx) = device_index {
+                    temperature_c = query_storage_device_temperature(idx);
+                }
+            }
+            (None, None, None, None, None, None, None)
+        };
+        let remaining_life_percent = wear_percent.map(|w| 100u32.saturating_sub(w));
 
         let kind_cn = match (bus_type.as_str(), media_type.as_str()) {
             ("NVMe", _) => "NVMe 高速固态硬盘",
@@ -124,6 +432,9 @@ $vols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixe
             _ => "存储设备",
         };
         let mut hints = vec![format!("{kind_cn}，状态：{health_label}")];
+        if let Some(cw) = critical_warning.filter(|&c| c != 0) {
+            hints.push(format!("SMART 临界告警 (0x{cw:02X})"));
+        }
         if let Some(t) = temperature_c {
             if t >= 65 {
                 hints.push(format!("温度偏高 ({t}°C)"));
@@ -150,6 +461,14 @@ $vols = @(Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixe
             power_on_hours,
             read_errors,
             write_errors,
+            firmware_version,
+            available_spare_percent,
+            data_read_bytes,
+            data_written_bytes,
+            power_cycles,
+            unsafe_shutdowns,
+            media_errors,
+            critical_warning,
             friendly_desc: hints.join(" · "),
         });
     }
@@ -1455,7 +1774,7 @@ pub fn get_memory_snapshot() -> AppResult<MemorySnapshot> {
     })
 }
 
-fn trim_user_working_sets() -> usize {
+pub fn trim_user_working_sets_excluding(excluded: &[String]) -> usize {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::CloseHandle;
@@ -1467,6 +1786,17 @@ fn trim_user_working_sets() -> usize {
         let mut trimmed = 0usize;
         for p in win_util::list_processes_basic(false) {
             if p.pid <= 4 || p.pid == self_pid || is_protected_process_name(&p.name) {
+                continue;
+            }
+            if excluded.iter().any(|ex| {
+                let clean = ex.trim();
+                !clean.is_empty()
+                    && (p.name.eq_ignore_ascii_case(clean)
+                        || p.name
+                            .strip_suffix(".exe")
+                            .or_else(|| p.name.strip_suffix(".EXE"))
+                            .is_some_and(|stem| stem.eq_ignore_ascii_case(clean)))
+            }) {
                 continue;
             }
             if let Ok(h) = unsafe {
@@ -1483,7 +1813,14 @@ fn trim_user_working_sets() -> usize {
         trimmed
     }
     #[cfg(not(windows))]
-    0
+    {
+        let _ = excluded;
+        0
+    }
+}
+
+fn trim_user_working_sets() -> usize {
+    trim_user_working_sets_excluding(&[])
 }
 
 /// Elevated call: enables `SeProfileSingleProcessPrivilege` and invokes `NtSetSystemInformation(SystemMemoryListInformation = 80, MemoryPurgeStandbyList = 4)`.
@@ -1611,9 +1948,25 @@ impl ActionHandler for MemoryOptimizeAction {
         let mut used_elev = false;
         let mut purged_standby = false;
 
+        let excluded: Vec<String> = input
+            .get("excludeProcesses")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_else(|| crate::core::mem_guard::load_config(ctx.store).exclude_processes);
+
         match mode {
             "working_set" => {
-                trimmed = trim_user_working_sets();
+                trimmed = if excluded.is_empty() {
+                    trim_user_working_sets()
+                } else {
+                    trim_user_working_sets_excluding(&excluded)
+                };
             }
             "standby" => {
                 ctx.elevated.execute(ElevatedCommand::PurgeStandbyMemory)?;
@@ -1621,7 +1974,11 @@ impl ActionHandler for MemoryOptimizeAction {
                 purged_standby = true;
             }
             "both" => {
-                trimmed = trim_user_working_sets();
+                trimmed = if excluded.is_empty() {
+                    trim_user_working_sets()
+                } else {
+                    trim_user_working_sets_excluding(&excluded)
+                };
                 ctx.elevated.execute(ElevatedCommand::PurgeStandbyMemory)?;
                 used_elev = true;
                 purged_standby = true;
@@ -1669,5 +2026,56 @@ mod tests {
         assert!(validate_drive_letter("1:").is_err());
         assert_eq!(mask_serial("50026B7685ABCDEF"), "500••••CDEF");
         assert_eq!(mask_serial("12345"), "12345");
+    }
+
+    #[test]
+    fn parses_nvme_health_log_fields_and_bounds() {
+        assert!(parse_nvme_health_log(&[0u8; 64]).is_none());
+
+        let mut buf = [0u8; 512];
+        buf[0] = 0x02; // thermal critical warning
+        buf[1..3].copy_from_slice(&309u16.to_le_bytes()); // 36°C
+        buf[3] = 100; // available spare 100%
+        buf[5] = 2; // 2% used -> 98% remaining
+        buf[32..48].copy_from_slice(&1000u128.to_le_bytes()); // 512_000_000 B
+        buf[48..64].copy_from_slice(&2000u128.to_le_bytes()); // 1_024_000_000 B
+        buf[112..128].copy_from_slice(&89u128.to_le_bytes());
+        buf[128..144].copy_from_slice(&7116u128.to_le_bytes());
+        buf[144..160].copy_from_slice(&5u128.to_le_bytes());
+        buf[160..176].copy_from_slice(&3u128.to_le_bytes());
+
+        let parsed = parse_nvme_health_log(&buf).unwrap();
+        assert_eq!(parsed.critical_warning, 0x02);
+        assert_eq!(parsed.temperature_c, Some(36));
+        assert_eq!(parsed.available_spare_percent, Some(100));
+        assert_eq!(parsed.wear_percent, 2);
+        assert_eq!(parsed.data_read_bytes, Some(512_000_000));
+        assert_eq!(parsed.data_written_bytes, Some(1_024_000_000));
+        assert_eq!(parsed.power_cycles, Some(89));
+        assert_eq!(parsed.power_on_hours, Some(7116));
+        assert_eq!(parsed.unsafe_shutdowns, Some(5));
+        assert_eq!(parsed.media_errors, 3);
+
+        // Heavily worn drive (>100% used) clamps wear to 100%; 0 Kelvin is rejected as None.
+        let mut worn = [0u8; 512];
+        worn[3] = 150; // invalid spare > 100
+        worn[5] = 128; // >100% used
+        let parsed_worn = parse_nvme_health_log(&worn).unwrap();
+        assert_eq!(parsed_worn.temperature_c, None);
+        assert_eq!(parsed_worn.available_spare_percent, None);
+        assert_eq!(parsed_worn.wear_percent, 100);
+        assert_eq!(parsed_worn.data_read_bytes, None);
+        assert_eq!(parsed_worn.data_written_bytes, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nvme_health_log_disk0_smoke_non_destructive() {
+        if let Some(log) = query_nvme_health_log(0) {
+            assert!(log.wear_percent <= 100);
+            if let Some(t) = log.temperature_c {
+                assert!((-40..=150).contains(&t), "unexpected temp {t}");
+            }
+        }
     }
 }

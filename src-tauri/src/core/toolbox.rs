@@ -1126,6 +1126,7 @@ const BACKUP_KV_KEYS: &[&str] = &[
     ECOQOS_WHITELIST_KEY,
     "wol_saved_targets",
     "display_layout_presets",
+    crate::core::mem_guard::MEMORY_GUARD_CONFIG_KEY,
 ];
 
 pub fn export_config_bundle(store: &Store) -> AppResult<String> {
@@ -1196,6 +1197,7 @@ pub fn import_config_bundle(store: &Store, raw_json: &str) -> AppResult<ConfigIm
                     ECOQOS_WHITELIST_KEY => "效率模式白名单",
                     "wol_saved_targets" => "WOL 唤醒目标",
                     "display_layout_presets" => "显示器布局预设",
+                    crate::core::mem_guard::MEMORY_GUARD_CONFIG_KEY => "内存监控与自动释放规则",
                     _ => allowed,
                 };
                 imported_keys.push(label.into());
