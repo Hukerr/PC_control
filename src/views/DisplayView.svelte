@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import {
+    Bluetooth,
     ExternalLink,
     Eye,
     Keyboard,
@@ -11,12 +12,14 @@
     Moon,
     Power,
     RefreshCw,
+    RotateCcw,
     ScanEye,
     Sun,
     Volume2,
     VolumeX,
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
+  import BluetoothPanel from '../components/panels/BluetoothPanel.svelte';
   import DisplayLayoutMap from '../components/panels/DisplayLayoutMap.svelte';
   import DisplayPresetsPanel from '../components/panels/DisplayPresetsPanel.svelte';
   import DisplaySelfTestPanels from '../components/panels/DisplaySelfTestPanels.svelte';
@@ -32,7 +35,7 @@
 
   let dispData = $state<DisplayAudioSnapshot | null>(null);
   let loading = $state(false);
-  let activeTab = $state<'main' | 'screentest' | 'keyboard'>('main');
+  let activeTab = $state<'main' | 'bluetooth' | 'screentest' | 'keyboard'>('main');
   let selectedKey = $state<string | null>(null);
   let identifying = $state(false);
   let identifyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -84,7 +87,7 @@
   $effect(() => {
     void appStore.tabRequestNonce;
     const req = appStore.consumeTabFor('display');
-    if (req === 'screentest' || req === 'keyboard' || req === 'main') {
+    if (req === 'screentest' || req === 'keyboard' || req === 'bluetooth' || req === 'main') {
       activeTab = req;
     }
   });
@@ -393,6 +396,44 @@
     }
   }
 
+  async function setAppRoute(s: AudioAppSession, targetDeviceId: string) {
+    if (!dispData) return;
+    const clean = targetDeviceId.trim();
+    const devName = clean
+      ? (dispData.audioOutputs.find((d) => d.id === clean)?.name ?? '指定设备')
+      : '跟随系统默认';
+    try {
+      const res = await api.executeAction('audio.app.route.set', {
+        pid: s.pid,
+        appName: s.displayName,
+        deviceId: clean || null,
+        deviceName: devName,
+        prevDeviceId: s.routedDeviceId ?? null,
+      });
+      appStore.pushToast('ok', res.message);
+      api.invalidateCache('display:');
+      await Promise.all([refresh(), appStore.refreshAudits()]);
+    } catch (err) {
+      appStore.pushToast('warn', formatApiError(err));
+      await refresh();
+    }
+  }
+
+  async function resetAllAppRoutes() {
+    try {
+      const res = await api.executeAction('audio.app.route.reset_all', {});
+      appStore.pushToast('ok', res.message);
+      api.invalidateCache('display:');
+      await Promise.all([refresh(), appStore.refreshAudits()]);
+    } catch (err) {
+      appStore.pushToast('warn', formatApiError(err));
+    }
+  }
+
+  let routedAppCount = $derived(
+    (dispData?.appSessions ?? []).filter((s) => !s.isSystemSounds && !!s.routedDeviceId).length,
+  );
+
   onMount(() => {
     void refresh();
   });
@@ -432,6 +473,7 @@
   <section class="flex flex-wrap gap-2">
     {#each [
       { id: 'main', label: isSimple ? '屏幕与声音控制' : '显示 / DDC / WASAPI' },
+      { id: 'bluetooth', label: isSimple ? '蓝牙外设电量' : '蓝牙电量与低电提醒' },
       { id: 'screentest', label: isSimple ? '屏幕坏点 / 漏光检测' : '显示器纯色自检' },
       { id: 'keyboard', label: isSimple ? '键盘按键测试' : '键盘触发与无冲测试' },
     ] as t}
@@ -443,13 +485,16 @@
           : 'border-border bg-panel text-ink-muted hover:text-ink'}"
       >
         {#if t.id === 'keyboard'}<Keyboard size={14} class={activeTab === t.id ? 'text-accent' : ''} />
+        {:else if t.id === 'bluetooth'}<Bluetooth size={14} class={activeTab === t.id ? 'text-accent' : ''} />
         {:else}<Monitor size={14} class={activeTab === t.id ? 'text-accent' : ''} />{/if}
         <span>{t.label}</span>
       </button>
     {/each}
   </section>
 
-  {#if activeTab === 'screentest'}
+  {#if activeTab === 'bluetooth'}
+    <BluetoothPanel {isSimple} />
+  {:else if activeTab === 'screentest'}
     <DisplaySelfTestPanels mode="screentest" />
   {:else if activeTab === 'keyboard'}
     <DisplaySelfTestPanels mode="keyboard" />
@@ -827,38 +872,89 @@
       </section>
     </div>
 
-    <!-- 4. Per-App Volume Mixer -->
+    <!-- 4. Per-App Volume Mixer & Output Routing -->
     <section class="rounded-xl border border-border bg-panel p-5 space-y-3">
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 class="text-[14.5px] font-semibold text-ink">单个软件音量调节</h3>
-          <p class="text-[11.5px] text-ink-subtle">可以单独把某个游戏、浏览器或音乐软件调小声或静音，不影响其他程序。</p>
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-[14.5px] font-semibold text-ink">单个软件音量与输出路由</h3>
+            {#if routedAppCount > 0}
+              <span class="rounded-full border border-accent/35 bg-accent-soft px-2 py-0.5 text-[10.5px] font-medium text-accent">
+                {routedAppCount} 个已单独分流
+              </span>
+            {/if}
+          </div>
+          <p class="text-[11.5px] text-ink-subtle">
+            独立调节音量/静音，并可将任意软件的声音单独切到耳机或音箱（跨全部活跃播放设备扫描，支持审计回滚）。
+          </p>
         </div>
-        <button type="button" onclick={() => void appStore.openNativeTool('sound_settings', '旧版声音面板')} class="text-[11.5px] text-accent hover:underline cursor-pointer">旧版声音面板</button>
+        <div class="flex items-center gap-2">
+          {#if dispData.appRoutingSupported && dispData.audioOutputs.length > 1}
+            <button
+              type="button"
+              onclick={() => void resetAllAppRoutes()}
+              class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer {routedAppCount > 0
+                ? 'border-accent/40 bg-accent-soft text-accent hover:opacity-90'
+                : 'border-border bg-surface text-ink-muted hover:text-ink'}"
+            >
+              <RotateCcw size={11.5} />
+              <span>全部恢复默认输出</span>
+            </button>
+          {/if}
+          <button type="button" onclick={() => void appStore.openNativeTool('sound_settings', '旧版声音面板')} class="text-[11.5px] text-accent hover:underline cursor-pointer">旧版声音面板</button>
+        </div>
       </div>
       {#if dispData.appSessions.length === 0}
         <div class="py-6 text-center text-[12.5px] text-ink-subtle">当前没有正在发声的应用程序（打开音乐/视频后点刷新即可看到）。</div>
       {:else}
         <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {#each dispData.appSessions as s (s.sessionKey)}
-            <div class="flex items-center gap-3 rounded-xl border border-border bg-panel-alt px-3.5 py-2.5">
-              <button type="button" onclick={() => void setAppVol(s, undefined, !s.muted)} class="shrink-0 text-ink-muted hover:text-ink cursor-pointer">
-                {#if s.muted}<VolumeX size={15} class="text-danger" />{:else}<Volume2 size={15} class="text-accent" />{/if}
-              </button>
-              <div class="w-28 shrink-0 truncate text-[12.5px] font-medium text-ink" title={s.displayName}>
-                {s.displayName}
-                {#if !isSimple && s.pid > 0}<span class="block font-mono text-[10px] text-ink-subtle">PID {s.pid}</span>{/if}
+            <div class="rounded-xl border px-3.5 py-2.5 space-y-2 {s.routedDeviceId ? 'border-accent/45 bg-accent-soft/25' : 'border-border bg-panel-alt'}">
+              <div class="flex items-center gap-3">
+                <button type="button" onclick={() => void setAppVol(s, undefined, !s.muted)} class="shrink-0 text-ink-muted hover:text-ink cursor-pointer">
+                  {#if s.muted}<VolumeX size={15} class="text-danger" />{:else}<Volume2 size={15} class="text-accent" />{/if}
+                </button>
+                <div class="w-32 shrink-0 min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <span class="truncate text-[12.5px] font-medium text-ink" title={s.displayName}>{s.displayName}</span>
+                    {#if s.isActive && !s.isSystemSounds}
+                      <span class="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-ok" title="正在播放"></span>
+                    {/if}
+                  </div>
+                  {#if !isSimple && s.pid > 0}
+                    <span class="block font-mono text-[10px] text-ink-subtle">PID {s.pid}</span>
+                  {/if}
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={s.volumePct}
+                  oninput={(e) => { s.volumePct = Number(e.currentTarget.value); }}
+                  onchange={(e) => void setAppVol(s, Number(e.currentTarget.value), undefined)}
+                  class="min-w-0 flex-1 accent-accent"
+                />
+                <span class="w-9 shrink-0 text-right font-mono text-[11px] text-ink">{s.muted ? '静音' : `${s.volumePct}%`}</span>
               </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={s.volumePct}
-                oninput={(e) => { s.volumePct = Number(e.currentTarget.value); }}
-                onchange={(e) => void setAppVol(s, Number(e.currentTarget.value), undefined)}
-                class="min-w-0 flex-1 accent-accent"
-              />
-              <span class="w-9 shrink-0 text-right font-mono text-[11px] text-ink">{s.muted ? '静音' : `${s.volumePct}%`}</span>
+
+              {#if !s.isSystemSounds && dispData.appRoutingSupported && dispData.audioOutputs.length > 0}
+                <div class="flex items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-[11px]">
+                  <span class="shrink-0 text-ink-subtle">
+                    输出设备{#if s.routedDeviceId}<span class="ml-1 rounded bg-accent/15 px-1 py-0.5 text-[9.5px] font-medium text-accent">已指定</span>{/if}
+                  </span>
+                  <select
+                    value={s.routedDeviceId ?? ''}
+                    onchange={(e) => void setAppRoute(s, (e.currentTarget as HTMLSelectElement).value)}
+                    aria-label="为 {s.displayName} 选择输出设备"
+                    class="min-w-0 max-w-[70%] flex-1 truncate rounded-md border border-border bg-panel px-2 py-1 text-[11px] text-ink outline-none focus:border-accent cursor-pointer"
+                  >
+                    <option value="">跟随系统默认{s.deviceName && !s.routedDeviceId ? `（当前: ${s.deviceName}）` : ''}</option>
+                    {#each dispData.audioOutputs as dev (dev.id)}
+                      <option value={dev.id}>{dev.name}{dev.isDefault ? ' [默认]' : ''}</option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
             </div>
           {/each}
         </div>

@@ -2057,6 +2057,8 @@ mod win_window {
     };
     const WM_MOUSELEAVE: u32 = 0x02A3;
     const WM_MOUSEWHEEL: u32 = 0x020A;
+    const WM_CAPTURECHANGED: u32 = 0x0215;
+    const WM_CANCELMODE: u32 = 0x001F;
     const MK_CONTROL_MASK: usize = 0x0008;
     use crate::core::store::Store;
     use crate::core::types::{FloatBallConfig, FloatBallTelemetry};
@@ -3461,6 +3463,19 @@ mod win_window {
                     _ => {
                         ctx.emit_event(FloatBallEvent::OpenRoute("hardware:memory".into()));
                     }
+                }
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                ctx.mouse_down = false;
+                ctx.dragging = false;
+                LRESULT(0)
+            }
+            WM_CANCELMODE => {
+                if ctx.mouse_down || ctx.dragging {
+                    ctx.mouse_down = false;
+                    ctx.dragging = false;
+                    let _ = ReleaseCapture();
                 }
                 LRESULT(0)
             }

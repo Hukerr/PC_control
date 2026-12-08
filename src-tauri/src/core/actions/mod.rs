@@ -121,6 +121,8 @@ pub fn build_registry() -> Vec<Arc<dyn ActionHandler>> {
         Arc::new(display::AudioDefaultSetAction),
         Arc::new(display::AudioDeviceVolumeSetAction),
         Arc::new(display::AudioAppVolumeSetAction),
+        Arc::new(display::AudioAppRouteSetAction),
+        Arc::new(display::AudioAppRouteResetAllAction),
         // Module H: System Tweaks & WSL2
         Arc::new(tweaks::TweaksPathSetAction),
         Arc::new(tweaks::TweaksAppearanceSetAction),

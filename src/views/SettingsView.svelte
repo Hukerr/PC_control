@@ -55,7 +55,7 @@
   let lastNotifiedPhase = '';
 
   let currentVersion = $derived(
-    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.10',
+    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.11',
   );
   let installMode = $derived(
     appStore.lastUpdateCheck?.installMode ?? appStore.overview?.appInstallMode ?? 'portable',

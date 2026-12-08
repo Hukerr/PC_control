@@ -598,6 +598,10 @@ export interface AudioAppSession {
   volumePct: number;
   muted: boolean;
   isSystemSounds: boolean;
+  deviceId: string;
+  deviceName: string;
+  routedDeviceId: string | null;
+  isActive: boolean;
 }
 
 export interface DisplayAudioSnapshot {
@@ -608,6 +612,7 @@ export interface DisplayAudioSnapshot {
   audioOutputs: AudioDeviceInfo[];
   audioInputs: AudioDeviceInfo[];
   appSessions: AudioAppSession[];
+  appRoutingSupported: boolean;
 }
 
 // ==================== Module H: System Tweaks & WSL2 ====================
@@ -1879,4 +1884,274 @@ export interface RecommendedDefenderExclusion {
   desc: string;
   path: string;
   alreadyExcluded: boolean;
+}
+
+// ==================== Cursor Clip Guard & Unlocker ====================
+
+export type CursorHotkeyPreset =
+  | 'ctrl_alt_shift_u'
+  | 'ctrl_alt_u'
+  | 'ctrl_alt_f12'
+  | 'ctrl_alt_home';
+
+export interface ScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface MonitorRectInfo {
+  deviceName: string;
+  isPrimary: boolean;
+  monitor: ScreenRect;
+  work: ScreenRect;
+}
+
+export interface CursorWindowMatch {
+  hwnd: number;
+  pid: number;
+  processName: string;
+  exePath: string;
+  className: string;
+  title: string;
+  visible: boolean;
+  cloaked: boolean;
+  isChild: boolean;
+  windowRect: ScreenRect;
+  clientRect: ScreenRect | null;
+  matchKind: string;
+  score: number;
+}
+
+export interface CursorGuardConfig {
+  enabled: boolean;
+  pollIntervalMs: number;
+  autoUnlock: boolean;
+  autoUnlockDelayMs: number;
+  ignoreFullscreenForeground: boolean;
+  hotkeyEnabled: boolean;
+  hotkeyPreset: CursorHotkeyPreset | string;
+  beepOnUnlock: boolean;
+  whitelist: string[];
+}
+
+export interface CursorLockEvent {
+  id: string;
+  timestamp: string;
+  dateTime: string;
+  kind:
+    | 'detected'
+    | 'auto_unlocked'
+    | 'manual_unlocked'
+    | 'hotkey_unlocked'
+    | 'tray_unlocked'
+    | 'released'
+    | string;
+  clipRect: ScreenRect;
+  virtualRect: ScreenRect;
+  cursorX: number;
+  cursorY: number;
+  durationMs: number | null;
+  repeatCount: number;
+  unlocked: boolean;
+  skippedReason: string | null;
+  suspectProcess: string | null;
+  suspectPid: number | null;
+  suspectConfidence: 'high' | 'medium' | 'low' | 'unknown' | string;
+  foreground: CursorWindowMatch | null;
+  captureWindow: CursorWindowMatch | null;
+  underCursor: CursorWindowMatch | null;
+  matchedWindows: CursorWindowMatch[];
+  summary: string;
+}
+
+export interface CursorSnapshot {
+  sampledAt: string;
+  isClipped: boolean;
+  isFullMonitorClip: boolean;
+  clipRect: ScreenRect;
+  virtualRect: ScreenRect;
+  cursorX: number;
+  cursorY: number;
+  monitors: MonitorRectInfo[];
+  foreground: CursorWindowMatch | null;
+  captureWindow: CursorWindowMatch | null;
+  underCursor: CursorWindowMatch | null;
+  matchedWindows: CursorWindowMatch[];
+  suspectProcess: string | null;
+  suspectPid: number | null;
+  suspectConfidence: 'high' | 'medium' | 'low' | 'unknown' | string;
+}
+
+export interface CursorGuardStatus {
+  config: CursorGuardConfig;
+  running: boolean;
+  hotkeyActive: boolean;
+  hotkeyLabel: string;
+  hotkeyError: string | null;
+  isSelfElevated: boolean;
+  totalDetections: number;
+  totalUnlocks: number;
+  snapshot: CursorSnapshot;
+  events: CursorLockEvent[];
+}
+
+export interface CursorGuardTick {
+  running: boolean;
+  hotkeyActive: boolean;
+  hotkeyError: string | null;
+  totalDetections: number;
+  totalUnlocks: number;
+  snapshot: CursorSnapshot;
+  newEvent: CursorLockEvent | null;
+  updatedEvents: boolean;
+}
+
+export interface CursorBinarySuspect {
+  processName: string;
+  instanceCount: number;
+  pids: number[];
+  hasClipCursor: boolean;
+  hasWindowsHook: boolean;
+  matchedDlls: string[];
+  category: string;
+  whitelisted: boolean;
+}
+
+export interface CursorUnlockResult {
+  wasClipped: boolean;
+  unlocked: boolean;
+  stillClipped: boolean;
+  beforeRect: ScreenRect;
+  afterRect: ScreenRect;
+  virtualRect: ScreenRect;
+  suspectProcess: string | null;
+  suspectPid: number | null;
+  message: string;
+  event: CursorLockEvent | null;
+}
+
+// ==================== Bluetooth Battery & Low-Battery Guard ====================
+
+export interface BluetoothDeviceInfo {
+  id: string;
+  name: string;
+  kind: 'audio' | 'phone' | 'mouse' | 'keyboard' | 'gamepad' | 'other' | string;
+  connected: boolean;
+  batteryPercent: number | null;
+  isBle: boolean;
+  lastConnected: string | null;
+  isLow: boolean;
+  ignored: boolean;
+}
+
+export interface BluetoothGuardConfig {
+  enabled: boolean;
+  intervalSecs: number;
+  lowThresholdPct: number;
+  onlyConnected: boolean;
+  notifyWindows: boolean;
+  notifyToast: boolean;
+  ignoredIds: string[];
+}
+
+export interface BluetoothAlertEvent {
+  id: string;
+  timestamp: string;
+  deviceId: string;
+  deviceName: string;
+  batteryPercent: number;
+  thresholdPct: number;
+  connected: boolean;
+  summary: string;
+}
+
+export interface BluetoothGuardStatus {
+  config: BluetoothGuardConfig;
+  running: boolean;
+  sampledAt: string;
+  devices: BluetoothDeviceInfo[];
+  lowCount: number;
+  withBatteryCount: number;
+  events: BluetoothAlertEvent[];
+}
+
+export interface BluetoothGuardTick {
+  running: boolean;
+  sampledAt: string;
+  devices: BluetoothDeviceInfo[];
+  lowCount: number;
+  newEvents: BluetoothAlertEvent[];
+}
+
+// ==================== Continuous ICMP Ping & Traceroute ====================
+
+export interface PingProbeResult {
+  tsMs: number;
+  host: string;
+  resolvedIp: string | null;
+  ok: boolean;
+  rttMs: number | null;
+  ttl: number | null;
+  statusCode: number;
+  statusText: string;
+}
+
+export interface TraceHopInfo {
+  hop: number;
+  ip: string | null;
+  isPrivate: boolean;
+  reachedTarget: boolean;
+  sent: number;
+  received: number;
+  lossPct: number;
+  lastMs: number | null;
+  minMs: number | null;
+  avgMs: number | null;
+  maxMs: number | null;
+  jitterMs: number | null;
+}
+
+export interface TracerouteResult {
+  host: string;
+  resolvedIp: string;
+  reached: boolean;
+  cancelled: boolean;
+  elapsedMs: number;
+  hops: TraceHopInfo[];
+}
+
+// ==================== On-Demand Quick Tools ====================
+
+export interface ColorSampleResult {
+  x: number;
+  y: number;
+  r: number;
+  g: number;
+  b: number;
+  hex: string;
+  rgbCss: string;
+  hslCss: string;
+  hsvCss: string;
+  preferDarkText: boolean;
+  gridSize: number;
+  pixels: string[];
+  captureHotkeyPressed: boolean;
+  cancelKeyPressed: boolean;
+}
+
+export interface SystemFontEntry {
+  family: string;
+  isMonospace: boolean;
+  supportsCjk: boolean;
+  fontType: string;
+}
+
+export interface ClipboardActionResult {
+  ok: boolean;
+  message: string;
+  charCount: number;
 }

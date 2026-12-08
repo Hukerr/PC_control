@@ -11,6 +11,7 @@
     Network,
     Plus,
     RefreshCw,
+    Route,
     Save,
     Search,
     Send,
@@ -22,13 +23,14 @@
   import ModeToggle from '../components/ModeToggle.svelte';
   import IpMonitorPanel from '../components/panels/IpMonitorPanel.svelte';
   import NetworkExtraPanels from '../components/panels/NetworkExtraPanels.svelte';
+  import PingMonitorPanel from '../components/panels/PingMonitorPanel.svelte';
   import { api, formatApiError } from '../lib/api';
   import { appStore } from '../lib/stores/app.svelte';
   import type { HostsGroup, NetAdapterInfo, NetworkSnapshot, PortEntry } from '../lib/types';
 
   let netData = $state<NetworkSnapshot | null>(null);
   let loading = $state(false);
-  let activeTab = $state<'basic' | 'ip' | 'wifi' | 'diag' | 'traffic' | 'remote' | 'hosts' | 'ports'>('basic');
+  let activeTab = $state<'basic' | 'ip' | 'wifi' | 'diag' | 'ping' | 'traffic' | 'remote' | 'hosts' | 'ports'>('basic');
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
 
   $effect(() => {
@@ -41,6 +43,7 @@
       req === 'ip' ||
       req === 'wifi' ||
       req === 'diag' ||
+      req === 'ping' ||
       req === 'traffic' ||
       req === 'remote' ||
       req === 'hosts' ||
@@ -421,6 +424,7 @@
       { id: 'ip', label: isSimple ? 'IP 变更监控' : 'IP 实时监控与历史', icon: 'globe' },
       { id: 'wifi', label: 'Wi-Fi 密码', icon: 'key' },
       { id: 'diag', label: isSimple ? '宽带 / DNS 测速与修复' : '宽带测速 / DNS / IP / 修复', icon: 'gauge' },
+      { id: 'ping', label: isSimple ? 'Ping / 路由抖动' : '连续 Ping / Traceroute', icon: 'route' },
       { id: 'traffic', label: isSimple ? '实时网速监控' : '实时流量与连接', icon: 'act' },
       { id: 'remote', label: isSimple ? '远程桌面与远程开机' : 'RDP / 防火墙 / WOL', icon: 'shield' },
       { id: 'hosts', label: isSimple ? '网址跳转 (Hosts)' : 'Hosts 分组编辑', icon: 'file' },
@@ -437,6 +441,7 @@
         {:else if tab.icon === 'globe'}<Globe size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else if tab.icon === 'key'}<KeyRound size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else if tab.icon === 'gauge'}<Gauge size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
+        {:else if tab.icon === 'route'}<Route size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else if tab.icon === 'act'}<Activity size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else if tab.icon === 'shield'}<Shield size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else if tab.icon === 'file'}<FileText size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
@@ -464,6 +469,8 @@
         if (found) await applyDns(found, 'static', servers);
       }}
     />
+  {:else if activeTab === 'ping'}
+    <PingMonitorPanel {isSimple} adapters={netData?.adapters ?? []} />
   {:else if activeTab === 'traffic'}
     <NetworkExtraPanels mode="traffic" />
   {:else if !netData}

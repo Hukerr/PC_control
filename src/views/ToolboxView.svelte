@@ -3,6 +3,7 @@
   import {
     AppWindow,
     Box,
+    Crosshair,
     Eye,
     EyeOff,
     FileKey2,
@@ -12,6 +13,7 @@
     MousePointerClick,
     Pin,
     PinOff,
+    Pipette,
     Play,
     Plus,
     RefreshCw,
@@ -22,6 +24,8 @@
     Unlock,
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
+  import CursorGuardPanel from '../components/panels/CursorGuardPanel.svelte';
+  import QuickToolsPanel from '../components/panels/QuickToolsPanel.svelte';
   import { api, formatApiError } from '../lib/api';
   import { formatBytes } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
@@ -32,7 +36,7 @@
     WindowManagerSnapshot,
   } from '../lib/types';
 
-  type TabId = 'filelock' | 'windows' | 'external';
+  type TabId = 'filelock' | 'windows' | 'cursor' | 'utils' | 'external';
   let tab = $state<TabId>('filelock');
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
 
@@ -84,7 +88,13 @@
 
   function syncRequestedTab() {
     const req = appStore.consumeTabFor('toolbox');
-    if (req === 'filelock' || req === 'windows' || req === 'external') {
+    if (
+      req === 'filelock' ||
+      req === 'windows' ||
+      req === 'cursor' ||
+      req === 'utils' ||
+      req === 'external'
+    ) {
       tab = req;
     }
   }
@@ -237,7 +247,7 @@
   const tabMeta: { id: TabId; label: string; simpleLabel: string; desc: string }[] = [
     {
       id: 'filelock',
-      label: '文件占用解除 (File Locksmith)',
+      label: '文件占用解除',
       simpleLabel: '删不掉文件解锁',
       desc: '删除/移动文件提示“正在另一程序中打开”时，立刻找出占用进程并一键解除',
     },
@@ -246,6 +256,18 @@
       label: '窗口管理 (Win32)',
       simpleLabel: '窗口置顶与透明',
       desc: '让任意窗口置顶、半透明、居中改大小、无边框全屏、鼠标穿透或临时隐藏',
+    },
+    {
+      id: 'cursor',
+      label: '鼠标锁定抓凶与解锁',
+      simpleLabel: '鼠标被框住解锁',
+      desc: '监控并揪出把鼠标限制在小方框里的窗口/进程，支持一键解锁、全局紧急热键与潜伏窗口快查',
+    },
+    {
+      id: 'utils',
+      label: '取色 / 字体 / 剪贴板',
+      simpleLabel: '取色与字体',
+      desc: '跨多屏 11×11 物理像素放大镜取色 (HEX/RGB/HSL)、已装字体实时试打对比与剪贴板纯文本/清空',
     },
     {
       id: 'external',
@@ -260,7 +282,7 @@
   <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel p-4">
     <div>
       <h2 class="text-[16px] font-semibold text-ink">
-        {isSimple ? '实用小工具箱' : '实用工具箱（句柄 / 窗口 / 外部启动器）'}
+        {isSimple ? '实用小工具箱' : '实用工具箱（句柄 / 窗口 / 光标解锁 / 外部启动器）'}
       </h2>
       <p class="mt-0.5 text-[12.5px] text-ink-subtle">
         {tabMeta.find((t) => t.id === tab)?.desc}
@@ -297,7 +319,7 @@
       <button
         type="button"
         onclick={() => (tab = item.id)}
-        class="flex items-center gap-2 rounded-lg px-3.5 py-2 text-[13px] font-medium transition-colors cursor-pointer {tab === item.id
+        class="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer {tab === item.id
           ? 'bg-accent text-white shadow-xs'
           : 'text-ink-muted hover:bg-surface hover:text-ink'}"
       >
@@ -305,6 +327,10 @@
           <FileKey2 size={14} />
         {:else if item.id === 'windows'}
           <AppWindow size={14} />
+        {:else if item.id === 'cursor'}
+          <Crosshair size={14} />
+        {:else if item.id === 'utils'}
+          <Pipette size={14} />
         {:else}
           <Box size={14} />
         {/if}
@@ -577,7 +603,15 @@
       </div>
     </div>
 
-  <!-- TAB 3: External Green Tools Launcher -->
+  <!-- TAB 3: Cursor Clip Guard & Unlocker -->
+  {:else if tab === 'cursor'}
+    <CursorGuardPanel {isSimple} />
+
+  <!-- TAB 4: On-Demand Quick Tools (Color Picker / System Fonts / Clipboard) -->
+  {:else if tab === 'utils'}
+    <QuickToolsPanel {isSimple} />
+
+  <!-- TAB 5: External Green Tools Launcher -->
   {:else}
     <div class="rounded-xl border border-border bg-panel p-4 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">

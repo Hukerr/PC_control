@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/TAURI%20v2-RUST%201.93-d97706?style=flat-square&labelColor=0f1624" alt="Tauri v2 + Rust" />
   <img src="https://img.shields.io/badge/UI-SVELTE%205%20%C2%B7%20TS-6d5dfc?style=flat-square&labelColor=0f1624" alt="Svelte 5 + TypeScript" />
   <img src="https://img.shields.io/badge/TRAY-~0.95%20MB%20WS-0ea5e9?style=flat-square&labelColor=0f1624" alt="Tray ~0.95 MB" />
-  <img src="https://img.shields.io/badge/TESTS-88%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="88 Unit Tests Passed" />
+  <img src="https://img.shields.io/badge/TESTS-104%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="104 Unit Tests Passed" />
   <a href="https://github.com/Hukerr/windeck/releases"><img src="https://img.shields.io/github/downloads/Hukerr/windeck/total?style=flat-square&label=DOWNLOADS&color=475569&labelColor=0f1624" alt="Total Downloads" /></a>
 </p>
 
@@ -124,7 +124,7 @@
 
 ## 功能矩阵
 
-全应用划分为 **14 个按需懒加载路由（A–M + 设置）、65+ 真实可用子功能**，按 `Ctrl + K` 可随时全局模糊搜索直达。
+全应用划分为 **14 个按需懒加载路由（A–M + 设置）、70+ 真实可用子功能**，按 `Ctrl + K` 可随时全局模糊搜索直达。
 
 | 分组 | 模块 | 代号 | 核心能力摘要 |
 | --- | --- | :---: | --- |
@@ -133,11 +133,11 @@
 | | **电源与休眠唤醒** | `B` | 电源方案与卓越性能解锁、AC 超时 / 休眠 / 快速启动、单设备唤醒防误触、临时防休眠（咖啡因）、Win11 **EcoQoS** 效率模式 |
 | | **定时开关机与唤醒** | `C` | 倒计时电源动作、一键直进 UEFI BIOS、周期托管任务（进程白名单顺延）、S3/S4 定时唤醒、**NTP 校时与延迟探测** |
 | **系统管理** | **服务与计划任务** | `D` | 原生 SCM 服务枚举、微软核心服务硬锁隔离、启动类型切换快照回滚、第三方驻留更新任务集中管理 |
-| | **网络与远程连接** | `E` | **双通道 IP 变更监控**、**4 路并发一键宽带测速**、DNS 测速与切换、Hosts 分组、Wi-Fi 密码查看、实时流量/端口查杀、RDP & WOL |
-| | **显示、声音与自检** | `F` | 2D 多屏分布图、原生屏幕标识浮层、**CCD 多屏布局存档（15s 防黑屏）**、DDC/CI 硬件亮度、WASAPI 应用混音、坏点/键盘测试 |
+| | **网络与远程连接** | `E` | **双通道 IP 变更监控**、**4 路并发一键宽带测速**、**原生 ICMP 连续 Ping / 路由抖动图**、DNS 测速与切换、Hosts 分组、Wi-Fi 密码查看、实时流量/端口查杀、RDP & WOL |
+| | **显示、声音与自检** | `F` | 2D 多屏分布图、原生屏幕标识浮层、**CCD 多屏布局存档（15s 防黑屏）**、DDC/CI 硬件亮度、WASAPI **单应用混音与输出路由**、**蓝牙外设电量与低电量提醒**、坏点/键盘测试 |
 | | **软件、驱动与组件** | `K` | WinGet 批量升级 / 搜索安装 / JSON 装机迁移、**Win11 预装 UWP 分级精简**、DriverStore 旧驱动清理与一键备份、运行库检测 |
 | **进阶调优** | **硬件、磁盘与清理** | `L` | **CPU 防卡顿守护 & 卡顿真凶诊断**、**Cargo 并发核数**、**连续内存守护**、免管理员 NVMe SMART IOCTL & TRIM、大文件分析、缓存清理 |
-| | **实用工具箱** | `M` | 文件占用解锁（File Locksmith / Restart Manager）、窗口置顶/透明/无边框/穿透、外部绿色工具收录、桌面深链快捷方式 |
+| | **实用工具箱** | `M` | 文件占用解锁（File Locksmith）、窗口置顶/透明/无边框/穿透、**鼠标锁定抓凶与解锁 (`ClipCursor` + 全局热键)**、**屏幕取色器 / 系统字体预览 / 剪贴板急救**、外部绿色工具收录 |
 | | **系统偏好与修复** | `H` | **DISM / SFC / WinSxS 一键修复**、图标缓存与更新重置、全量环境变量 & PATH 去重、右键菜单软禁用、HAGS/MPO/WSL2 `.wslconfig` |
 | | **安全与更新策略** | `G` | UAC 等级、暂停更新与防重启、**Defender 编译白名单（一键发现开发目录）**、AI / Copilot / Recall / 广告去噪、流氓证书拦截 |
 | **安全底座** | **审计、回滚与蓝屏** | `J` | SQLite WAL 全量操作审计与**一键回滚**、系统还原点创建、**BSOD Minidump 与事件日志中文停机码解读** |
@@ -158,7 +158,7 @@
 <br />
 
 - **零监听端口 & 零静默外联**：无内嵌后台 HTTP 监听；`auto_check_updates` 与 `ip_guard` 默认关闭，所有外网动作（公网 IP、测速、NTP、更新检查）严格 Opt-In，固定 HTTPS-443 域名白名单防 SSRF。
-- **零任意 Shell 透传**：全部变更经由 `100` 个强类型 IPC、`89` 个 `ActionHandler`、`39` 个 `ElevatedCommand` 白名单分发，按 `read → diff → snapshot → apply → audit` 管线落盘 SQLite WAL。
+- **零任意 Shell 透传**：全部变更经由 `117` 个强类型 IPC、`91` 个 `ActionHandler`、`39` 个 `ElevatedCommand` 白名单分发，按 `read → diff → snapshot → apply → audit` 管线落盘 SQLite WAL。
 - **按需 UAC 短时提权通道**：无头 `--elevated-worker` + 受 SDDL / 父 PID 校验 / 一次性焚毁令牌 / 常量时间比较（`subtle`）保护的本地命名管道，后台守护线程**绝不静默弹出 UAC**。
 - **多层只读与硬锁保护**：关键内核进程、微软核心服务、活动驱动、系统核心 UWP、微信/QQ 聊天记录、Ollama / LM Studio 模型权重、WSL `.vhdx` 虚拟磁盘、整盘根目录 Defender 排除均设防误删硬锁。
 
@@ -176,12 +176,12 @@
 
 ## 下载与快速上手
 
-前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.10`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
+前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.11`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
 
-| 分发包 | 说明 | 体积 (`v0.1.10`) | 推荐人群 |
+| 分发包 | 说明 | 体积 (`v0.1.11`) | 推荐人群 |
 | --- | --- | ---: | --- |
-| **`WinDeck-0.1.10-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `8.53 MB` | 首次安装 / 常规桌面用户 |
-| **`WinDeck-0.1.10-x64-portable.exe`** | 单文件便携版（支持应用内 SHA-256 校验自更新） | `14.96 MB` | 便携绿软 / 固定任务栏用户 |
+| **`WinDeck-0.1.11-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `9.94 MB` | 首次安装 / 常规桌面用户 |
+| **`WinDeck-0.1.11-x64-portable.exe`** | 单文件便携版（支持应用内 SHA-256 校验自更新） | `16.88 MB` | 便携绿软 / 固定任务栏用户 |
 | **`SHA256SUMS.txt`** | 上述构建产物的 SHA-256 校验清单 | `193 B` | 完整性校验 |
 
 ### 命令行快捷启动与深链
@@ -193,8 +193,10 @@ windeck.exe --minimized
 # 深链直达任意模块或子标签（支持在「实用工具箱」一键生成桌面快捷方式）
 windeck.exe --open hardware:cpu      # 直达 CPU 防卡顿与卡顿诊断
 windeck.exe --open hardware:memory   # 直达连续内存守护
-windeck.exe --open display           # 直达多屏布局存档
-windeck.exe --open network:speed     # 直达一键宽带测速
+windeck.exe --open display:bluetooth # 直达蓝牙外设电量与低电量提醒
+windeck.exe --open network:ping      # 直达连续 Ping 与路由抖动图
+windeck.exe --open toolbox:cursor    # 直达鼠标锁定抓凶与解锁
+windeck.exe --open toolbox:utils     # 直达屏幕取色器与字体预览
 windeck.exe --open security:defender # 直达 Defender 编译白名单
 ```
 
@@ -213,7 +215,7 @@ pnpm install
 # 2. 启动热重载桌面开发模式
 pnpm tauri dev
 
-# 3. 质量门禁（类型检查 + 前端构建 + 88 项 Rust 单元测试）
+# 3. 质量门禁（类型检查 + 前端构建 + 104 项 Rust 单元测试）
 pnpm check
 pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -241,13 +243,17 @@ src/                              # Svelte 5 前端（按路由动态 import() �
 └── views/                        # 14 个按需拆分主视图
 src-tauri/src/
 ├── main.rs                       # 最先拦截 --elevated-worker，无头模式零 WebView2 初始化
-├── lib.rs                        # Tauri 入口、单实例深链转发、100 个 IPC 命令与事件桥接
+├── lib.rs                        # Tauri 入口、单实例深链转发、117 个 IPC 命令与事件桥接
 ├── tray.rs                       # 纯 Rust 托盘菜单、精简 WebView2 参数、关窗销毁与退出还原
 ├── elevation/                    # 按需 UAC 提权通道（SDDL + 父 PID + 焚毁令牌 + 常量时间校验）
 └── core/                         # 零 tauri::* 依赖的纯 Rust 核心层
     ├── engine.rs / store.rs      # 统一 ActionEngine 与 SQLite WAL 快照/审计存储
-    ├── actions/                  # 89 项白名单 ActionHandler 注册表
+    ├── actions/                  # 91 项白名单 ActionHandler 注册表
     ├── cpu_guard.rs              # ProBalance CPU 防卡顿守护、NtQuerySystemInformation 诊断、Cargo 核数
+    ├── cursor_guard.rs           # ClipCursor 鼠标锁定抓凶、RegisterHotKey 急救热键与潜伏窗口快查
+    ├── bluetooth.rs              # CfgMgr32 蓝牙外设电量读取与低电量气泡提醒守护
+    ├── ping_trace.rs             # iphlpapi 原生 ICMP 连续 Ping 与逐跳 Traceroute
+    ├── quick_tools.rs            # PMv2 屏幕取色器、GDI 系统字体预览与剪贴板急救
     ├── mem_guard.rs              # 连续内存守护（抗抖动 + 冷却 + 静默深度释放策略）
     ├── ip_guard.rs               # 双通道隔离公网 IP 监控（零跨区回退 + GBK 解码）
     ├── float_ball.rs             # 纯 Rust Win32 分层毛玻璃桌面悬浮球（PER_MONITOR_AWARE_V2）

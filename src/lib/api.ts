@@ -14,11 +14,21 @@ import type {
   AppCacheItem,
   AppSettings,
   AuditEntry,
+  BluetoothGuardConfig,
+  BluetoothGuardStatus,
   CargoJobsStatus,
+  ClipboardActionResult,
+  ColorSampleResult,
   ContextMenuItem,
   CpuGuardConfig,
   CpuGuardStatus,
   CrashLogSnapshot,
+  CursorBinarySuspect,
+  CursorGuardConfig,
+  CursorGuardStatus,
+  CursorSnapshot,
+  CursorUnlockResult,
+  CursorWindowMatch,
   DashboardExtra,
   DefenderInfo,
   DisallowedCertInfo,
@@ -50,6 +60,7 @@ import type {
   NativeToolId,
   NetworkSnapshot,
   NtpProbeResult,
+  PingProbeResult,
   PowerStateSnapshot,
   PublicIpInfo,
   RecommendedDefenderExclusion,
@@ -61,8 +72,10 @@ import type {
   SpeedTestResult,
   StartupInventory,
   StutterDiagnosisSnapshot,
+  SystemFontEntry,
   SystemOverview,
   TimeSyncSnapshot,
+  TracerouteResult,
   TrafficSample,
   TweaksSnapshot,
   UpdateCheckResult,
@@ -391,6 +404,53 @@ export const api = {
     invoke<RecommendedDefenderExclusion[]>('list_recommended_defender_exclusions', {
       existingPaths,
     }),
+  getCursorGuardStatus: () => invoke<CursorGuardStatus>('get_cursor_guard_status'),
+  saveCursorGuardConfig: (config: CursorGuardConfig) =>
+    invoke<CursorGuardStatus>('save_cursor_guard_config', { config }),
+  unlockCursorNow: () => invoke<CursorUnlockResult>('unlock_cursor_now'),
+  inspectCursorNow: () => invoke<CursorSnapshot>('inspect_cursor_now'),
+  scanWindowsBySize: (
+    targetW: number,
+    targetH: number,
+    tolerance = 40,
+    includeHidden = true,
+  ) =>
+    invoke<CursorWindowMatch[]>('scan_windows_by_size', {
+      targetW,
+      targetH,
+      tolerance,
+      includeHidden,
+    }),
+  scanCursorSuspectProcesses: () =>
+    invoke<CursorBinarySuspect[]>('scan_cursor_suspect_processes'),
+  clearCursorGuardEvents: () => invoke<void>('clear_cursor_guard_events'),
+  getBluetoothStatus: () => invoke<BluetoothGuardStatus>('get_bluetooth_status'),
+  refreshBluetoothDevices: (emitAlerts = false) =>
+    invoke<BluetoothGuardStatus>('refresh_bluetooth_devices', { emitAlerts }),
+  saveBluetoothConfig: (config: BluetoothGuardConfig) =>
+    invoke<BluetoothGuardStatus>('save_bluetooth_config', { config }),
+  clearBluetoothEvents: () => invoke<void>('clear_bluetooth_events'),
+  probeIcmpPing: (host: string, timeoutMs = 1500) =>
+    invoke<PingProbeResult>('probe_icmp_ping', { host, timeoutMs }),
+  runIcmpTraceroute: (host: string, maxHops = 20, timeoutMs = 1000, probesPerHop = 3) =>
+    invoke<TracerouteResult>('run_icmp_traceroute', {
+      host,
+      maxHops,
+      timeoutMs,
+      probesPerHop,
+    }),
+  cancelIcmpTraceroute: () => invoke<void>('cancel_icmp_traceroute'),
+  sampleCursorColor: (gridRadius = 5) =>
+    invoke<ColorSampleResult>('sample_cursor_color', { gridRadius }),
+  listSystemFonts: (force = false) =>
+    cachedInvoke(
+      'quicktools:fonts',
+      TTL_LONG,
+      () => invoke<SystemFontEntry[]>('list_system_fonts'),
+      force,
+    ),
+  clipboardQuickAction: (mode: 'plain' | 'clear') =>
+    invoke<ClipboardActionResult>('clipboard_quick_action', { mode }),
   restartAsAdmin: (openRoute?: string | null) =>
     invoke<string>('restart_as_admin', { openRoute: openRoute ?? null }),
   minimizeToTrayOnly: () => {

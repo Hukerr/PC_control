@@ -1133,6 +1133,14 @@ pub struct AudioAppSession {
     pub volume_pct: u32,
     pub muted: bool,
     pub is_system_sounds: bool,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub routed_device_id: Option<String>,
+    #[serde(default)]
+    pub is_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1145,6 +1153,8 @@ pub struct DisplayAudioSnapshot {
     pub audio_outputs: Vec<AudioDeviceInfo>,
     pub audio_inputs: Vec<AudioDeviceInfo>,
     pub app_sessions: Vec<AudioAppSession>,
+    #[serde(default)]
+    pub app_routing_supported: bool,
 }
 
 // ==================== Module H: System Tweaks & WSL2 ====================
@@ -2998,4 +3008,459 @@ pub struct RecommendedDefenderExclusion {
     pub desc: String,
     pub path: String,
     pub already_excluded: bool,
+}
+
+// ==================== Cursor Clip Guard & Unlocker ====================
+
+fn default_cursor_poll_ms() -> u32 {
+    150
+}
+
+fn default_cursor_unlock_delay_ms() -> u32 {
+    400
+}
+
+fn default_cursor_hotkey_preset() -> String {
+    "ctrl_alt_shift_u".into()
+}
+
+fn default_repeat_one() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenRect {
+    #[serde(default)]
+    pub left: i32,
+    #[serde(default)]
+    pub top: i32,
+    #[serde(default)]
+    pub right: i32,
+    #[serde(default)]
+    pub bottom: i32,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
+}
+
+impl ScreenRect {
+    pub fn from_ltrb(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+            width: right.saturating_sub(left),
+            height: bottom.saturating_sub(top),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorRectInfo {
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub is_primary: bool,
+    #[serde(default)]
+    pub monitor: ScreenRect,
+    #[serde(default)]
+    pub work: ScreenRect,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorWindowMatch {
+    #[serde(default)]
+    pub hwnd: i64,
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub process_name: String,
+    #[serde(default)]
+    pub exe_path: String,
+    #[serde(default)]
+    pub class_name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub visible: bool,
+    #[serde(default)]
+    pub cloaked: bool,
+    #[serde(default)]
+    pub is_child: bool,
+    #[serde(default)]
+    pub window_rect: ScreenRect,
+    #[serde(default)]
+    pub client_rect: Option<ScreenRect>,
+    /// "foreground" | "capture" | "under_cursor" | "exact_rect" | "exact_client"
+    /// | "near_rect" | "near_client" | "same_size" | "contains_clip" | "child_exact" | "size_scan"
+    #[serde(default)]
+    pub match_kind: String,
+    #[serde(default)]
+    pub score: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorGuardConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_cursor_poll_ms")]
+    pub poll_interval_ms: u32,
+    #[serde(default)]
+    pub auto_unlock: bool,
+    #[serde(default = "default_cursor_unlock_delay_ms")]
+    pub auto_unlock_delay_ms: u32,
+    #[serde(default = "default_true")]
+    pub ignore_fullscreen_foreground: bool,
+    #[serde(default)]
+    pub hotkey_enabled: bool,
+    /// "ctrl_alt_shift_u" | "ctrl_alt_u" | "ctrl_alt_f12" | "ctrl_alt_home"
+    #[serde(default = "default_cursor_hotkey_preset")]
+    pub hotkey_preset: String,
+    #[serde(default)]
+    pub beep_on_unlock: bool,
+    #[serde(default)]
+    pub whitelist: Vec<String>,
+}
+
+impl Default for CursorGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            poll_interval_ms: default_cursor_poll_ms(),
+            auto_unlock: false,
+            auto_unlock_delay_ms: default_cursor_unlock_delay_ms(),
+            ignore_fullscreen_foreground: true,
+            hotkey_enabled: false,
+            hotkey_preset: default_cursor_hotkey_preset(),
+            beep_on_unlock: false,
+            whitelist: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorLockEvent {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub date_time: String,
+    /// "detected" | "auto_unlocked" | "manual_unlocked" | "hotkey_unlocked" | "tray_unlocked" | "released"
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub clip_rect: ScreenRect,
+    #[serde(default)]
+    pub virtual_rect: ScreenRect,
+    #[serde(default)]
+    pub cursor_x: i32,
+    #[serde(default)]
+    pub cursor_y: i32,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default = "default_repeat_one")]
+    pub repeat_count: u32,
+    #[serde(default)]
+    pub unlocked: bool,
+    #[serde(default)]
+    pub skipped_reason: Option<String>,
+    #[serde(default)]
+    pub suspect_process: Option<String>,
+    #[serde(default)]
+    pub suspect_pid: Option<u32>,
+    /// "high" | "medium" | "low" | "unknown"
+    #[serde(default)]
+    pub suspect_confidence: String,
+    #[serde(default)]
+    pub foreground: Option<CursorWindowMatch>,
+    #[serde(default)]
+    pub capture_window: Option<CursorWindowMatch>,
+    #[serde(default)]
+    pub under_cursor: Option<CursorWindowMatch>,
+    #[serde(default)]
+    pub matched_windows: Vec<CursorWindowMatch>,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorSnapshot {
+    #[serde(default)]
+    pub sampled_at: String,
+    #[serde(default)]
+    pub is_clipped: bool,
+    #[serde(default)]
+    pub is_full_monitor_clip: bool,
+    #[serde(default)]
+    pub clip_rect: ScreenRect,
+    #[serde(default)]
+    pub virtual_rect: ScreenRect,
+    #[serde(default)]
+    pub cursor_x: i32,
+    #[serde(default)]
+    pub cursor_y: i32,
+    #[serde(default)]
+    pub monitors: Vec<MonitorRectInfo>,
+    #[serde(default)]
+    pub foreground: Option<CursorWindowMatch>,
+    #[serde(default)]
+    pub capture_window: Option<CursorWindowMatch>,
+    #[serde(default)]
+    pub under_cursor: Option<CursorWindowMatch>,
+    #[serde(default)]
+    pub matched_windows: Vec<CursorWindowMatch>,
+    #[serde(default)]
+    pub suspect_process: Option<String>,
+    #[serde(default)]
+    pub suspect_pid: Option<u32>,
+    #[serde(default)]
+    pub suspect_confidence: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorGuardStatus {
+    pub config: CursorGuardConfig,
+    pub running: bool,
+    pub hotkey_active: bool,
+    pub hotkey_label: String,
+    pub hotkey_error: Option<String>,
+    pub is_self_elevated: bool,
+    pub total_detections: u64,
+    pub total_unlocks: u64,
+    pub snapshot: CursorSnapshot,
+    pub events: Vec<CursorLockEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorGuardTick {
+    pub running: bool,
+    pub hotkey_active: bool,
+    pub hotkey_error: Option<String>,
+    pub total_detections: u64,
+    pub total_unlocks: u64,
+    pub snapshot: CursorSnapshot,
+    pub new_event: Option<CursorLockEvent>,
+    pub updated_events: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorBinarySuspect {
+    pub process_name: String,
+    pub instance_count: u32,
+    pub pids: Vec<u32>,
+    pub has_clip_cursor: bool,
+    pub has_windows_hook: bool,
+    pub matched_dlls: Vec<String>,
+    pub category: String,
+    pub whitelisted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorUnlockResult {
+    pub was_clipped: bool,
+    pub unlocked: bool,
+    pub still_clipped: bool,
+    pub before_rect: ScreenRect,
+    pub after_rect: ScreenRect,
+    pub virtual_rect: ScreenRect,
+    pub suspect_process: Option<String>,
+    pub suspect_pid: Option<u32>,
+    pub message: String,
+    pub event: Option<CursorLockEvent>,
+}
+
+// ==================== Bluetooth Battery & Low-Battery Guard ====================
+
+fn default_bt_interval_secs() -> u32 {
+    180
+}
+
+fn default_bt_threshold() -> u32 {
+    20
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothDeviceInfo {
+    pub id: String,
+    pub name: String,
+    /// "audio" | "phone" | "mouse" | "keyboard" | "gamepad" | "other"
+    pub kind: String,
+    pub connected: bool,
+    pub battery_percent: Option<u8>,
+    pub is_ble: bool,
+    pub last_connected: Option<String>,
+    pub is_low: bool,
+    pub ignored: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothGuardConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_bt_interval_secs")]
+    pub interval_secs: u32,
+    #[serde(default = "default_bt_threshold")]
+    pub low_threshold_pct: u32,
+    #[serde(default = "default_true")]
+    pub only_connected: bool,
+    #[serde(default = "default_true")]
+    pub notify_windows: bool,
+    #[serde(default = "default_true")]
+    pub notify_toast: bool,
+    #[serde(default)]
+    pub ignored_ids: Vec<String>,
+}
+
+impl Default for BluetoothGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: default_bt_interval_secs(),
+            low_threshold_pct: default_bt_threshold(),
+            only_connected: true,
+            notify_windows: true,
+            notify_toast: true,
+            ignored_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothAlertEvent {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub battery_percent: u8,
+    #[serde(default)]
+    pub threshold_pct: u32,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothGuardStatus {
+    pub config: BluetoothGuardConfig,
+    pub running: bool,
+    pub sampled_at: String,
+    pub devices: Vec<BluetoothDeviceInfo>,
+    pub low_count: usize,
+    pub with_battery_count: usize,
+    pub events: Vec<BluetoothAlertEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothGuardTick {
+    pub running: bool,
+    pub sampled_at: String,
+    pub devices: Vec<BluetoothDeviceInfo>,
+    pub low_count: usize,
+    pub new_events: Vec<BluetoothAlertEvent>,
+}
+
+// ==================== Continuous ICMP Ping & Traceroute ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PingProbeResult {
+    pub ts_ms: u64,
+    pub host: String,
+    pub resolved_ip: Option<String>,
+    pub ok: bool,
+    pub rtt_ms: Option<f64>,
+    pub ttl: Option<u8>,
+    pub status_code: u32,
+    pub status_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceHopInfo {
+    pub hop: u8,
+    pub ip: Option<String>,
+    pub is_private: bool,
+    pub reached_target: bool,
+    pub sent: u32,
+    pub received: u32,
+    pub loss_pct: f64,
+    pub last_ms: Option<f64>,
+    pub min_ms: Option<f64>,
+    pub avg_ms: Option<f64>,
+    pub max_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TracerouteResult {
+    pub host: String,
+    pub resolved_ip: String,
+    pub reached: bool,
+    pub cancelled: bool,
+    pub elapsed_ms: u64,
+    pub hops: Vec<TraceHopInfo>,
+}
+
+// ==================== On-Demand Quick Tools (Color Picker / Fonts / Clipboard) ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorSampleResult {
+    pub x: i32,
+    pub y: i32,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub hex: String,
+    pub rgb_css: String,
+    pub hsl_css: String,
+    pub hsv_css: String,
+    pub prefer_dark_text: bool,
+    pub grid_size: u32,
+    pub pixels: Vec<String>,
+    pub capture_hotkey_pressed: bool,
+    pub cancel_key_pressed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemFontEntry {
+    pub family: String,
+    pub is_monospace: bool,
+    pub supports_cjk: bool,
+    /// "TrueType" | "OpenType" | "Raster" | "Vector"
+    pub font_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardActionResult {
+    pub ok: bool,
+    pub message: String,
+    pub char_count: usize,
 }

@@ -328,7 +328,7 @@ export interface PaletteItem {
   tab?: string;
   externalToolId?: string;
   nativeTool?: NativeToolId;
-  action?: 'awake_off' | 'awake_sys' | 'awake_disp' | 'unlock_uac' | 'lock_uac' | 'ping_uac' | 'tray_only' | 'theme_toggle' | 'ui_mode_toggle';
+  action?: 'awake_off' | 'awake_sys' | 'awake_disp' | 'unlock_uac' | 'lock_uac' | 'ping_uac' | 'unlock_cursor' | 'tray_only' | 'theme_toggle' | 'ui_mode_toggle';
 }
 
 export interface SubToolShortcut {
@@ -348,6 +348,9 @@ export const SUB_TOOL_SHORTCUTS: SubToolShortcut[] = [
   { id: 'sub:wifi', route: 'network', tab: 'wifi', label: '已存 Wi-Fi 密码查看', desc: '一键查看本机连过的 Wi-Fi 名称与明文密码', keywords: ['wifi', '密码', '无线', 'wlan', '热点'] },
   { id: 'sub:diag', route: 'network', tab: 'diag', label: 'DNS 测速与断网修复', desc: '并发测常用 DNS 延迟、查公网 IP、DHCP 续约与重置网络', keywords: ['dns', '测速', '公网ip', 'ip', 'winsock', 'dhcp', '断网修复'] },
   { id: 'sub:traffic', route: 'network', tab: 'traffic', label: '实时流量与连接监控', desc: '仅开页时采样的网卡上下行速率折线与 TCP 活动连接', keywords: ['流量', '网速', '监控', '连接', 'tcp', '折线'] },
+  { id: 'sub:ping', route: 'network', tab: 'ping', label: '连续 Ping 与路由抖动图', desc: '原生 ICMP 实时延迟/抖动/丢包曲线与逐跳 Traceroute（仅开页手动触发）', keywords: ['ping', 'icmp', '抖动', 'jitter', '丢包', '路由追踪', 'traceroute', 'tracert', '延迟', '跳ping'] },
+  { id: 'sub:bluetooth', route: 'display', tab: 'bluetooth', label: '蓝牙外设电量与低电量提醒', desc: '免驱动读取蓝牙耳机/键鼠/手柄/手机电量，支持后台低电量气泡提醒', keywords: ['蓝牙', 'bluetooth', '电量', '电池', '低电量', '提醒', '耳机', '手柄', '鼠标'] },
+  { id: 'sub:audioroute', route: 'display', tab: 'main', label: '单应用音频输出路由', desc: '将浏览器/游戏/音乐等单个程序独立切到耳机或音箱（支持一键恢复默认）', keywords: ['音频路由', '耳机', '音箱', '分流', 'eartrumpet', '单应用', '声音', '输出设备'] },
   { id: 'sub:screen_test', route: 'display', tab: 'screentest', label: '屏幕坏点 / 漏光检测', desc: '全屏纯色、灰阶与网格图案快速检查显示器', keywords: ['坏点', '漏光', '屏幕', '检测', '色阶', '纯色'] },
   { id: 'sub:kbd_test', route: 'display', tab: 'keyboard', label: '键盘按键触发测试', desc: '区分左右 Shift/Ctrl/Alt/Win 与小键盘的交互式按键检测', keywords: ['键盘', '按键', '测试', '无冲', '外设'] },
   { id: 'sub:winget', route: 'software', tab: 'apps', label: 'WinGet 软件升级与装机迁移', desc: '一键批量升级、搜索安装、导出/导入 JSON 软件清单', keywords: ['winget', '软件', '升级', '导出', '迁移', '装机', '商店', '卸载'] },
@@ -363,6 +366,8 @@ export const SUB_TOOL_SHORTCUTS: SubToolShortcut[] = [
   { id: 'sub:defender', route: 'security', tab: 'defender', label: 'Defender 编译目录白名单', desc: '一键添加 .cargo / .rustup / pnpm 等开发目录排除项，减轻杀毒扫盘卡顿', keywords: ['defender', '杀毒', '白名单', '排除目录', 'msmpeng', '编译', 'cargo'] },
   { id: 'sub:filelock', route: 'toolbox', tab: 'filelock', label: '文件占用解除 (File Locksmith)', desc: '删文件提示“正在使用”时，秒查占用进程并一键解锁', keywords: ['占用', '解锁', '删不掉', 'locksmith', '文件锁'] },
   { id: 'sub:windows', route: 'toolbox', tab: 'windows', label: '窗口置顶与透明度管理', desc: '一键置顶、调透明、居中改尺寸、无边框全屏、鼠标穿透与隐藏', keywords: ['窗口', '置顶', '透明', '无边框', '穿透', '隐藏'] },
+  { id: 'sub:cursor', route: 'toolbox', tab: 'cursor', label: '鼠标锁定抓凶与解锁 (ClipCursor)', desc: '后台蹲守抓出把鼠标框在小范围的进程/窗口，支持全局紧急热键、自动解锁与尺寸快查', keywords: ['鼠标', '光标', '锁定', '框住', '范围', '限制', 'clipcursor', '解锁', '1280', '720', '抓凶', '指针'] },
+  { id: 'sub:quicktools', route: 'toolbox', tab: 'utils', label: '屏幕取色器、字体预览与剪贴板', desc: '11×11 物理像素放大镜取色 (HEX/RGB/HSL)、已装字体实时试打与剪贴板纯文本/清空', keywords: ['取色', '颜色', '吸管', 'color', 'hex', 'rgb', 'hsl', '字体', 'font', '预览', '剪贴板', '纯文本', '小工具'] },
   { id: 'sub:exttools', route: 'toolbox', tab: 'external', label: '外部绿色工具箱', desc: '收录 CPU-Z / Everything 等本机便携 exe，零体积膨胀', keywords: ['绿色', '便携', '工具', 'exe', '启动器', 'cpuz'] },
   { id: 'sub:repair', route: 'system', tab: 'repair', label: '系统健康与一键修复 (SFC/DISM)', desc: 'DISM 映像修复、SFC 文件校验、WinSxS 清理、重建白纸图标缓存与更新重置', keywords: ['修复', 'sfc', 'dism', 'winsxs', '图标', '白纸', '缩略图', '更新卡死'] },
   { id: 'sub:env', route: 'system', tab: 'env', label: '全量环境变量编辑器', desc: '管理全部用户/系统环境变量与专用 PATH 可视化编辑', keywords: ['环境变量', 'env', 'path', 'java_home', '导出'] },
@@ -444,6 +449,15 @@ export const PALETTE_ITEMS: PaletteItem[] = [
     keywords: ['锁定', '退出管理员', 'lock', 'uac'],
     badge: '安全',
     action: 'lock_uac',
+  },
+  {
+    id: 'act:unlock_cursor',
+    category: '快捷操作',
+    title: '立即解除鼠标范围锁定 (ClipCursor)',
+    subtitle: '先记录当前嫌疑窗口快照，再调用 ClipCursor(NULL) 恢复完整多屏虚拟桌面',
+    keywords: ['鼠标', '光标', '解锁', '锁定', '框住', 'clipcursor', '限制', '范围'],
+    badge: '急救',
+    action: 'unlock_cursor',
   },
   {
     id: 'act:tray_only',

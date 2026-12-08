@@ -11,7 +11,9 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use crate::core::actions::ElevatedExecutor;
+use crate::core::bluetooth::BluetoothGuard;
 use crate::core::cpu_guard::CpuGuard;
+use crate::core::cursor_guard::CursorGuard;
 use crate::core::engine::ActionEngine;
 use crate::core::error::{AppError, AppResult};
 use crate::core::float_ball::{FloatBallEvent, FloatBallManager};
@@ -20,12 +22,15 @@ use crate::core::mem_guard::MemoryGuard;
 use crate::core::store::Store;
 use crate::core::system_info;
 use crate::core::types::{
-    ActionPreview, ActionResult, ActionSpec, AppSettings, AuditEntry, CargoJobsStatus,
-    CpuGuardConfig, CpuGuardStatus, DashboardExtra, DefenderInfo, DisplayAudioSnapshot,
-    ElevatedCommand, ElevationStatus, FloatBallConfig, FloatBallStatus, IpGuardConfig,
-    IpGuardStatus, MemoryGuardConfig, MemoryGuardStatus, NativeToolId, NetworkSnapshot,
-    PowerStateSnapshot, RecommendedDefenderExclusion, ScheduleStateSnapshot, SecuritySnapshot,
-    ServicesSnapshot, StartupInventory, StutterDiagnosisSnapshot, SystemOverview, TweaksSnapshot,
+    ActionPreview, ActionResult, ActionSpec, AppSettings, AuditEntry, BluetoothGuardConfig,
+    BluetoothGuardStatus, CargoJobsStatus, ClipboardActionResult, ColorSampleResult,
+    CpuGuardConfig, CpuGuardStatus, CursorBinarySuspect, CursorGuardConfig, CursorGuardStatus,
+    CursorSnapshot, CursorUnlockResult, CursorWindowMatch, DashboardExtra, DefenderInfo,
+    DisplayAudioSnapshot, ElevatedCommand, ElevationStatus, FloatBallConfig, FloatBallStatus,
+    IpGuardConfig, IpGuardStatus, MemoryGuardConfig, MemoryGuardStatus, NativeToolId,
+    NetworkSnapshot, PingProbeResult, PowerStateSnapshot, RecommendedDefenderExclusion,
+    ScheduleStateSnapshot, SecuritySnapshot, ServicesSnapshot, StartupInventory,
+    StutterDiagnosisSnapshot, SystemFontEntry, SystemOverview, TracerouteResult, TweaksSnapshot,
 };
 use crate::core::win_util;
 use crate::elevation::client::ElevationManager;
@@ -36,6 +41,8 @@ pub struct AppState {
     pub elevation: Arc<ElevationManager>,
     pub mem_guard: Arc<MemoryGuard>,
     pub cpu_guard: Arc<CpuGuard>,
+    pub cursor_guard: Arc<CursorGuard>,
+    pub bt_guard: Arc<BluetoothGuard>,
     pub ip_guard: Arc<IpGuard>,
     pub float_ball: Arc<FloatBallManager>,
     pub health_runner: Arc<crate::core::specs::HealthCheckRunner>,
@@ -1080,6 +1087,170 @@ fn list_recommended_defender_exclusions(
 }
 
 #[tauri::command]
+async fn get_cursor_guard_status(state: State<'_, AppState>) -> AppResult<CursorGuardStatus> {
+    let cg = state.cursor_guard.clone();
+    tauri::async_runtime::spawn_blocking(move || cg.status())
+        .await
+        .map_err(|e| AppError::System(format!("读取鼠标锁定监控状态失败: {e}")))
+}
+
+#[tauri::command]
+async fn save_cursor_guard_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: CursorGuardConfig,
+) -> AppResult<CursorGuardStatus> {
+    let cg = state.cursor_guard.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || cg.update_config(config))
+        .await
+        .map_err(|e| AppError::System(format!("保存鼠标锁定监控配置失败: {e}")))??;
+    if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
+        handles.sync_cursor_guard(status.config.enabled);
+    }
+    if app.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+        let _ = app.emit("windeck://cursor-config", &status.config);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn unlock_cursor_now(state: State<'_, AppState>) -> AppResult<CursorUnlockResult> {
+    let cg = state.cursor_guard.clone();
+    tauri::async_runtime::spawn_blocking(move || cg.unlock_now("manual"))
+        .await
+        .map_err(|e| AppError::System(format!("解除鼠标锁定失败: {e}")))
+}
+
+#[tauri::command]
+async fn inspect_cursor_now(state: State<'_, AppState>) -> AppResult<CursorSnapshot> {
+    let cg = state.cursor_guard.clone();
+    tauri::async_runtime::spawn_blocking(move || cg.inspect_now())
+        .await
+        .map_err(|e| AppError::System(format!("读取光标限制快照失败: {e}")))
+}
+
+#[tauri::command]
+async fn scan_windows_by_size(
+    state: State<'_, AppState>,
+    target_w: i32,
+    target_h: i32,
+    tolerance: Option<i32>,
+    include_hidden: Option<bool>,
+) -> AppResult<Vec<CursorWindowMatch>> {
+    let cg = state.cursor_guard.clone();
+    let tol = tolerance.unwrap_or(40);
+    let hidden = include_hidden.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        cg.scan_windows_by_size(target_w, target_h, tol, hidden)
+    })
+    .await
+    .map_err(|e| AppError::System(format!("扫描桌面窗口尺寸失败: {e}")))
+}
+
+#[tauri::command]
+async fn scan_cursor_suspect_processes(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<CursorBinarySuspect>> {
+    let cg = state.cursor_guard.clone();
+    tauri::async_runtime::spawn_blocking(move || cg.scan_suspect_processes())
+        .await
+        .map_err(|e| AppError::System(format!("扫描嫌疑进程特征失败: {e}")))
+}
+
+#[tauri::command]
+fn clear_cursor_guard_events(state: State<'_, AppState>) -> AppResult<()> {
+    state.cursor_guard.clear_events()
+}
+
+#[tauri::command]
+async fn get_bluetooth_status(state: State<'_, AppState>) -> AppResult<BluetoothGuardStatus> {
+    let bt = state.bt_guard.clone();
+    tauri::async_runtime::spawn_blocking(move || bt.scan_and_status(false))
+        .await
+        .map_err(|e| AppError::System(format!("读取蓝牙设备电量失败: {e}")))
+}
+
+#[tauri::command]
+async fn refresh_bluetooth_devices(
+    state: State<'_, AppState>,
+    emit_alerts: Option<bool>,
+) -> AppResult<BluetoothGuardStatus> {
+    let bt = state.bt_guard.clone();
+    let emit = emit_alerts.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || bt.scan_and_status(emit))
+        .await
+        .map_err(|e| AppError::System(format!("刷新蓝牙设备电量失败: {e}")))
+}
+
+#[tauri::command]
+async fn save_bluetooth_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: BluetoothGuardConfig,
+) -> AppResult<BluetoothGuardStatus> {
+    let bt = state.bt_guard.clone();
+    let st = tauri::async_runtime::spawn_blocking(move || bt.update_config(config))
+        .await
+        .map_err(|e| AppError::System(format!("保存蓝牙提醒配置失败: {e}")))??;
+    if app.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+        let _ = app.emit("windeck://bt-config", &st.config);
+    }
+    Ok(st)
+}
+
+#[tauri::command]
+fn clear_bluetooth_events(state: State<'_, AppState>) -> AppResult<()> {
+    state.bt_guard.clear_events()
+}
+
+#[tauri::command]
+async fn probe_icmp_ping(host: String, timeout_ms: Option<u32>) -> AppResult<PingProbeResult> {
+    let t = timeout_ms.unwrap_or(1_500);
+    tauri::async_runtime::spawn_blocking(move || crate::core::ping_trace::probe_ping(&host, t))
+        .await
+        .map_err(|e| AppError::System(format!("Ping 探测异常: {e}")))?
+}
+
+#[tauri::command]
+async fn run_icmp_traceroute(
+    host: String,
+    max_hops: Option<u8>,
+    timeout_ms: Option<u32>,
+    probes_per_hop: Option<u8>,
+) -> AppResult<TracerouteResult> {
+    let mh = max_hops.unwrap_or(20);
+    let t = timeout_ms.unwrap_or(1_000);
+    let p = probes_per_hop.unwrap_or(3);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::ping_trace::run_traceroute(&host, mh, t, p)
+    })
+    .await
+    .map_err(|e| AppError::System(format!("路由追踪异常: {e}")))?
+}
+
+#[tauri::command]
+fn cancel_icmp_traceroute() {
+    crate::core::ping_trace::cancel_traceroute();
+}
+
+#[tauri::command]
+fn sample_cursor_color(grid_radius: Option<u32>) -> AppResult<ColorSampleResult> {
+    crate::core::quick_tools::sample_cursor_color(grid_radius.unwrap_or(5))
+}
+
+#[tauri::command]
+async fn list_system_fonts() -> AppResult<Vec<SystemFontEntry>> {
+    tauri::async_runtime::spawn_blocking(crate::core::quick_tools::list_system_fonts)
+        .await
+        .map_err(|e| AppError::System(format!("枚举系统字体失败: {e}")))?
+}
+
+#[tauri::command]
+fn clipboard_quick_action(mode: String) -> AppResult<ClipboardActionResult> {
+    crate::core::quick_tools::clipboard_quick_action(&mode)
+}
+
+#[tauri::command]
 fn restart_as_admin(app: AppHandle, open_route: Option<String>) -> AppResult<String> {
     if system_info::is_current_process_elevated() {
         return Ok("当前已处于管理员权限运行".into());
@@ -1194,6 +1365,8 @@ pub fn run() {
         .unwrap_or_else(|_| "system".into());
     let mem_guard = MemoryGuard::new(store.clone(), can_silent_fn, purge_standby_fn);
     let cpu_guard = CpuGuard::new(store.clone());
+    let cursor_guard = CursorGuard::new(store.clone());
+    let bt_guard = BluetoothGuard::new(store.clone());
     let ip_guard = IpGuard::new(store.clone());
     let float_ball = FloatBallManager::new(store, initial_theme, ip_guard.snapshot_only());
     let health_runner = Arc::new(crate::core::specs::HealthCheckRunner::new());
@@ -1203,6 +1376,8 @@ pub fn run() {
         elevation,
         mem_guard,
         cpu_guard,
+        cursor_guard,
+        bt_guard,
         ip_guard,
         float_ball,
         health_runner,
@@ -1293,6 +1468,22 @@ pub fn run() {
                 .set_tick_callback(Arc::new(move |tick| {
                     if h_cpu.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
                         let _ = h_cpu.emit("windeck://cpu-tick", tick);
+                    }
+                }));
+            let h_cursor = app.handle().clone();
+            app.state::<AppState>()
+                .cursor_guard
+                .set_tick_callback(Arc::new(move |tick| {
+                    if h_cursor.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+                        let _ = h_cursor.emit("windeck://cursor-tick", tick);
+                    }
+                }));
+            let h_bt = app.handle().clone();
+            app.state::<AppState>()
+                .bt_guard
+                .set_tick_callback(Arc::new(move |tick| {
+                    if h_bt.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+                        let _ = h_bt.emit("windeck://bt-tick", tick);
                     }
                 }));
             if !start_minimized {
@@ -1406,6 +1597,23 @@ pub fn run() {
             diagnose_stutter_now,
             get_cargo_jobs_status,
             list_recommended_defender_exclusions,
+            get_cursor_guard_status,
+            save_cursor_guard_config,
+            unlock_cursor_now,
+            inspect_cursor_now,
+            scan_windows_by_size,
+            scan_cursor_suspect_processes,
+            clear_cursor_guard_events,
+            get_bluetooth_status,
+            refresh_bluetooth_devices,
+            save_bluetooth_config,
+            clear_bluetooth_events,
+            probe_icmp_ping,
+            run_icmp_traceroute,
+            cancel_icmp_traceroute,
+            sample_cursor_color,
+            list_system_fonts,
+            clipboard_quick_action,
             restart_as_admin,
             minimize_to_tray_only,
             quit_app,

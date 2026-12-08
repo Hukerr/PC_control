@@ -5,8 +5,10 @@ import type {
   ActionSpec,
   AppSettings,
   AuditEntry,
+  BluetoothGuardTick,
   CpuGuardConfig,
   CpuGuardTick,
+  CursorGuardTick,
   ElevationStatus,
   ExternalToolEntry,
   FavoriteItem,
@@ -89,10 +91,14 @@ class AppStore {
   private unlistenMemTick: UnlistenFn | null = null;
   private unlistenCpuTick: UnlistenFn | null = null;
   private unlistenCpuCfg: UnlistenFn | null = null;
+  private unlistenCursorTick: UnlistenFn | null = null;
+  private unlistenBtTick: UnlistenFn | null = null;
   private unlistenIpTick: UnlistenFn | null = null;
   private unlistenIpCfg: UnlistenFn | null = null;
   private lastMemEventId = '';
   private lastIpEventId = '';
+  private lastCursorEventId = '';
+  private lastBtEventId = '';
   private ipNotifyToast = true;
 
   navigate(route: RouteId, tab: string | null = null, labelOverride?: string) {
@@ -393,6 +399,31 @@ class AppStore {
       this.unlistenCpuCfg = await listen<CpuGuardConfig>('windeck://cpu-config', (event) => {
         if (event.payload) this.cpuCfg = event.payload;
       });
+      if (this.unlistenCursorTick) {
+        this.unlistenCursorTick();
+      }
+      this.unlistenCursorTick = await listen<CursorGuardTick>('windeck://cursor-tick', (event) => {
+        const ev = event.payload?.newEvent;
+        if (ev && ev.id !== this.lastCursorEventId) {
+          this.lastCursorEventId = ev.id;
+          if (ev.kind === 'hotkey_unlocked' || ev.kind === 'tray_unlocked' || ev.kind === 'auto_unlocked') {
+            this.pushToast(ev.unlocked ? 'ok' : 'warn', ev.summary);
+          } else if (ev.kind === 'detected') {
+            this.pushToast('warn', ev.summary);
+          }
+        }
+      });
+      if (this.unlistenBtTick) {
+        this.unlistenBtTick();
+      }
+      this.unlistenBtTick = await listen<BluetoothGuardTick>('windeck://bt-tick', (event) => {
+        const list = event.payload?.newEvents ?? [];
+        const newest = list[0];
+        if (newest && newest.id !== this.lastBtEventId) {
+          this.lastBtEventId = newest.id;
+          this.pushToast('warn', newest.summary);
+        }
+      });
       void api
         .getCpuGuardStatus()
         .then((st) => {
@@ -653,6 +684,19 @@ class AppStore {
     }
   }
 
+  async unlockCursorNow() {
+    if (!this.inTauri) {
+      this.pushToast('warn', '仅支持在桌面端解除鼠标锁定');
+      return;
+    }
+    try {
+      const res = await api.unlockCursorNow();
+      this.pushToast(res.stillClipped ? 'warn' : res.wasClipped ? 'ok' : 'info', res.message);
+    } catch (err) {
+      this.pushToast('error', formatApiError(err));
+    }
+  }
+
   async minimizeToTrayOnly() {
     if (!this.inTauri) return;
     await api.minimizeToTrayOnly();
@@ -683,6 +727,14 @@ class AppStore {
     if (this.unlistenCpuCfg) {
       this.unlistenCpuCfg();
       this.unlistenCpuCfg = null;
+    }
+    if (this.unlistenCursorTick) {
+      this.unlistenCursorTick();
+      this.unlistenCursorTick = null;
+    }
+    if (this.unlistenBtTick) {
+      this.unlistenBtTick();
+      this.unlistenBtTick = null;
     }
     if (this.unlistenIpTick) {
       this.unlistenIpTick();

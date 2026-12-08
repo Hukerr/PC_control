@@ -78,6 +78,9 @@
       case 'ping_uac':
         await appStore.pingElevation();
         break;
+      case 'unlock_cursor':
+        await appStore.unlockCursorNow();
+        break;
       case 'tray_only':
         await appStore.minimizeToTrayOnly();
         break;
