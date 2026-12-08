@@ -37,7 +37,8 @@
   let saving = $state(false);
   let checking = $state(false);
   let fbBusy = $state(false);
-  let filterKind = $state<'all' | 'public' | 'lan'>('all');
+  let filterKind = $state<'all' | 'cn' | 'public' | 'lan'>('all');
+  let expectedCnDraft = $state('');
   let expectedDraft = $state('');
   let countdownSecs = $state(0);
 
@@ -52,6 +53,20 @@
   let filteredEvents = $derived(
     filterKind === 'all' ? events : events.filter((e) => e.kind === filterKind),
   );
+  let showCnCard = $derived((cfg?.probeMode ?? 'both') !== 'global');
+  let showGlobalCard = $derived((cfg?.probeMode ?? 'both') !== 'cn');
+  let isDualMode = $derived(showCnCard && showGlobalCard);
+  let splitState = $derived.by<'split' | 'same' | null>(() => {
+    if (!isDualMode || !snap?.cnIp || !snap?.publicIp) return null;
+    return snap.cnIp === snap.publicIp ? 'same' : 'split';
+  });
+  let anyMismatch = $derived(
+    Boolean((showCnCard && snap?.cnExpectedMismatch) || (showGlobalCard && snap?.expectedMismatch)),
+  );
+  let partialOffline = $derived(
+    Boolean(isDualMode && snap?.online && (!snap?.cnOnline || !snap?.publicOnline)),
+  );
+  let tunHijacked = $derived(Boolean(snap?.tunIp && snap?.tunIp !== snap?.lanIp));
 
   function maskIp(ip: string | null | undefined, shouldMask: boolean): string {
     if (!ip) return '—';
@@ -82,7 +97,8 @@
       const [ig, fb] = await Promise.all([api.getIpGuardStatus(), api.getFloatBallStatus()]);
       status = ig;
       fbStatus = fb;
-      expectedDraft = ig.config.expectedPublicIp;
+      expectedCnDraft = ig.config.expectedCnIp ?? '';
+      expectedDraft = ig.config.expectedPublicIp ?? '';
       countdownSecs = ig.nextCheckInSecs;
       if (ig.snapshot.unreadChanges > 0) {
         void api.ackIpGuardUnread();
@@ -106,7 +122,8 @@
       const next: IpGuardConfig = { ...cfg, ...patch };
       const saved = await api.saveIpGuardConfig(next);
       status = saved;
-      expectedDraft = saved.config.expectedPublicIp;
+      expectedCnDraft = saved.config.expectedCnIp ?? '';
+      expectedDraft = saved.config.expectedPublicIp ?? '';
       countdownSecs = saved.nextCheckInSecs;
       if (toastMsg) appStore.pushToast('ok', toastMsg);
     } catch (err) {
@@ -124,14 +141,27 @@
       status = updated;
       countdownSecs = updated.nextCheckInSecs;
       if (updated.snapshot.online) {
-        const shown = updated.snapshot.publicIp
-          ? maskIp(updated.snapshot.publicIp, updated.config.maskIpInUi)
-          : '—';
+        const masked = updated.config.maskIpInUi;
+        const mode = updated.config.probeMode;
+        const parts: string[] = [];
+        if (mode !== 'global') {
+          parts.push(`直连 ${updated.snapshot.cnIp ? maskIp(updated.snapshot.cnIp, masked) : '超时'}`);
+        }
+        if (mode !== 'cn') {
+          parts.push(
+            `代理 ${updated.snapshot.publicIp ? maskIp(updated.snapshot.publicIp, masked) : '超时'}`,
+          );
+        }
+        const mismatched =
+          (mode !== 'global' && updated.snapshot.cnExpectedMismatch) ||
+          (mode !== 'cn' && updated.snapshot.expectedMismatch);
+        const partial =
+          mode === 'both' && (!updated.snapshot.cnOnline || !updated.snapshot.publicOnline);
         appStore.pushToast(
-          updated.snapshot.expectedMismatch ? 'warn' : 'ok',
-          updated.snapshot.expectedMismatch
-            ? `检测完成：当前公网 IP ${shown}（偏离预期基准）`
-            : `检测完成：当前公网 IP ${shown}`,
+          mismatched || partial ? 'warn' : 'ok',
+          mismatched
+            ? `检测完成：${parts.join(' · ')}（偏离预期基准）`
+            : `检测完成：${parts.join(' · ')}`,
         );
       } else {
         appStore.pushToast('warn', updated.snapshot.lastError ?? '公网 IP 检测失败（请检查网络或代理）');
@@ -164,15 +194,42 @@
     }
   }
 
-  async function saveExpectedIp(val: string) {
+  async function setBallIpDisplay(mode: 'auto' | 'cn' | 'public' | 'lan') {
+    if (!fbStatus || fbBusy || !appStore.inTauri) return;
+    fbBusy = true;
+    try {
+      const next: FloatBallConfig = { ...fbStatus.config, ipDisplay: mode, showIp: true };
+      fbStatus = await api.saveFloatBallConfig(next);
+      const label =
+        mode === 'cn'
+          ? '国内直连 IP'
+          : mode === 'public'
+            ? '海外 / 代理 IP'
+            : mode === 'lan'
+              ? '物理局域网 IP'
+              : '自动（优先国内直连）';
+      appStore.pushToast('ok', `悬浮球 IP 已切换为：${label}`);
+    } catch (err) {
+      appStore.pushToast('error', formatApiError(err));
+    } finally {
+      fbBusy = false;
+    }
+  }
+
+  async function saveExpectedIp(channel: 'cn' | 'public', val: string) {
     const t = val.trim();
     if (t && !/^(\d{1,3}\.){3}\d{1,3}$/.test(t) && !t.includes(':')) {
       appStore.pushToast('warn', '请输入合法的 IPv4 或 IPv6 地址，或留空清除');
       return;
     }
+    const label = channel === 'cn' ? '国内直连' : '海外/代理';
+    const patch: Partial<IpGuardConfig> =
+      channel === 'cn' ? { expectedCnIp: t } : { expectedPublicIp: t };
     await patchConfig(
-      { expectedPublicIp: t },
-      t ? `已设置预期公网 IP 基准：${cfg?.maskIpInUi ? maskIp(t, true) : t}` : '已清除预期 IP 基准',
+      patch,
+      t
+        ? `已设置${label}预期 IP 基准：${cfg?.maskIpInUi ? maskIp(t, true) : t}`
+        : `已清除${label}预期 IP 基准`,
     );
   }
 
@@ -197,7 +254,7 @@
     if (filteredEvents.length === 0) return;
     const masked = cfg?.maskIpInUi ?? false;
     const lines = filteredEvents.map((e: IpChangeEvent) => {
-      const kind = e.kind === 'public' ? '公网' : '局域网';
+      const kind = e.kind === 'cn' ? '国内直连' : e.kind === 'public' ? '海外/代理' : '局域网';
       const oldStr = e.oldIp ? maskIp(e.oldIp, masked) : '首次记录';
       const newStr = maskIp(e.newIp, masked);
       const loc = e.newLocation ? ` (${e.newLocation})` : '';
@@ -251,7 +308,8 @@
         unlistenIpCfg = await listen<IpGuardConfig>('windeck://ip-config', (ev) => {
           if (status) {
             status = { ...status, config: ev.payload, running: ev.payload.enabled };
-            expectedDraft = ev.payload.expectedPublicIp;
+            expectedCnDraft = ev.payload.expectedCnIp ?? '';
+            expectedDraft = ev.payload.expectedPublicIp ?? '';
           }
         });
         unlistenFbCfg = await listen<FloatBallConfig>('windeck://float-ball-config', (ev) => {
@@ -301,17 +359,30 @@
           {/if}
           {#if snap && !snap.online}
             <span class="inline-flex items-center gap-1 rounded-full bg-danger/15 px-2 py-0.5 text-[10.5px] font-medium text-danger">
-              <WifiOff size={11} /> 离线 / 超时（连续 {snap.consecutiveFailures} 次）
+              <WifiOff size={11} /> 离线 / 超时（连续 {Math.max(snap.consecutiveFailures, snap.cnConsecutiveFailures)} 次）
+            </span>
+          {:else if partialOffline}
+            <span class="inline-flex items-center gap-1 rounded-full bg-warn/15 px-2 py-0.5 text-[10.5px] font-medium text-warn">
+              <AlertTriangle size={11} /> 部分出口超时
             </span>
           {/if}
-          {#if snap?.expectedMismatch}
+          {#if splitState === 'split'}
+            <span class="rounded-full bg-ok/15 px-2 py-0.5 text-[10.5px] font-medium text-ok" title="国内直连与海外代理当前使用不同公网 IP">
+              分流生效中
+            </span>
+          {:else if splitState === 'same'}
+            <span class="rounded-full bg-surface px-2 py-0.5 text-[10.5px] text-ink-subtle ring-1 ring-border" title="国内与海外探测返回了同一个公网 IP（直连或全局代理）">
+              同出口
+            </span>
+          {/if}
+          {#if anyMismatch}
             <span class="inline-flex items-center gap-1 rounded-full bg-danger/15 px-2 py-0.5 text-[10.5px] font-medium text-danger">
               <AlertTriangle size={11} /> 偏离预期 IP
             </span>
           {/if}
         </div>
         <p class="text-[12px] text-ink-subtle">
-          自动跟随 Windows 系统代理与 VPN / TUN 路由；检测到公网出口或局域网 IP 真实变化时立即提醒并记录历史（断网瞬间不误报）。
+          并行独立监控国内直连宽带 IP 与海外 / 代理出口 IP（绝不跨区回退误报），并优先识别真实物理局域网网卡（自动区分 sing-box / Clash TUN）。
         </p>
       </div>
 
@@ -381,63 +452,144 @@
       </div>
     </div>
 
-    <!-- 3 Hero KPI Cards -->
-    <div class="grid gap-3 md:grid-cols-3">
-      <!-- Public IP -->
-      <div
-        class="rounded-xl border p-3.5 space-y-1.5 {snap?.expectedMismatch
-          ? 'border-danger/50 bg-danger/8'
-          : 'border-border bg-surface/65'}"
-      >
-        <div class="flex items-center justify-between text-[11.5px] text-ink-subtle">
-          <span class="flex items-center gap-1.5">
-            <Globe size={12.5} class="text-accent" />
-            <span>公网出口 IP</span>
-            {#if snap?.publicCountry}
-              <span class="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent">
-                {snap.publicCountry}
-              </span>
+    <!-- Hero KPI Cards (4 in dual mode, 3 in single-channel mode) -->
+    <div class="grid gap-3 {isDualMode ? 'sm:grid-cols-2 xl:grid-cols-4' : 'md:grid-cols-3'}">
+      {#if showCnCard}
+        <!-- Domestic Direct Public IP (CN) -->
+        <div
+          class="rounded-xl border p-3.5 space-y-1.5 {snap?.cnExpectedMismatch
+            ? 'border-danger/50 bg-danger/8'
+            : 'border-border bg-surface/65'}"
+        >
+          <div class="flex items-center justify-between text-[11.5px] text-ink-subtle">
+            <span class="flex items-center gap-1.5 min-w-0">
+              <Globe size={12.5} class="shrink-0 text-ok" />
+              <span class="truncate">国内直连 IP</span>
+              {#if snap?.cnCountry}
+                <span class="rounded bg-ok/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ok">
+                  {snap.cnCountry}
+                </span>
+              {/if}
+              {#if snap && !snap.cnOnline}
+                <span class="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] font-medium text-danger">
+                  超时
+                </span>
+              {/if}
+            </span>
+            {#if snap?.cnIp}
+              <button
+                type="button"
+                onclick={() => void copyIp(snap?.cnIp, '国内直连 IP')}
+                class="rounded p-1 text-ink-subtle hover:bg-panel hover:text-ink cursor-pointer"
+                title="复制完整国内直连 IP"
+              >
+                <Copy size={12} />
+              </button>
             {/if}
-          </span>
-          {#if snap?.publicIp}
-            <button
-              type="button"
-              onclick={() => void copyIp(snap?.publicIp, '公网 IP')}
-              class="rounded p-1 text-ink-subtle hover:bg-panel hover:text-ink cursor-pointer"
-              title="复制完整公网 IP"
-            >
-              <Copy size={12} />
-            </button>
-          {/if}
-        </div>
-        <div class="truncate font-mono text-[18px] font-bold tracking-tight tabular-nums {snap?.expectedMismatch ? 'text-danger' : 'text-ink'}">
-          {snap?.publicIp ? maskIp(snap.publicIp, cfg?.maskIpInUi ?? false) : '尚未检测'}
-        </div>
-        <div class="truncate text-[11.5px] text-ink-muted">
-          {#if snap?.publicLocation}
-            {snap.publicLocation}
-          {:else if snap?.publicIp}
-            已记录公网地址
-          {:else}
-            点击「立即检测一次」或打开监控开关
-          {/if}
-        </div>
-        {#if !isSimple && (snap?.publicSource || snap?.publicSince)}
-          <div class="truncate font-mono text-[10.5px] text-ink-subtle">
-            {#if snap.publicSource}源：{snap.publicSource}{/if}
-            {#if snap.publicSince} · 始于 {formatTimestamp(snap.publicSince)}{/if}
           </div>
-        {/if}
-      </div>
+          <div class="truncate font-mono text-[18px] font-bold tracking-tight tabular-nums {snap?.cnExpectedMismatch ? 'text-danger' : 'text-ink'}">
+            {snap?.cnIp ? maskIp(snap.cnIp, cfg?.maskIpInUi ?? false) : '尚未检测'}
+          </div>
+          <div class="truncate text-[11.5px] text-ink-muted" title={snap?.cnLocation || undefined}>
+            {#if snap?.cnLocation}
+              {snap.cnLocation}
+            {:else if snap?.cnIp}
+              宽带直连公网地址
+            {:else}
+              点击「立即检测一次」或打开监控开关
+            {/if}
+          </div>
+          {#if snap?.cnError}
+            <div class="truncate text-[10.5px] text-danger" title={snap.cnError}>
+              {snap.cnError}
+            </div>
+          {:else if !isSimple && (snap?.cnSource || snap?.cnSince)}
+            <div class="truncate font-mono text-[10.5px] text-ink-subtle">
+              {#if snap.cnSource}源：{snap.cnSource}{/if}
+              {#if snap.cnSince} · 始于 {formatTimestamp(snap.cnSince)}{/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
 
-      <!-- LAN IP -->
+      {#if showGlobalCard}
+        <!-- Overseas / Proxy Exit IP -->
+        <div
+          class="rounded-xl border p-3.5 space-y-1.5 {snap?.expectedMismatch
+            ? 'border-danger/50 bg-danger/8'
+            : 'border-border bg-surface/65'}"
+        >
+          <div class="flex items-center justify-between text-[11.5px] text-ink-subtle">
+            <span class="flex items-center gap-1.5 min-w-0">
+              <Globe size={12.5} class="shrink-0 text-accent" />
+              <span class="truncate">海外 / 代理出口 IP</span>
+              {#if snap?.publicCountry}
+                <span class="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent">
+                  {snap.publicCountry}
+                </span>
+              {/if}
+              {#if snap && !snap.publicOnline}
+                <span class="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] font-medium text-danger">
+                  超时
+                </span>
+              {/if}
+            </span>
+            {#if snap?.publicIp}
+              <button
+                type="button"
+                onclick={() => void copyIp(snap?.publicIp, '海外/代理 IP')}
+                class="rounded p-1 text-ink-subtle hover:bg-panel hover:text-ink cursor-pointer"
+                title="复制完整海外/代理出口 IP"
+              >
+                <Copy size={12} />
+              </button>
+            {/if}
+          </div>
+          <div class="truncate font-mono text-[18px] font-bold tracking-tight tabular-nums {snap?.expectedMismatch ? 'text-danger' : 'text-ink'}">
+            {snap?.publicIp ? maskIp(snap.publicIp, cfg?.maskIpInUi ?? false) : '尚未检测'}
+          </div>
+          <div class="truncate text-[11.5px] text-ink-muted" title={snap?.publicLocation || undefined}>
+            {#if snap?.publicLocation}
+              {snap.publicLocation}
+            {:else if snap?.publicIp}
+              已记录国际出口地址
+            {:else}
+              点击「立即检测一次」或打开监控开关
+            {/if}
+          </div>
+          {#if snap?.publicError}
+            <div class="truncate text-[10.5px] text-danger" title={snap.publicError}>
+              {snap.publicError}
+            </div>
+          {:else if !isSimple && (snap?.publicSource || snap?.publicSince)}
+            <div class="truncate font-mono text-[10.5px] text-ink-subtle">
+              {#if snap.publicSource}源：{snap.publicSource}{/if}
+              {#if snap.publicSince} · 始于 {formatTimestamp(snap.publicSince)}{/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      <!-- Physical LAN IPv4 (+ TUN route badge when active) -->
       <div class="rounded-xl border border-border bg-surface/65 p-3.5 space-y-1.5">
         <div class="flex items-center justify-between text-[11.5px] text-ink-subtle">
-          <span class="flex items-center gap-1.5">
-            <Network size={12.5} class="text-ok" />
-            <span>本机局域网 / 路由 IPv4</span>
+          <span class="flex items-center gap-1.5 min-w-0">
+            <Network size={12.5} class="shrink-0 text-ok" />
+            <span class="truncate">物理局域网 IPv4</span>
+            {#if snap?.lanAdapter && !snap?.lanIsTun}
+              <span class="truncate rounded bg-panel px-1.5 py-0.5 text-[10px] text-ink-muted ring-1 ring-border">
+                {snap.lanAdapter}
+              </span>
+            {/if}
             {#if snap?.lanIsTun}
-              <span class="rounded bg-warn/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn">
+              <span class="shrink-0 rounded bg-warn/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn">
+                仅 TUN
+              </span>
+            {:else if tunHijacked}
+              <span
+                class="shrink-0 rounded bg-warn/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn"
+                title={`系统默认路由当前由 ${snap?.tunAdapter ?? 'TUN'} (${snap?.tunIp}) 接管`}
+              >
                 TUN
               </span>
             {/if}
@@ -447,7 +599,7 @@
               type="button"
               onclick={() => void copyIp(snap?.lanIp, '局域网 IP')}
               class="rounded p-1 text-ink-subtle hover:bg-panel hover:text-ink cursor-pointer"
-              title="复制局域网 IP"
+              title="复制物理局域网 IP"
             >
               <Copy size={12} />
             </button>
@@ -456,10 +608,19 @@
         <div class="truncate font-mono text-[18px] font-bold tracking-tight tabular-nums text-ink">
           {snap?.lanIp ? maskIp(snap.lanIp, cfg?.maskIpInUi ?? false) : '未连接'}
         </div>
-        <div class="truncate text-[11.5px] text-ink-muted">
-          {snap?.lanIsTun
-            ? '当前默认路由经由虚拟网卡 / TUN 代理'
-            : '本地纯路由探测（零外网发包）'}
+        <div
+          class="truncate text-[11.5px] text-ink-muted"
+          title={tunHijacked
+            ? `默认路由经由 ${snap?.tunAdapter ?? 'TUN'} · ${snap?.tunIp}`
+            : undefined}
+        >
+          {#if tunHijacked}
+            默认路由：{snap?.tunAdapter ?? 'TUN'} · {maskIp(snap?.tunIp, cfg?.maskIpInUi ?? false)}
+          {:else if snap?.lanIsTun}
+            仅检测到虚拟网卡{snap?.lanAdapter ? ` (${snap.lanAdapter})` : ''}
+          {:else}
+            物理网卡本地探测（零外网发包）
+          {/if}
         </div>
         {#if !isSimple && snap?.lanSince}
           <div class="truncate font-mono text-[10.5px] text-ink-subtle">
@@ -476,7 +637,7 @@
             <span>累计变更 / 上次检测</span>
           </span>
           {#if snap?.online && snap?.lastCheckedAt}
-            <CheckCircle2 size={13} class="text-ok" />
+            <CheckCircle2 size={13} class={partialOffline ? 'text-warn' : 'text-ok'} />
           {/if}
         </div>
         <div class="flex items-baseline gap-2">
@@ -488,10 +649,10 @@
         <div class="truncate text-[11.5px] text-ink-muted font-mono tabular-nums">
           {snap?.lastCheckedAt ? `上次：${formatTimestamp(snap.lastCheckedAt)}` : '本次启动尚未执行检测'}
         </div>
-        {#if snap?.lastError}
-          <div class="truncate text-[10.5px] text-danger" title={snap.lastError}>
-            {snap.lastError}
-          </div>
+        {#if !isSimple && splitState === 'split'}
+          <div class="truncate text-[10.5px] text-ok">分流中：国内直连 ≠ 代理出口</div>
+        {:else if !isSimple && splitState === 'same'}
+          <div class="truncate text-[10.5px] text-ink-subtle">国内与海外当前走同一出口</div>
         {/if}
       </div>
     </div>
@@ -532,31 +693,69 @@
             <button
               type="button"
               disabled={saving}
-              onclick={() => void patchConfig({ probeMode: 'global' }, '已切换为「代理/国际出口优先」')}
-              class="rounded-lg border px-2.5 py-1 text-[12px] cursor-pointer {cfg.probeMode === 'global'
+              onclick={() => void patchConfig({ probeMode: 'both' }, '已切换为「双出口同时监控」')}
+              class="rounded-lg border px-2.5 py-1 text-[12px] cursor-pointer {cfg.probeMode === 'both'
                 ? 'border-accent bg-accent-soft font-medium text-accent'
                 : 'border-border bg-surface text-ink-muted hover:text-ink'}"
             >
-              代理 / 国际出口优先（推荐）
+              双出口同时监控（推荐）
             </button>
             <button
               type="button"
               disabled={saving}
-              onclick={() => void patchConfig({ probeMode: 'cn' }, '已切换为「国内直连优先」')}
+              onclick={() => void patchConfig({ probeMode: 'cn' }, '已切换为「仅国内直连」')}
               class="rounded-lg border px-2.5 py-1 text-[12px] cursor-pointer {cfg.probeMode === 'cn'
                 ? 'border-accent bg-accent-soft font-medium text-accent'
                 : 'border-border bg-surface text-ink-muted hover:text-ink'}"
             >
-              国内直连优先 (ipip.net)
+              仅国内直连
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onclick={() => void patchConfig({ probeMode: 'global' }, '已切换为「仅海外 / 代理出口」')}
+              class="rounded-lg border px-2.5 py-1 text-[12px] cursor-pointer {cfg.probeMode === 'global'
+                ? 'border-accent bg-accent-soft font-medium text-accent'
+                : 'border-border bg-surface text-ink-muted hover:text-ink'}"
+            >
+              仅海外 / 代理出口
             </button>
           </div>
           <p class="text-[11px] text-ink-subtle">
-            {cfg.probeMode === 'global'
-              ? '优先探测 ipinfo.io → api4.ipify.org（挂 VPN / 代理时可准确捕捉节点切换）。'
-              : '优先探测 myip.ipip.net（国内宽带直连/拨号换 IP 场景速度更快，带省市运营商）。'}
+            {#if cfg.probeMode === 'both'}
+              并行独立探测国内直连与海外代理两路出口；超时不跨区回退，分流环境下绝不误报。
+            {:else if cfg.probeMode === 'cn'}
+              仅探测国内源（ipip.net → pconline → oray → 3322），绝不回退海外源。
+            {:else}
+              仅探测国际源（ipinfo.io → ip.sb → ipify），专注盯 VPN / 代理节点切换。
+            {/if}
           </p>
         </div>
       </div>
+
+      {#if fbStatus}
+        <!-- Quick floating-ball IP channel selector -->
+        <div class="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+          <span class="text-[12px] font-medium text-ink-muted">悬浮球显示 IP：</span>
+          {#each [
+            { id: 'auto', label: '自动（优先直连 · 变更时切提醒）' },
+            { id: 'cn', label: '国内直连' },
+            { id: 'public', label: '海外 / 代理' },
+            { id: 'lan', label: '物理局域网' },
+          ] as opt}
+            <button
+              type="button"
+              disabled={fbBusy}
+              onclick={() => void setBallIpDisplay(opt.id as 'auto' | 'cn' | 'public' | 'lan')}
+              class="rounded-lg border px-2.5 py-1 text-[11.5px] cursor-pointer {fbStatus.config.ipDisplay === opt.id
+                ? 'border-accent bg-accent-soft font-medium text-accent'
+                : 'border-border bg-surface text-ink-muted hover:text-ink'}"
+            >
+              {opt.label}
+            </button>
+          {/each}
+        </div>
+      {/if}
 
       <!-- Watch targets & notification toggles -->
       <div class="flex flex-wrap items-center gap-2 border-t border-border pt-3.5">
@@ -632,43 +831,88 @@
       </div>
 
       {#if !isSimple}
-        <!-- Optional expected public IP baseline -->
-        <div class="flex flex-wrap items-center gap-2 border-t border-border pt-3.5">
-          <span class="text-[12px] font-medium text-ink-muted">预期公网 IP 基准（可选）：</span>
-          <input
-            type="text"
-            bind:value={expectedDraft}
-            placeholder="留空表示仅在变化时提醒，例如 104.28.14.9"
-            onkeydown={(e) => e.key === 'Enter' && void saveExpectedIp(expectedDraft)}
-            class="min-w-[210px] flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
-          />
-          <button
-            type="button"
-            disabled={saving}
-            onclick={() => void saveExpectedIp(expectedDraft)}
-            class="rounded-lg border border-border bg-panel px-2.5 py-1.5 text-[12px] text-ink hover:border-accent hover:text-accent cursor-pointer"
-          >
-            保存基准
-          </button>
-          {#if snap?.publicIp}
-            <button
-              type="button"
-              disabled={saving}
-              onclick={() => void saveExpectedIp(snap?.publicIp ?? '')}
-              class="rounded-lg border border-accent/40 bg-accent-soft px-2.5 py-1.5 text-[12px] text-accent hover:bg-accent hover:text-white cursor-pointer"
-            >
-              锁定当前 IP
-            </button>
+        <!-- Optional expected public IP baselines -->
+        <div class="space-y-2.5 border-t border-border pt-3.5">
+          {#if showCnCard}
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="min-w-[148px] text-[12px] font-medium text-ink-muted">国内直连预期 IP：</span>
+              <input
+                type="text"
+                bind:value={expectedCnDraft}
+                placeholder="留空仅在变化时提醒，例如 203.0.113.10"
+                onkeydown={(e) => e.key === 'Enter' && void saveExpectedIp('cn', expectedCnDraft)}
+                class="min-w-[200px] flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+              />
+              <button
+                type="button"
+                disabled={saving}
+                onclick={() => void saveExpectedIp('cn', expectedCnDraft)}
+                class="rounded-lg border border-border bg-panel px-2.5 py-1.5 text-[12px] text-ink hover:border-accent hover:text-accent cursor-pointer"
+              >
+                保存
+              </button>
+              {#if snap?.cnIp}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onclick={() => void saveExpectedIp('cn', snap?.cnIp ?? '')}
+                  class="rounded-lg border border-accent/40 bg-accent-soft px-2.5 py-1.5 text-[12px] text-accent hover:bg-accent hover:text-white cursor-pointer"
+                >
+                  锁定当前
+                </button>
+              {/if}
+              {#if cfg.expectedCnIp}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onclick={() => void saveExpectedIp('cn', '')}
+                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[12px] text-ink-subtle hover:text-danger cursor-pointer"
+                >
+                  清除
+                </button>
+              {/if}
+            </div>
           {/if}
-          {#if cfg.expectedPublicIp}
-            <button
-              type="button"
-              disabled={saving}
-              onclick={() => void saveExpectedIp('')}
-              class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[12px] text-ink-subtle hover:text-danger cursor-pointer"
-            >
-              清除
-            </button>
+
+          {#if showGlobalCard}
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="min-w-[148px] text-[12px] font-medium text-ink-muted">海外 / 代理预期 IP：</span>
+              <input
+                type="text"
+                bind:value={expectedDraft}
+                placeholder="留空仅在变化时提醒，例如 104.28.14.9"
+                onkeydown={(e) => e.key === 'Enter' && void saveExpectedIp('public', expectedDraft)}
+                class="min-w-[200px] flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+              />
+              <button
+                type="button"
+                disabled={saving}
+                onclick={() => void saveExpectedIp('public', expectedDraft)}
+                class="rounded-lg border border-border bg-panel px-2.5 py-1.5 text-[12px] text-ink hover:border-accent hover:text-accent cursor-pointer"
+              >
+                保存
+              </button>
+              {#if snap?.publicIp}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onclick={() => void saveExpectedIp('public', snap?.publicIp ?? '')}
+                  class="rounded-lg border border-accent/40 bg-accent-soft px-2.5 py-1.5 text-[12px] text-accent hover:bg-accent hover:text-white cursor-pointer"
+                >
+                  锁定当前
+                </button>
+              {/if}
+              {#if cfg.expectedPublicIp}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onclick={() => void saveExpectedIp('public', '')}
+                  class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[12px] text-ink-subtle hover:text-danger cursor-pointer"
+                >
+                  清除
+                </button>
+              {/if}
+            </div>
           {/if}
         </div>
       {/if}
@@ -676,7 +920,7 @@
       <div class="flex items-start gap-2 rounded-lg border border-border bg-surface/45 px-3 py-2 text-[11.5px] text-ink-subtle">
         <Info size={13.5} class="mt-0.5 shrink-0 text-ink-muted" />
         <span>
-          隐私说明：监控关闭时不发起任何外网请求。开启公网监控后仅向固定只读 HTTPS 端点（<code class="font-mono">ipinfo.io</code> / <code class="font-mono">api4.ipify.org</code> / <code class="font-mono">myip.ipip.net</code>）发送极简 GET 请求（禁用重定向、16 KB 上限），不上传任何本机数据；基准 IP 持久化在本地 SQLite，重启电脑后也能捕获隔夜 IP 变化。
+          隐私说明：监控关闭时不发起任何外网请求。开启后仅向固定只读 HTTPS-443 端点发送极简 GET（禁用重定向、16 KB 上限、两路严格隔离不跨区回退）：国内直连 <code class="font-mono">myip.ipip.net</code> / <code class="font-mono">whois.pconline.com.cn</code> / <code class="font-mono">ddns.oray.com</code> / <code class="font-mono">ip.3322.net</code>；海外/代理 <code class="font-mono">ipinfo.io</code> / <code class="font-mono">api-ipv4.ip.sb</code> / <code class="font-mono">api4.ipify.org</code>。不上传任何本机数据，基准持久化在本地 SQLite。
         </span>
       </div>
     </section>
@@ -690,7 +934,8 @@
         <div class="flex items-center gap-1 rounded-lg border border-border bg-surface p-0.5 text-[11.5px]">
           {#each [
             { id: 'all', label: `全部 (${events.length})` },
-            { id: 'public', label: '公网' },
+            { id: 'cn', label: '国内直连' },
+            { id: 'public', label: '海外/代理' },
             { id: 'lan', label: '局域网' },
           ] as f}
             <button
@@ -752,11 +997,13 @@
                 </td>
                 <td class="whitespace-nowrap px-3 py-2">
                   <span
-                    class="rounded-full px-2 py-0.5 text-[10.5px] font-medium {ev.kind === 'public'
-                      ? 'bg-accent-soft text-accent'
-                      : 'bg-ok/15 text-ok'}"
+                    class="rounded-full px-2 py-0.5 text-[10.5px] font-medium {ev.kind === 'cn'
+                      ? 'bg-ok/15 text-ok'
+                      : ev.kind === 'public'
+                        ? 'bg-accent-soft text-accent'
+                        : 'bg-surface text-ink-muted ring-1 ring-border'}"
                   >
-                    {ev.kind === 'public' ? '公网' : '局域网'}
+                    {ev.kind === 'cn' ? '国内直连' : ev.kind === 'public' ? '海外/代理' : '局域网'}
                   </span>
                 </td>
                 <td class="whitespace-nowrap px-3 py-2 font-mono text-[11.5px] tabular-nums">

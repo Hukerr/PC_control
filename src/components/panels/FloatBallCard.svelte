@@ -10,6 +10,7 @@
     Globe,
     Info,
     Lock,
+    Maximize2,
     MousePointerClick,
     Pin,
     RotateCcw,
@@ -93,11 +94,19 @@
       try {
         unlisten = await listen<FloatBallConfig>('windeck://float-ball-config', (ev) => {
           if (status) {
+            const movedOrScaled =
+              ev.payload.scalePercent !== status.config.scalePercent ||
+              ev.payload.autoScale !== status.config.autoScale ||
+              ev.payload.posX !== status.config.posX ||
+              ev.payload.posY !== status.config.posY;
             status = {
               ...status,
               config: ev.payload,
               running: ev.payload.enabled,
             };
+            if (movedOrScaled && ev.payload.enabled) {
+              void loadStatus();
+            }
           } else {
             void loadStatus();
           }
@@ -134,17 +143,18 @@
             : 'TEMP',
   );
   let previewIp = $derived.by(() => {
+    const cn = appStore.ipTick?.snapshot.cnIp ?? tel?.cnIp ?? null;
+    const pub = appStore.ipTick?.snapshot.publicIp ?? tel?.publicIp ?? null;
+    const lan = appStore.ipTick?.snapshot.lanIp ?? tel?.lanIp ?? null;
     const raw =
-      cfg?.ipDisplay === 'public'
-        ? (appStore.ipTick?.snapshot.publicIp ?? tel?.publicIp ?? null)
-        : cfg?.ipDisplay === 'lan'
-          ? (appStore.ipTick?.snapshot.lanIp ?? tel?.lanIp ?? null)
-          : (appStore.ipTick?.snapshot.publicIp ??
-            tel?.publicIp ??
-            appStore.ipTick?.snapshot.lanIp ??
-            tel?.lanIp ??
-            null);
-    if (!raw) return '104.28.14.9';
+      cfg?.ipDisplay === 'cn'
+        ? cn
+        : cfg?.ipDisplay === 'public'
+          ? pub
+          : cfg?.ipDisplay === 'lan'
+            ? lan
+            : (cn ?? pub ?? lan);
+    if (!raw) return cfg?.ipDisplay === 'public' ? '104.28.14.9' : '223.104.14.9';
     if (cfg?.maskIp) {
       const p = raw.split('.');
       if (p.length === 4) return `${p[0]}.${p[1]}.*.${p[3]}`;
@@ -152,12 +162,26 @@
     return raw;
   });
   let previewIpLabel = $derived.by(() => {
-    const cc = appStore.ipTick?.snapshot.publicCountry ?? tel?.publicIpCountry;
-    if (cfg?.ipDisplay === 'lan') return 'LAN';
-    if (cfg?.ipDisplay === 'public' || appStore.ipTick?.snapshot.publicIp || tel?.publicIp) {
-      return cc ? `PUB · ${cc}` : 'PUB';
+    const cn = appStore.ipTick?.snapshot.cnIp ?? tel?.cnIp ?? null;
+    const pub = appStore.ipTick?.snapshot.publicIp ?? tel?.publicIp ?? null;
+    const cnCc = appStore.ipTick?.snapshot.cnCountry ?? tel?.cnIpCountry;
+    const pubCc = appStore.ipTick?.snapshot.publicCountry ?? tel?.publicIpCountry;
+    const sameExit = Boolean(cn && pub && cn === pub);
+    const lanIsTun = appStore.ipTick?.snapshot.lanIsTun ?? false;
+    if (cfg?.ipDisplay === 'lan') return lanIsTun ? 'TUN' : 'LAN';
+    if (cfg?.ipDisplay === 'cn') {
+      return cnCc ? `直连 · ${cnCc}` : '直连 · CN';
     }
-    return 'LAN';
+    if (cfg?.ipDisplay === 'public') {
+      const prefix = sameExit ? '公网' : '代理';
+      return pubCc ? `${prefix} · ${pubCc}` : prefix;
+    }
+    if (cn) return cnCc ? `直连 · ${cnCc}` : '直连 · CN';
+    if (pub) {
+      const prefix = sameExit ? '公网' : '代理';
+      return pubCc ? `${prefix} · ${pubCc}` : prefix;
+    }
+    return lanIsTun ? 'TUN' : 'LAN';
   });
 </script>
 
@@ -415,6 +439,76 @@
         </div>
       </div>
 
+      <!-- Adaptive monitor scaling & size multiplier (visible in both Simple & Expert modes) -->
+      <div class="space-y-2.5 rounded-lg border border-border bg-surface/45 px-3 py-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="flex items-center gap-1.5 text-[12px] font-medium text-ink-muted">
+              <Maximize2 size={12.5} class="text-accent" />
+              <span>尺寸与大屏自适应</span>
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onclick={() =>
+                void patchConfig(
+                  { autoScale: !(cfg.autoScale ?? true) },
+                  cfg.autoScale ? '已关闭分辨率自动放大（仅跟随 Windows DPI）' : '已开启多屏分辨率 + DPI 自动适配',
+                )}
+              class="rounded-md border px-2 py-0.5 text-[11px] cursor-pointer {(cfg.autoScale ?? true)
+                ? 'border-accent/45 bg-accent-soft font-medium text-accent'
+                : 'border-border bg-panel text-ink-muted hover:text-ink'}"
+              title="跨 1080p / 2K / 4K 多屏拖拽时自动按屏幕分辨率与 DPI 保持一致视觉比例"
+            >
+              {(cfg.autoScale ?? true) ? '自动适配已开' : '仅随系统 DPI'}
+            </button>
+          </div>
+          <div class="font-mono text-[11px] text-ink-subtle tabular-nums">
+            倍率 <span class="font-semibold text-ink">{cfg.scalePercent ?? 100}%</span>
+            {#if tel?.effectiveScalePercent}
+              · 当前屏实际 <span class="font-semibold text-accent">{(tel.effectiveScalePercent / 100).toFixed(2)}×</span>
+            {/if}
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="flex flex-wrap items-center gap-1">
+            {#each [
+              { pct: 85, label: '小 85%' },
+              { pct: 100, label: '标准 100%' },
+              { pct: 125, label: '大 125%' },
+              { pct: 150, label: '特大 150%' },
+              { pct: 180, label: '超大 180%' },
+            ] as opt}
+              <button
+                type="button"
+                disabled={busy}
+                onclick={() => void patchConfig({ scalePercent: opt.pct })}
+                class="rounded-md border px-2 py-1 font-mono text-[11px] cursor-pointer {(cfg.scalePercent ?? 100) === opt.pct
+                  ? 'border-accent bg-accent-soft font-semibold text-accent'
+                  : 'border-border bg-panel text-ink-muted hover:text-ink'}"
+              >
+                {opt.label}
+              </button>
+            {/each}
+          </div>
+          <input
+            type="range"
+            min="75"
+            max="200"
+            step="5"
+            value={cfg.scalePercent ?? 100}
+            disabled={busy}
+            onchange={(e) => void patchConfig({ scalePercent: Number(e.currentTarget.value) })}
+            class="min-w-[120px] flex-1 accent-accent cursor-pointer"
+            title="全矢量 SDF + GDI+ 实时渲染，任意放大均清晰无模糊（也可悬停悬浮球按 Ctrl + 滚轮微调）"
+          />
+        </div>
+        <p class="text-[11px] text-ink-subtle">
+          全矢量实时渲染，放大不糊；拖到 4K / 2K / 1080p 不同显示器会自动平滑切换尺寸，悬停时也可用 <code class="font-mono">Ctrl + 滚轮</code> 或右键菜单微调。
+        </p>
+      </div>
+
       <!-- Live IP slot controls -->
       <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border bg-surface/45 px-3 py-2.5">
         <div class="flex flex-wrap items-center gap-2">
@@ -433,9 +527,10 @@
           {#if cfg.showIp}
             <div class="flex flex-wrap items-center gap-1">
               {#each [
-                { id: 'auto', label: '自动（优先公网）' },
-                { id: 'public', label: '仅公网' },
-                { id: 'lan', label: '仅局域网' },
+                { id: 'auto', label: '自动（优先直连）' },
+                { id: 'cn', label: '国内直连' },
+                { id: 'public', label: '海外 / 代理' },
+                { id: 'lan', label: '物理局域网' },
               ] as opt}
                 <button
                   type="button"
@@ -597,7 +692,7 @@
         </div>
       {:else}
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-subtle">
-          <span>左键可自由拖到任意显示器 · 双击打开内存监控 · 右键可快速整理内存或切换样式</span>
+          <span>左键拖跨多屏自动缩放 · Ctrl+滚轮调大小 · 双击打开内存监控 · 右键切换 IP/样式</span>
           <button
             type="button"
             disabled={busy}

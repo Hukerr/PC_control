@@ -2367,6 +2367,10 @@ fn default_fb_ip_display() -> String {
     "auto".into()
 }
 
+fn default_fb_scale_percent() -> u32 {
+    100
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FloatBallConfig {
@@ -2390,6 +2394,12 @@ pub struct FloatBallConfig {
     /// Master window opacity percent (60..=100).
     #[serde(default = "default_fb_opacity")]
     pub opacity_percent: u32,
+    /// Automatically scale with both monitor DPI and high-resolution screen size (`short_side / 1080`).
+    #[serde(default = "default_true")]
+    pub auto_scale: bool,
+    /// Additional user size multiplier percent (75..=200, default 100).
+    #[serde(default = "default_fb_scale_percent")]
+    pub scale_percent: u32,
     #[serde(default = "default_true")]
     pub always_on_top: bool,
     #[serde(default = "default_true")]
@@ -2401,7 +2411,9 @@ pub struct FloatBallConfig {
     /// Whether to display the live IP slot / pill on the floating ball.
     #[serde(default = "default_true")]
     pub show_ip: bool,
-    /// "auto" (public IP when known, else local LAN IPv4) | "public" | "lan"
+    /// "auto" (prefers domestic CN direct IP, else overseas/proxy IP, else physical LAN IPv4;
+    /// temporarily shows whichever channel just changed during a 6s alert flash)
+    /// | "cn" (domestic direct only) | "public" (overseas/proxy exit only) | "lan" (physical LAN only)
     #[serde(default = "default_fb_ip_display")]
     pub ip_display: String,
     /// Masks middle octet on the floating ball (`104.28.*.9`) for screenshots/screen-sharing.
@@ -2423,6 +2435,8 @@ impl Default for FloatBallConfig {
             double_click_action: default_fb_dblclick(),
             interval_secs: default_fb_interval(),
             opacity_percent: default_fb_opacity(),
+            auto_scale: true,
+            scale_percent: default_fb_scale_percent(),
             always_on_top: true,
             snap_to_edge: true,
             locked: false,
@@ -2450,6 +2464,12 @@ pub struct FloatBallTelemetry {
     pub display_temp_c: Option<i32>,
     pub display_temp_label: String,
     #[serde(default)]
+    pub cn_ip: Option<String>,
+    #[serde(default)]
+    pub cn_ip_country: Option<String>,
+    #[serde(default)]
+    pub cn_ip_location: Option<String>,
+    #[serde(default)]
     pub public_ip: Option<String>,
     #[serde(default)]
     pub public_ip_country: Option<String>,
@@ -2458,6 +2478,14 @@ pub struct FloatBallTelemetry {
     #[serde(default)]
     pub lan_ip: Option<String>,
     #[serde(default)]
+    pub lan_adapter: Option<String>,
+    #[serde(default)]
+    pub tun_ip: Option<String>,
+    #[serde(default)]
+    pub tun_adapter: Option<String>,
+    #[serde(default)]
+    pub last_changed_kind: Option<String>,
+    #[serde(default)]
     pub display_ip: Option<String>,
     #[serde(default)]
     pub display_ip_label: String,
@@ -2465,6 +2493,9 @@ pub struct FloatBallTelemetry {
     pub ip_online: bool,
     #[serde(default)]
     pub ip_mismatch: bool,
+    /// Effective render scale percent currently applied on the active monitor (e.g. 200 = 2.00x).
+    #[serde(default)]
+    pub effective_scale_percent: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2485,7 +2516,7 @@ fn default_ip_interval() -> u32 {
 }
 
 fn default_ip_probe_mode() -> String {
-    "global".into()
+    "both".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2501,8 +2532,9 @@ pub struct IpGuardConfig {
     pub watch_public: bool,
     #[serde(default = "default_true")]
     pub watch_lan: bool,
-    /// "global" (ipinfo.io -> api4.ipify.org -> myip.ipip.net, ideal for VPN/proxy exits)
-    /// | "cn" (myip.ipip.net -> api4.ipify.org, ideal for direct ISP PPPoE exits)
+    /// "both" (parallel CN direct + overseas/proxy exit, strictly isolated with zero cross-zone fallback)
+    /// | "cn" (domestic direct endpoints only: ipip.net -> pconline -> oray -> 3322)
+    /// | "global" (overseas/proxy endpoints only: ipinfo.io -> ip.sb -> ipify)
     #[serde(default = "default_ip_probe_mode")]
     pub probe_mode: String,
     #[serde(default = "default_true")]
@@ -2515,7 +2547,10 @@ pub struct IpGuardConfig {
     pub sound_on_change: bool,
     #[serde(default)]
     pub mask_ip_in_ui: bool,
-    /// Optional expected public IP baseline; triggers mismatch warning when different.
+    /// Optional expected domestic direct public IP baseline; triggers mismatch warning when different.
+    #[serde(default)]
+    pub expected_cn_ip: String,
+    /// Optional expected overseas/proxy public IP baseline; triggers mismatch warning when different.
     #[serde(default)]
     pub expected_public_ip: String,
 }
@@ -2533,6 +2568,7 @@ impl Default for IpGuardConfig {
             notify_toast: true,
             sound_on_change: false,
             mask_ip_in_ui: false,
+            expected_cn_ip: String::new(),
             expected_public_ip: String::new(),
         }
     }
@@ -2543,7 +2579,7 @@ impl Default for IpGuardConfig {
 pub struct IpChangeEvent {
     pub id: String,
     pub timestamp: String,
-    /// "public" | "lan"
+    /// "cn" (domestic direct) | "public" (overseas/proxy exit) | "lan" (local IPv4)
     pub kind: String,
     pub old_ip: Option<String>,
     pub new_ip: String,
@@ -2565,6 +2601,24 @@ pub struct IpChangeEvent {
 #[serde(rename_all = "camelCase")]
 pub struct IpGuardSnapshot {
     #[serde(default)]
+    pub cn_ip: Option<String>,
+    #[serde(default)]
+    pub cn_location: String,
+    #[serde(default)]
+    pub cn_country: Option<String>,
+    #[serde(default)]
+    pub cn_source: Option<String>,
+    #[serde(default)]
+    pub cn_since: Option<String>,
+    #[serde(default = "default_true")]
+    pub cn_online: bool,
+    #[serde(default)]
+    pub cn_error: Option<String>,
+    #[serde(default)]
+    pub cn_consecutive_failures: u32,
+    #[serde(default)]
+    pub cn_expected_mismatch: bool,
+    #[serde(default)]
     pub public_ip: Option<String>,
     #[serde(default)]
     pub public_location: String,
@@ -2574,12 +2628,24 @@ pub struct IpGuardSnapshot {
     pub public_source: Option<String>,
     #[serde(default)]
     pub public_since: Option<String>,
+    #[serde(default = "default_true")]
+    pub public_online: bool,
+    #[serde(default)]
+    pub public_error: Option<String>,
     #[serde(default)]
     pub lan_ip: Option<String>,
+    #[serde(default)]
+    pub lan_adapter: Option<String>,
     #[serde(default)]
     pub lan_is_tun: bool,
     #[serde(default)]
     pub lan_since: Option<String>,
+    #[serde(default)]
+    pub tun_ip: Option<String>,
+    #[serde(default)]
+    pub tun_adapter: Option<String>,
+    #[serde(default)]
+    pub last_changed_kind: Option<String>,
     #[serde(default)]
     pub last_checked_at: Option<String>,
     #[serde(default)]

@@ -50,7 +50,8 @@ pub fn sanitize_config(mut cfg: FloatBallConfig) -> FloatBallConfig {
         _ => "auto".into(),
     };
     cfg.ip_display = match cfg.ip_display.trim().to_ascii_lowercase().as_str() {
-        "public" => "public".into(),
+        "cn" | "direct" => "cn".into(),
+        "public" | "global" | "proxy" => "public".into(),
         "lan" => "lan".into(),
         _ => "auto".into(),
     };
@@ -62,6 +63,7 @@ pub fn sanitize_config(mut cfg: FloatBallConfig) -> FloatBallConfig {
     };
     cfg.interval_secs = cfg.interval_secs.clamp(1, 5);
     cfg.opacity_percent = cfg.opacity_percent.clamp(60, 100);
+    cfg.scale_percent = cfg.scale_percent.clamp(75, 200);
     if cfg.pos_x.is_none() || cfg.pos_y.is_none() {
         cfg.pos_x = None;
         cfg.pos_y = None;
@@ -105,17 +107,35 @@ pub fn pick_display_temp(
     }
 }
 
+/// Selects `(formatted_ip, compact_label, channel_online, channel_mismatch)` for the floating ball.
 pub fn pick_display_ip(
     mode: &str,
-    public_ip: Option<&str>,
-    public_country: Option<&str>,
+    snap: &IpGuardSnapshot,
     lan_ip: Option<&str>,
     lan_is_tun: bool,
     mask: bool,
-) -> (Option<String>, String) {
-    let pub_lbl = || match public_country.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(cc) => format!("PUB · {cc}"),
-        None => "PUB".to_string(),
+    flash_active: bool,
+) -> (Option<String>, String, bool, bool) {
+    let same_exit = matches!(
+        (snap.cn_ip.as_deref(), snap.public_ip.as_deref()),
+        (Some(c), Some(p)) if c == p
+    );
+    let cn_lbl = || match snap.cn_country.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(cc) if cc.eq_ignore_ascii_case("CN") => "直连 · CN".to_string(),
+        Some(cc) => format!("直连 · {cc}"),
+        None => "直连".to_string(),
+    };
+    let pub_lbl = || {
+        let prefix = if same_exit { "公网" } else { "代理" };
+        match snap
+            .public_country
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(cc) => format!("{prefix} · {cc}"),
+            None => prefix.to_string(),
+        }
     };
     let lan_lbl = || {
         if lan_is_tun {
@@ -124,16 +144,60 @@ pub fn pick_display_ip(
             "LAN".to_string()
         }
     };
-    let (raw, label) = match mode {
-        "public" => (public_ip.map(ToString::to_string), pub_lbl()),
-        "lan" => (lan_ip.map(ToString::to_string), lan_lbl()),
+
+    let (raw, label, online, mismatch) = match mode {
+        "cn" => (
+            snap.cn_ip.clone(),
+            cn_lbl(),
+            snap.cn_online,
+            snap.cn_expected_mismatch,
+        ),
+        "public" => (
+            snap.public_ip.clone(),
+            pub_lbl(),
+            snap.public_online,
+            snap.expected_mismatch,
+        ),
+        "lan" => (
+            lan_ip.map(ToString::to_string),
+            lan_lbl(),
+            lan_ip.is_some(),
+            false,
+        ),
         _ => {
-            if let Some(pip) = public_ip {
-                (Some(pip.to_string()), pub_lbl())
-            } else if let Some(lip) = lan_ip {
-                (Some(lip.to_string()), lan_lbl())
+            let any_mismatch = snap.cn_expected_mismatch || snap.expected_mismatch;
+            let override_pick = if flash_active {
+                match snap.last_changed_kind.as_deref() {
+                    Some("cn") if snap.cn_ip.is_some() => Some((
+                        snap.cn_ip.clone(),
+                        cn_lbl(),
+                        snap.cn_online,
+                        snap.cn_expected_mismatch,
+                    )),
+                    Some("public") if snap.public_ip.is_some() => Some((
+                        snap.public_ip.clone(),
+                        pub_lbl(),
+                        snap.public_online,
+                        snap.expected_mismatch,
+                    )),
+                    Some("lan") if lan_ip.is_some() => {
+                        Some((lan_ip.map(ToString::to_string), lan_lbl(), true, false))
+                    }
+                    _ => None,
+                }
             } else {
-                (None, "IP".to_string())
+                None
+            };
+            if let Some(hit) = override_pick {
+                hit
+            } else if let Some(ref cip) = snap.cn_ip {
+                (Some(cip.clone()), cn_lbl(), snap.cn_online, any_mismatch)
+            } else if let Some(ref pip) = snap.public_ip {
+                (Some(pip.clone()), pub_lbl(), snap.public_online, any_mismatch)
+            } else if let Some(lip) = lan_ip {
+                (Some(lip.to_string()), lan_lbl(), snap.online, any_mismatch)
+            } else {
+                (None, "IP".to_string(), snap.online, false)
             }
         }
     };
@@ -144,7 +208,54 @@ pub fn pick_display_ip(
             s
         }
     });
-    (formatted, label)
+    (formatted, label, online, mismatch)
+}
+
+fn ip_change_alert_text(kind: Option<&str>, compact: bool) -> &'static str {
+    match (kind, compact) {
+        (Some("cn"), true) => "直连已变",
+        (Some("cn"), false) => "直连已变更",
+        (Some("public"), true) => "代理已变",
+        (Some("public"), false) => "代理已变更",
+        (Some("lan"), true) => "内网已变",
+        (Some("lan"), false) => "内网已变更",
+        (_, _) => "IP 已变更",
+    }
+}
+
+/// Computes effective pixel scale (`render_px / logical_dip`) for a monitor.
+///
+/// When `auto_scale` is enabled, uses `max(dpi_scale, short_side / 1080.0)` so the floating ball
+/// maintains a consistent, comfortable visual proportion across mixed 1080p / 2K / 4K / 5K screens
+/// (e.g. `1.00×` on 1080p@100%, `1.33×` on 1440p@100%, `2.00×` on 4K@100%/150%/200%), then applies
+/// the user's `scale_percent` multiplier (`75..=200`).
+pub fn compute_effective_scale(
+    mon_width_px: i32,
+    mon_height_px: i32,
+    mon_dpi: u32,
+    auto_scale: bool,
+    scale_percent: u32,
+    canvas_width_dip: f32,
+) -> f32 {
+    let dpi_scale = if mon_dpi >= 72 {
+        (mon_dpi as f32 / 96.0).clamp(0.75, 3.5)
+    } else {
+        1.0
+    };
+    let base_scale = if auto_scale && mon_width_px > 0 && mon_height_px > 0 {
+        let short_side = mon_width_px.min(mon_height_px) as f32;
+        let res_scale = (short_side / 1080.0).clamp(1.0, 3.0);
+        dpi_scale.max(res_scale)
+    } else {
+        dpi_scale
+    };
+    let user_mult = (scale_percent.clamp(75, 200) as f32) / 100.0;
+    let mut eff = (base_scale * user_mult).clamp(0.75, 4.5);
+    if mon_width_px > 0 && canvas_width_dip > 1.0 {
+        let max_by_width = ((mon_width_px as f32) * 0.85 / canvas_width_dip).max(0.75);
+        eff = eff.min(max_by_width);
+    }
+    eff
 }
 
 /// Computes logical DIP canvas `(width, height)` including generous drop-shadow margin.
@@ -828,7 +939,7 @@ pub struct RenderOptions<'a> {
 /// Renders the entire glassmorphic floating widget into a top-down premultiplied BGRA buffer
 /// (`width * height * 4` bytes, matching both `CreateDIBSection` and GDI+ `PixelFormat32bppPARGB`).
 pub fn render_widget_bgra(opts: &RenderOptions<'_>) -> (i32, i32, Vec<u8>) {
-    let scale = opts.dpi_scale.clamp(0.75, 3.5);
+    let scale = opts.dpi_scale.clamp(0.75, 4.5);
     let (cw_dip, ch_dip) = canvas_dip_size(opts.style, opts.show_ip);
     let width = (cw_dip * scale).round().max(16.0) as i32;
     let height = (ch_dip * scale).round().max(16.0) as i32;
@@ -880,7 +991,7 @@ fn ip_status_dot_color(
 }
 
 fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOptions<'_>) {
-    let scale = opts.dpi_scale.clamp(0.75, 3.5);
+    let scale = opts.dpi_scale.clamp(0.75, 4.5);
     let inv_scale = 1.0 / scale;
     let aa = 0.65 * inv_scale;
     let is_orb = opts.style == "orb";
@@ -1327,7 +1438,7 @@ fn paint_gdiplus_text(
 
     const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
 
-    let scale = opts.dpi_scale.clamp(0.75, 3.5);
+    let scale = opts.dpi_scale.clamp(0.75, 4.5);
     let (bl, bt, br, bb) = body;
     let bcx = (bl + br) * 0.5;
     let bcy = (bt + bb) * 0.5;
@@ -1590,7 +1701,7 @@ fn paint_gdiplus_text(
                     if opts.ip_flash > 0.62 {
                         draw_text(
                             fam_cjk,
-                            "IP 已变更",
+                            ip_change_alert_text(tel.last_changed_kind.as_deref(), true),
                             9.2,
                             true,
                             ip_alert_col,
@@ -1805,7 +1916,7 @@ fn paint_gdiplus_text(
                     if opts.ip_flash > 0.08 {
                         draw_text(
                             fam_cjk,
-                            "IP 已变更",
+                            ip_change_alert_text(tel.last_changed_kind.as_deref(), false),
                             8.2,
                             true,
                             ip_alert_col,
@@ -1912,10 +2023,13 @@ mod win_window {
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
         MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
-        MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::HiDpi::{
+        GetDpiForMonitor, GetDpiForWindow, SetThreadDpiAwarenessContext,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     };
@@ -1926,22 +2040,24 @@ mod win_window {
         SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
         TrackPopupMenuEx, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, GWL_EXSTYLE,
         GWLP_USERDATA, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MF_CHECKED, MF_GRAYED,
-        MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WM_APP,
-        WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
-        WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL,
+        WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     use super::sensors::{system_prefers_light, CpuSampler, NvmlSession};
     use super::{
-        canvas_dip_size, clamp_and_snap_pos, outer_visible_dip_rect, pick_display_ip,
-        pick_display_temp, render_widget_into, save_config_to_store, FloatBallEvent,
-        RenderOptions, SharedState,
+        canvas_dip_size, clamp_and_snap_pos, compute_effective_scale, outer_visible_dip_rect,
+        pick_display_ip, pick_display_temp, render_widget_into, save_config_to_store,
+        FloatBallEvent, RenderOptions, SharedState,
     };
     const WM_MOUSELEAVE: u32 = 0x02A3;
+    const WM_MOUSEWHEEL: u32 = 0x020A;
+    const MK_CONTROL_MASK: usize = 0x0008;
     use crate::core::store::Store;
     use crate::core::types::{FloatBallConfig, FloatBallTelemetry};
 
@@ -1970,12 +2086,22 @@ mod win_window {
     const CMD_OPEN_IP: i32 = 1034;
     const CMD_TOGGLE_SHOW_IP: i32 = 1035;
     const CMD_IP_AUTO: i32 = 1036;
+    const CMD_IP_CN: i32 = 1044;
     const CMD_IP_PUBLIC: i32 = 1037;
     const CMD_IP_LAN: i32 = 1038;
     const CMD_TOGGLE_MASK_IP: i32 = 1039;
+    const CMD_COPY_CN_IP: i32 = 1045;
+    const CMD_COPY_PUB_IP: i32 = 1046;
     const CMD_TOGGLE_TOPMOST: i32 = 1040;
     const CMD_TOGGLE_LOCK: i32 = 1041;
     const CMD_TOGGLE_SNAP: i32 = 1042;
+    const CMD_TOGGLE_AUTO_SCALE: i32 = 1050;
+    const CMD_SCALE_85: i32 = 1051;
+    const CMD_SCALE_100: i32 = 1052;
+    const CMD_SCALE_125: i32 = 1053;
+    const CMD_SCALE_150: i32 = 1054;
+    const CMD_SCALE_175: i32 = 1055;
+    const CMD_SCALE_200: i32 = 1056;
     const CMD_RESET_POS: i32 = 1043;
     const CMD_HIDE: i32 = 1099;
 
@@ -2088,6 +2214,46 @@ mod win_window {
         }
     }
 
+    fn query_monitor_scale_for_hmon(hmon: HMONITOR, cfg: &FloatBallConfig, fallback_dpi: u32) -> f32 {
+        unsafe {
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            let (mw, mh) = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                (
+                    (mi.rcMonitor.right - mi.rcMonitor.left).max(1),
+                    (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1),
+                )
+            } else {
+                (1920, 1080)
+            };
+            let mut dpi_x: u32 = 0;
+            let mut dpi_y: u32 = 0;
+            let dpi = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                && dpi_x >= 72
+            {
+                dpi_x
+            } else if fallback_dpi >= 72 {
+                fallback_dpi
+            } else {
+                96
+            };
+            let (cw_dip, _) = canvas_dip_size(&cfg.style, cfg.show_ip);
+            compute_effective_scale(mw, mh, dpi, cfg.auto_scale, cfg.scale_percent, cw_dip)
+        }
+    }
+
+    pub fn preview_effective_scale_percent(cfg: &FloatBallConfig) -> u32 {
+        unsafe {
+            let hmon = match (cfg.pos_x, cfg.pos_y) {
+                (Some(x), Some(y)) => {
+                    MonitorFromPoint(POINT { x: x + 60, y: y + 30 }, MONITOR_DEFAULTTONEAREST)
+                }
+                _ => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+            };
+            (query_monitor_scale_for_hmon(hmon, cfg, 96) * 100.0).round() as u32
+        }
+    }
+
     struct WindowCtx {
         shared: Arc<SharedState>,
         store: Arc<Store>,
@@ -2098,8 +2264,7 @@ mod win_window {
         last_ssd_poll: Option<Instant>,
         last_ssd_temp: Option<i32>,
         last_lan_poll: Option<Instant>,
-        local_lan_ip: Option<String>,
-        local_lan_tun: bool,
+        local_net: crate::core::ip_guard::LocalIpv4Detection,
         dpi_scale: f32,
         dib: Option<DibSurface>,
         hovered: bool,
@@ -2201,27 +2366,66 @@ mod win_window {
             )
         }
 
+        fn sync_scale_for_hmon(&mut self, hmon: HMONITOR, fallback_dpi: u32) -> bool {
+            let next = query_monitor_scale_for_hmon(hmon, &self.config, fallback_dpi);
+            let changed = (next - self.dpi_scale).abs() > 0.005;
+            self.dpi_scale = next;
+            let eff_pct = (next * 100.0).round() as u32;
+            if self.telemetry.effective_scale_percent != eff_pct {
+                self.telemetry.effective_scale_percent = eff_pct;
+                self.shared.telemetry.lock().effective_scale_percent = eff_pct;
+            }
+            changed
+        }
+
+        fn sync_scale_for_window(&mut self, hwnd: HWND) -> bool {
+            unsafe {
+                let mut wr = RECT::default();
+                let hmon = if GetWindowRect(hwnd, &mut wr).is_ok() {
+                    let center = POINT {
+                        x: (wr.left + wr.right) / 2,
+                        y: (wr.top + wr.bottom) / 2,
+                    };
+                    MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST)
+                } else {
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
+                };
+                let fb_dpi = GetDpiForWindow(hwnd);
+                self.sync_scale_for_hmon(hmon, fb_dpi)
+            }
+        }
+
         fn ensure_visible_after_display_change(&mut self, hwnd: HWND) {
             let mut wr = RECT::default();
             if unsafe { GetWindowRect(hwnd, &mut wr).is_err() } {
                 return;
             }
-            let (nx, ny) = self.clamp_to_nearest_monitor(wr.left, wr.top, false);
-            if nx != wr.left || ny != wr.top {
-                unsafe {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND::default(),
-                        nx,
-                        ny,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
+            let (old_w, old_h) = ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
+            let scale_changed = self.sync_scale_for_window(hwnd);
+            let (new_w, new_h) = self.current_px_size();
+            let cand_x = wr.left - (new_w - old_w) / 2;
+            let cand_y = wr.top - (new_h - old_h) / 2;
+            let (nx, ny) = self.clamp_to_nearest_monitor(cand_x, cand_y, false);
+            if scale_changed || nx != wr.left || ny != wr.top {
+                self.paint_at(hwnd, Some(POINT { x: nx, y: ny }));
                 self.config.pos_x = Some(nx);
                 self.config.pos_y = Some(ny);
                 self.persist_and_notify();
+            }
+        }
+
+        fn resize_keep_center_and_paint(&mut self, hwnd: HWND, old_w: i32, old_h: i32, allow_snap: bool) {
+            let mut wr = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut wr).is_ok() } {
+                let (new_w, new_h) = self.current_px_size();
+                let cand_x = wr.left - (new_w - old_w) / 2;
+                let cand_y = wr.top - (new_h - old_h) / 2;
+                let (nx, ny) = self.clamp_to_nearest_monitor(cand_x, cand_y, allow_snap);
+                self.paint_at(hwnd, Some(POINT { x: nx, y: ny }));
+                self.config.pos_x = Some(nx);
+                self.config.pos_y = Some(ny);
+            } else {
+                self.paint(hwnd);
             }
         }
 
@@ -2263,36 +2467,58 @@ mod win_window {
                 self.last_ssd_poll = Some(Instant::now());
             }
 
-            // Pure local zero-packet LAN IP refresh every 5s (no outbound traffic).
+            // Pure local zero-packet physical LAN / TUN IP refresh every 5s (no outbound traffic).
             let should_poll_lan = force_ssd
                 || self
                     .last_lan_poll
                     .map(|t| t.elapsed() >= Duration::from_secs(5))
                     .unwrap_or(true);
             if should_poll_lan {
-                let (lip, ltun) = crate::core::ip_guard::detect_local_ipv4();
-                self.local_lan_ip = lip;
-                self.local_lan_tun = ltun;
+                self.local_net = crate::core::ip_guard::detect_local_ipv4_detailed();
                 self.last_lan_poll = Some(Instant::now());
             }
 
             let ip_snap = self.shared.ip_snapshot.lock().clone();
-            let eff_lan = self.local_lan_ip.clone().or(ip_snap.lan_ip.clone());
-            let eff_tun = if self.local_lan_ip.is_some() {
-                self.local_lan_tun
+            let has_local = self.local_net.lan_ip.is_some();
+            let eff_lan = if has_local {
+                self.local_net.lan_ip.clone()
+            } else {
+                ip_snap.lan_ip.clone()
+            };
+            let eff_adapter = if has_local {
+                self.local_net.lan_adapter.clone()
+            } else {
+                ip_snap.lan_adapter.clone()
+            };
+            let eff_tun = if has_local {
+                self.local_net.lan_is_tun
             } else {
                 ip_snap.lan_is_tun
             };
+            let eff_tun_ip = if has_local {
+                self.local_net.tun_ip.clone()
+            } else {
+                ip_snap.tun_ip.clone()
+            };
+            let eff_tun_adapter = if has_local {
+                self.local_net.tun_adapter.clone()
+            } else {
+                ip_snap.tun_adapter.clone()
+            };
+            let flash_active = self
+                .ip_flash_until
+                .map(|u| Instant::now() < u)
+                .unwrap_or(false);
 
             let (disp_t, disp_lbl) =
                 pick_display_temp(&self.config.temp_source, gpu_temp, self.last_ssd_temp);
-            let (disp_ip, disp_ip_lbl) = pick_display_ip(
+            let (disp_ip, disp_ip_lbl, ip_online, ip_mismatch) = pick_display_ip(
                 &self.config.ip_display,
-                ip_snap.public_ip.as_deref(),
-                ip_snap.public_country.as_deref(),
+                &ip_snap,
                 eff_lan.as_deref(),
                 eff_tun,
                 self.config.mask_ip,
+                flash_active,
             );
 
             self.telemetry = FloatBallTelemetry {
@@ -2306,6 +2532,13 @@ mod win_window {
                 ssd_temp_c: self.last_ssd_temp,
                 display_temp_c: disp_t,
                 display_temp_label: disp_lbl.to_string(),
+                cn_ip: ip_snap.cn_ip,
+                cn_ip_country: ip_snap.cn_country,
+                cn_ip_location: if ip_snap.cn_location.is_empty() {
+                    None
+                } else {
+                    Some(ip_snap.cn_location)
+                },
                 public_ip: ip_snap.public_ip,
                 public_ip_country: ip_snap.public_country,
                 public_ip_location: if ip_snap.public_location.is_empty() {
@@ -2314,10 +2547,15 @@ mod win_window {
                     Some(ip_snap.public_location)
                 },
                 lan_ip: eff_lan,
+                lan_adapter: eff_adapter,
+                tun_ip: eff_tun_ip,
+                tun_adapter: eff_tun_adapter,
+                last_changed_kind: ip_snap.last_changed_kind,
                 display_ip: disp_ip,
                 display_ip_label: disp_ip_lbl,
-                ip_online: ip_snap.online,
-                ip_mismatch: ip_snap.expected_mismatch,
+                ip_online,
+                ip_mismatch,
+                effective_scale_percent: (self.dpi_scale * 100.0).round() as u32,
             };
             *self.shared.telemetry.lock() = self.telemetry.clone();
             self.shared
@@ -2330,20 +2568,51 @@ mod win_window {
 
         fn refresh_ip_fields_only(&mut self) {
             let ip_snap = self.shared.ip_snapshot.lock().clone();
-            let eff_lan = ip_snap.lan_ip.clone().or_else(|| self.local_lan_ip.clone());
-            let eff_tun = if ip_snap.lan_ip.is_some() {
+            let has_snap_lan = ip_snap.lan_ip.is_some();
+            let eff_lan = if has_snap_lan {
+                ip_snap.lan_ip.clone()
+            } else {
+                self.local_net.lan_ip.clone()
+            };
+            let eff_adapter = if has_snap_lan {
+                ip_snap.lan_adapter.clone()
+            } else {
+                self.local_net.lan_adapter.clone()
+            };
+            let eff_tun = if has_snap_lan {
                 ip_snap.lan_is_tun
             } else {
-                self.local_lan_tun
+                self.local_net.lan_is_tun
             };
-            let (disp_ip, disp_ip_lbl) = pick_display_ip(
+            let eff_tun_ip = if has_snap_lan {
+                ip_snap.tun_ip.clone()
+            } else {
+                self.local_net.tun_ip.clone()
+            };
+            let eff_tun_adapter = if has_snap_lan {
+                ip_snap.tun_adapter.clone()
+            } else {
+                self.local_net.tun_adapter.clone()
+            };
+            let flash_active = self
+                .ip_flash_until
+                .map(|u| Instant::now() < u)
+                .unwrap_or(false);
+            let (disp_ip, disp_ip_lbl, ip_online, ip_mismatch) = pick_display_ip(
                 &self.config.ip_display,
-                ip_snap.public_ip.as_deref(),
-                ip_snap.public_country.as_deref(),
+                &ip_snap,
                 eff_lan.as_deref(),
                 eff_tun,
                 self.config.mask_ip,
+                flash_active,
             );
+            self.telemetry.cn_ip = ip_snap.cn_ip;
+            self.telemetry.cn_ip_country = ip_snap.cn_country;
+            self.telemetry.cn_ip_location = if ip_snap.cn_location.is_empty() {
+                None
+            } else {
+                Some(ip_snap.cn_location)
+            };
             self.telemetry.public_ip = ip_snap.public_ip;
             self.telemetry.public_ip_country = ip_snap.public_country;
             self.telemetry.public_ip_location = if ip_snap.public_location.is_empty() {
@@ -2352,10 +2621,14 @@ mod win_window {
                 Some(ip_snap.public_location)
             };
             self.telemetry.lan_ip = eff_lan;
+            self.telemetry.lan_adapter = eff_adapter;
+            self.telemetry.tun_ip = eff_tun_ip;
+            self.telemetry.tun_adapter = eff_tun_adapter;
+            self.telemetry.last_changed_kind = ip_snap.last_changed_kind;
             self.telemetry.display_ip = disp_ip;
             self.telemetry.display_ip_label = disp_ip_lbl;
-            self.telemetry.ip_online = ip_snap.online;
-            self.telemetry.ip_mismatch = ip_snap.expected_mismatch;
+            self.telemetry.ip_online = ip_online;
+            self.telemetry.ip_mismatch = ip_mismatch;
             *self.shared.telemetry.lock() = self.telemetry.clone();
         }
 
@@ -2381,6 +2654,7 @@ mod win_window {
                 }
                 Some(_) => {
                     self.ip_flash_until = None;
+                    self.refresh_ip_fields_only();
                     0.0
                 }
                 None => 0.0,
@@ -2394,6 +2668,10 @@ mod win_window {
         }
 
         fn paint(&mut self, hwnd: HWND) {
+            self.paint_at(hwnd, None);
+        }
+
+        fn paint_at(&mut self, hwnd: HWND, dst_pos: Option<POINT>) {
             let (w, h) = self.current_px_size();
             let recreate = match self.dib {
                 Some(ref d) => d.width != w || d.height != h,
@@ -2435,7 +2713,7 @@ mod win_window {
                 let _ = UpdateLayeredWindow(
                     hwnd,
                     screen_dc,
-                    None,
+                    dst_pos.as_ref().map(|p| p as *const POINT),
                     Some(&size),
                     dib.mem_dc,
                     Some(&pt_src),
@@ -2524,6 +2802,21 @@ mod win_window {
                 if let Some(st) = self.telemetry.ssd_temp_c {
                     add_info(&format!("SSD 温度 {st}°C (NVMe)"));
                 }
+                if let Some(ref cip) = self.telemetry.cn_ip {
+                    let shown = if self.config.mask_ip {
+                        crate::core::ip_guard::mask_ip_addr(cip)
+                    } else {
+                        cip.clone()
+                    };
+                    let loc = self
+                        .telemetry
+                        .cn_ip_location
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default();
+                    add_info(&format!("国内直连  {shown}{loc}"));
+                }
                 if let Some(ref pip) = self.telemetry.public_ip {
                     let shown = if self.config.mask_ip {
                         crate::core::ip_guard::mask_ip_addr(pip)
@@ -2537,7 +2830,7 @@ mod win_window {
                         .filter(|s| !s.is_empty())
                         .map(|s| format!(" ({s})"))
                         .unwrap_or_default();
-                    add_info(&format!("公网 IP  {shown}{loc}"));
+                    add_info(&format!("海外/代理  {shown}{loc}"));
                 }
                 if let Some(ref lip) = self.telemetry.lan_ip {
                     let shown = if self.config.mask_ip {
@@ -2545,7 +2838,31 @@ mod win_window {
                     } else {
                         lip.clone()
                     };
-                    add_info(&format!("局域网 IP  {shown}"));
+                    let nic = self
+                        .telemetry
+                        .lan_adapter
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default();
+                    add_info(&format!("局域网  {shown}{nic}"));
+                }
+                if let Some(ref tip) = self.telemetry.tun_ip {
+                    if self.telemetry.lan_ip.as_deref() != Some(tip.as_str()) {
+                        let shown = if self.config.mask_ip {
+                            crate::core::ip_guard::mask_ip_addr(tip)
+                        } else {
+                            tip.clone()
+                        };
+                        let nic = self
+                            .telemetry
+                            .tun_adapter
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| format!(" ({s})"))
+                            .unwrap_or_default();
+                        add_info(&format!("TUN 路由  {shown}{nic}"));
+                    }
                 }
                 add_sep();
 
@@ -2554,15 +2871,26 @@ mod win_window {
                 add_sep();
 
                 let raw_copy_ip = match self.config.ip_display.as_str() {
+                    "cn" => self.telemetry.cn_ip.clone(),
                     "public" => self.telemetry.public_ip.clone(),
                     "lan" => self.telemetry.lan_ip.clone(),
                     _ => self
                         .telemetry
-                        .public_ip
+                        .cn_ip
                         .clone()
+                        .or_else(|| self.telemetry.public_ip.clone())
                         .or_else(|| self.telemetry.lan_ip.clone()),
                 };
-                if raw_copy_ip.is_some() {
+                let copy_cn_ip = self.telemetry.cn_ip.clone();
+                let copy_pub_ip = self.telemetry.public_ip.clone();
+                let has_distinct_dual = matches!(
+                    (copy_cn_ip.as_deref(), copy_pub_ip.as_deref()),
+                    (Some(c), Some(p)) if c != p
+                );
+                if has_distinct_dual {
+                    add_item(CMD_COPY_CN_IP, "复制国内直连 IP", false);
+                    add_item(CMD_COPY_PUB_IP, "复制海外/代理 IP", false);
+                } else if raw_copy_ip.is_some() {
                     add_item(CMD_COPY_IP, "复制当前完整 IP", false);
                 }
                 add_item(CMD_CHECK_IP_NOW, "立即检测公网 IP", false);
@@ -2570,17 +2898,22 @@ mod win_window {
                 add_item(CMD_TOGGLE_SHOW_IP, "显示实时 IP 栏", self.config.show_ip);
                 add_item(
                     CMD_IP_AUTO,
-                    "IP 来源：自动（优先公网）",
+                    "IP 来源：自动（优先直连）",
                     self.config.ip_display == "auto",
                 );
                 add_item(
+                    CMD_IP_CN,
+                    "IP 来源：仅国内直连",
+                    self.config.ip_display == "cn",
+                );
+                add_item(
                     CMD_IP_PUBLIC,
-                    "IP 来源：仅公网出口",
+                    "IP 来源：仅海外/代理出口",
                     self.config.ip_display == "public",
                 );
                 add_item(
                     CMD_IP_LAN,
-                    "IP 来源：仅局域网 IPv4",
+                    "IP 来源：仅物理局域网",
                     self.config.ip_display == "lan",
                 );
                 add_item(CMD_TOGGLE_MASK_IP, "IP 隐私打码", self.config.mask_ip);
@@ -2592,6 +2925,47 @@ mod win_window {
                     self.config.style == "capsule",
                 );
                 add_item(CMD_STYLE_ORB, "形态：双环发光圆球", self.config.style == "orb");
+                if let Ok(sub_scale) = CreatePopupMenu() {
+                    let add_sub = |id: i32, label: &str, checked: bool| {
+                        let w = to_wide(label);
+                        let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
+                        let _ = AppendMenuW(sub_scale, flags, id as usize, PCWSTR(w.as_ptr()));
+                    };
+                    add_sub(
+                        CMD_TOGGLE_AUTO_SCALE,
+                        "按屏幕分辨率与 DPI 自动适配",
+                        self.config.auto_scale,
+                    );
+                    let _ = AppendMenuW(sub_scale, MF_SEPARATOR, 0, PCWSTR::null());
+                    for (id, pct, lbl) in [
+                        (CMD_SCALE_85, 85, "85%  小巧"),
+                        (CMD_SCALE_100, 100, "100%  标准"),
+                        (CMD_SCALE_125, 125, "125%  偏大"),
+                        (CMD_SCALE_150, 150, "150%  大号"),
+                        (CMD_SCALE_175, 175, "175%  特大"),
+                        (CMD_SCALE_200, 200, "200%  超大"),
+                    ] {
+                        add_sub(id, lbl, self.config.scale_percent == pct);
+                    }
+                    let _ = AppendMenuW(sub_scale, MF_SEPARATOR, 0, PCWSTR::null());
+                    let hint = to_wide("提示：悬停时 Ctrl + 滚轮可微调");
+                    let _ = AppendMenuW(
+                        sub_scale,
+                        MF_STRING | MF_GRAYED,
+                        0,
+                        PCWSTR(hint.as_ptr()),
+                    );
+                    let title = to_wide(&format!(
+                        "尺寸缩放  ({}% · 实际 {:.2}×)",
+                        self.config.scale_percent, self.dpi_scale
+                    ));
+                    let _ = AppendMenuW(
+                        hmenu,
+                        MF_POPUP,
+                        sub_scale.0 as usize,
+                        PCWSTR(title.as_ptr()),
+                    );
+                }
                 add_sep();
 
                 add_item(
@@ -2643,6 +3017,7 @@ mod win_window {
                 let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
                 let _ = DestroyMenu(hmenu);
 
+                let (old_w, old_h) = self.current_px_size();
                 let mut changed = false;
                 let mut re_clamp = false;
                 match cmd {
@@ -2655,6 +3030,16 @@ mod win_window {
                     }
                     CMD_COPY_IP => {
                         if let Some(ip) = raw_copy_ip {
+                            copy_text_to_clipboard(&ip);
+                        }
+                    }
+                    CMD_COPY_CN_IP => {
+                        if let Some(ip) = copy_cn_ip {
+                            copy_text_to_clipboard(&ip);
+                        }
+                    }
+                    CMD_COPY_PUB_IP => {
+                        if let Some(ip) = copy_pub_ip {
                             copy_text_to_clipboard(&ip);
                         }
                     }
@@ -2671,6 +3056,10 @@ mod win_window {
                     }
                     CMD_IP_AUTO => {
                         self.config.ip_display = "auto".into();
+                        changed = true;
+                    }
+                    CMD_IP_CN => {
+                        self.config.ip_display = "cn".into();
                         changed = true;
                     }
                     CMD_IP_PUBLIC => {
@@ -2739,20 +3128,52 @@ mod win_window {
                         self.config.locked = !self.config.locked;
                         changed = true;
                     }
+                    CMD_TOGGLE_AUTO_SCALE => {
+                        self.config.auto_scale = !self.config.auto_scale;
+                        changed = true;
+                        re_clamp = true;
+                    }
+                    CMD_SCALE_85 => {
+                        self.config.scale_percent = 85;
+                        changed = true;
+                        re_clamp = true;
+                    }
+                    CMD_SCALE_100 => {
+                        self.config.scale_percent = 100;
+                        changed = true;
+                        re_clamp = true;
+                    }
+                    CMD_SCALE_125 => {
+                        self.config.scale_percent = 125;
+                        changed = true;
+                        re_clamp = true;
+                    }
+                    CMD_SCALE_150 => {
+                        self.config.scale_percent = 150;
+                        changed = true;
+                        re_clamp = true;
+                    }
+                    CMD_SCALE_175 => {
+                        self.config.scale_percent = 175;
+                        changed = true;
+                        re_clamp = true;
+                    }
+                    CMD_SCALE_200 => {
+                        self.config.scale_percent = 200;
+                        changed = true;
+                        re_clamp = true;
+                    }
                     CMD_RESET_POS => {
+                        let hmon_primary =
+                            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+                        self.sync_scale_for_hmon(hmon_primary, GetDpiForWindow(hwnd));
                         let (dx, dy) = self.default_origin();
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND::default(),
-                            dx,
-                            dy,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
+                        self.paint_at(hwnd, Some(POINT { x: dx, y: dy }));
                         self.config.pos_x = Some(dx);
                         self.config.pos_y = Some(dy);
-                        changed = true;
+                        self.apply_window_styles(hwnd);
+                        self.persist_and_notify();
+                        return;
                     }
                     CMD_HIDE => {
                         self.config.enabled = false;
@@ -2771,25 +3192,12 @@ mod win_window {
                     self.telemetry.display_temp_c = dt;
                     self.telemetry.display_temp_label = dl.to_string();
                     self.refresh_ip_fields_only();
+                    let scale_changed = self.sync_scale_for_window(hwnd);
                     self.apply_window_styles(hwnd);
-                    self.paint(hwnd);
-                    if re_clamp {
-                        let mut wr = RECT::default();
-                        if GetWindowRect(hwnd, &mut wr).is_ok() {
-                            let (nx, ny) =
-                                self.clamp_to_nearest_monitor(wr.left, wr.top, false);
-                            let _ = SetWindowPos(
-                                hwnd,
-                                HWND::default(),
-                                nx,
-                                ny,
-                                0,
-                                0,
-                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                            );
-                            self.config.pos_x = Some(nx);
-                            self.config.pos_y = Some(ny);
-                        }
+                    if re_clamp || scale_changed {
+                        self.resize_keep_center_and_paint(hwnd, old_w, old_h, false);
+                    } else {
+                        self.paint(hwnd);
                     }
                     self.persist_and_notify();
                 }
@@ -2841,8 +3249,11 @@ mod win_window {
                     let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                     return LRESULT(0);
                 }
-                let size_changed =
-                    next.style != ctx.config.style || next.show_ip != ctx.config.show_ip;
+                let (old_w, old_h) = ctx.current_px_size();
+                let size_changed = next.style != ctx.config.style
+                    || next.show_ip != ctx.config.show_ip
+                    || next.auto_scale != ctx.config.auto_scale
+                    || next.scale_percent != ctx.config.scale_percent;
                 ctx.config = next;
                 let (dt, dl) = pick_display_temp(
                     &ctx.config.temp_source,
@@ -2852,10 +3263,14 @@ mod win_window {
                 ctx.telemetry.display_temp_c = dt;
                 ctx.telemetry.display_temp_label = dl.to_string();
                 ctx.refresh_ip_fields_only();
+                let scale_changed = ctx.sync_scale_for_window(hwnd);
                 ctx.apply_window_styles(hwnd);
-                ctx.paint(hwnd);
-                if size_changed {
-                    ctx.ensure_visible_after_display_change(hwnd);
+                if size_changed || scale_changed {
+                    ctx.resize_keep_center_and_paint(hwnd, old_w, old_h, false);
+                    *ctx.shared.config.lock() = ctx.config.clone();
+                    let _ = save_config_to_store(&ctx.store, &ctx.config);
+                } else {
+                    ctx.paint(hwnd);
                 }
                 LRESULT(0)
             }
@@ -2870,21 +3285,17 @@ mod win_window {
                 LRESULT(0)
             }
             MSG_IP_ALERT => {
+                ctx.ip_flash_until = Some(Instant::now() + Duration::from_secs(6));
                 ctx.refresh_ip_fields_only();
                 ctx.start_ip_flash(hwnd);
                 LRESULT(0)
             }
             MSG_RESET_POS => {
+                let hmon_primary =
+                    MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+                ctx.sync_scale_for_hmon(hmon_primary, GetDpiForWindow(hwnd));
                 let (dx, dy) = ctx.default_origin();
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND::default(),
-                    dx,
-                    dy,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                ctx.paint_at(hwnd, Some(POINT { x: dx, y: dy }));
                 ctx.config.pos_x = Some(dx);
                 ctx.config.pos_y = Some(dy);
                 ctx.persist_and_notify();
@@ -2929,15 +3340,33 @@ mod win_window {
                             ctx.dragging = true;
                         }
                         if ctx.dragging {
-                            let _ = SetWindowPos(
-                                hwnd,
-                                HWND::default(),
-                                ctx.drag_win_start.x + dx,
-                                ctx.drag_win_start.y + dy,
-                                0,
-                                0,
-                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                            );
+                            let cur_x = ctx.drag_win_start.x + dx;
+                            let cur_y = ctx.drag_win_start.y + dy;
+                            let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                            let (old_w, old_h) = ctx.current_px_size();
+                            if ctx.sync_scale_for_hmon(hmon, GetDpiForWindow(hwnd)) {
+                                // Smoothly scale right under the cursor when crossing monitors.
+                                let rx = ((pt.x - cur_x) as f32 / old_w.max(1) as f32)
+                                    .clamp(0.12, 0.88);
+                                let ry = ((pt.y - cur_y) as f32 / old_h.max(1) as f32)
+                                    .clamp(0.12, 0.88);
+                                let (new_w, new_h) = ctx.current_px_size();
+                                let nl = pt.x - (rx * new_w as f32).round() as i32;
+                                let nt = pt.y - (ry * new_h as f32).round() as i32;
+                                ctx.drag_cursor_start = pt;
+                                ctx.drag_win_start = POINT { x: nl, y: nt };
+                                ctx.paint_at(hwnd, Some(POINT { x: nl, y: nt }));
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    cur_x,
+                                    cur_y,
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
                         }
                     }
                 } else {
@@ -2976,8 +3405,24 @@ mod win_window {
                     if was_drag {
                         let mut wr = RECT::default();
                         if GetWindowRect(hwnd, &mut wr).is_ok() {
-                            let (nx, ny) = ctx.clamp_to_nearest_monitor(wr.left, wr.top, true);
-                            if nx != wr.left || ny != wr.top {
+                            let (old_w, old_h) =
+                                ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1));
+                            let scaled = ctx.sync_scale_for_window(hwnd);
+                            let (new_w, new_h) = ctx.current_px_size();
+                            let cand_x = if scaled {
+                                wr.left - (new_w - old_w) / 2
+                            } else {
+                                wr.left
+                            };
+                            let cand_y = if scaled {
+                                wr.top - (new_h - old_h) / 2
+                            } else {
+                                wr.top
+                            };
+                            let (nx, ny) = ctx.clamp_to_nearest_monitor(cand_x, cand_y, true);
+                            if scaled {
+                                ctx.paint_at(hwnd, Some(POINT { x: nx, y: ny }));
+                            } else if nx != wr.left || ny != wr.top {
                                 let _ = SetWindowPos(
                                     hwnd,
                                     HWND::default(),
@@ -3023,23 +3468,36 @@ mod win_window {
                 ctx.show_context_menu(hwnd);
                 LRESULT(0)
             }
+            WM_MOUSEWHEEL => {
+                if (wparam.0 & MK_CONTROL_MASK) != 0 {
+                    let delta = ((wparam.0 >> 16) as u16) as i16;
+                    let step: i32 = if delta > 0 { 5 } else if delta < 0 { -5 } else { 0 };
+                    if step != 0 {
+                        let next = (ctx.config.scale_percent as i32 + step).clamp(75, 200) as u32;
+                        if next != ctx.config.scale_percent {
+                            let (old_w, old_h) = ctx.current_px_size();
+                            ctx.config.scale_percent = next;
+                            ctx.sync_scale_for_window(hwnd);
+                            ctx.resize_keep_center_and_paint(hwnd, old_w, old_h, false);
+                            ctx.persist_and_notify();
+                        }
+                    }
+                    LRESULT(0)
+                } else {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+            }
             WM_DPICHANGED => {
                 let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
-                if new_dpi >= 72 {
-                    ctx.dpi_scale = (new_dpi as f32 / 96.0).clamp(0.75, 3.5);
-                    if !ctx.dragging && lparam.0 != 0 {
-                        let suggested = &*(lparam.0 as *const RECT);
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND::default(),
-                            suggested.left,
-                            suggested.top,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
+                let (old_w, old_h) = ctx.current_px_size();
+                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if ctx.sync_scale_for_hmon(hmon, new_dpi) {
+                    if !ctx.dragging {
+                        ctx.resize_keep_center_and_paint(hwnd, old_w, old_h, false);
+                        ctx.persist_and_notify();
+                    } else {
+                        ctx.paint(hwnd);
                     }
-                    ctx.paint(hwnd);
                 }
                 LRESULT(0)
             }
@@ -3074,6 +3532,8 @@ mod win_window {
 
     pub fn run_window_loop(shared: Arc<SharedState>, store: Arc<Store>) {
         unsafe {
+            // Ensure this dedicated Win32 thread receives true physical monitor coordinates & DPI.
+            let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let hinst: HINSTANCE = GetModuleHandleW(PCWSTR::null())
                 .map(Into::into)
                 .unwrap_or_default();
@@ -3121,12 +3581,14 @@ mod win_window {
                 return;
             }
 
-            let dpi = GetDpiForWindow(hwnd);
-            let dpi_scale = if dpi >= 72 {
-                (dpi as f32 / 96.0).clamp(0.75, 3.5)
-            } else {
-                1.0
+            let target_hmon = match (cfg.pos_x, cfg.pos_y) {
+                (Some(x), Some(y)) => {
+                    MonitorFromPoint(POINT { x: x + 60, y: y + 30 }, MONITOR_DEFAULTTONEAREST)
+                }
+                _ => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
             };
+            let dpi_scale =
+                query_monitor_scale_for_hmon(target_hmon, &cfg, GetDpiForWindow(hwnd));
 
             let nvml = NvmlSession::try_open();
             let mut cpu = CpuSampler::default();
@@ -3144,8 +3606,7 @@ mod win_window {
                 last_ssd_poll: None,
                 last_ssd_temp: None,
                 last_lan_poll: None,
-                local_lan_ip: None,
-                local_lan_tun: false,
+                local_net: crate::core::ip_guard::LocalIpv4Detection::default(),
                 dpi_scale,
                 dib: None,
                 hovered: false,
@@ -3159,11 +3620,11 @@ mod win_window {
                 last_interval_ms: interval_ms,
             });
 
+            // Compute initial origin using the target monitor's real DPI & resolution scale.
             let (init_x, init_y) = match (ctx.config.pos_x, ctx.config.pos_y) {
                 (Some(x), Some(y)) => ctx.clamp_to_nearest_monitor(x, y, false),
                 _ => ctx.default_origin(),
             };
-            // Verify target monitor exists and refresh DPI for that monitor.
             let _ = SetWindowPos(
                 hwnd,
                 if ctx.config.always_on_top {
@@ -3177,14 +3638,14 @@ mod win_window {
                 0,
                 SWP_NOSIZE | SWP_NOACTIVATE,
             );
-            let _ = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-            let mon_dpi = GetDpiForWindow(hwnd);
-            if mon_dpi >= 72 {
-                ctx.dpi_scale = (mon_dpi as f32 / 96.0).clamp(0.75, 3.5);
-            }
+            ctx.sync_scale_for_window(hwnd);
+            let (final_x, final_y) = match (ctx.config.pos_x, ctx.config.pos_y) {
+                (Some(_), Some(_)) => ctx.clamp_to_nearest_monitor(init_x, init_y, false),
+                _ => ctx.default_origin(),
+            };
 
             ctx.sample_telemetry(true);
-            ctx.paint(hwnd);
+            ctx.paint_at(hwnd, Some(POINT { x: final_x, y: final_y }));
 
             let raw_ptr = Box::into_raw(ctx);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr as isize);
@@ -3302,9 +3763,19 @@ impl FloatBallManager {
         let clean = sanitize_config(incoming);
         save_config_to_store(&self.store, &clean)?;
         let want_enabled = clean.enabled;
+        #[cfg(windows)]
+        let est_scale = if want_enabled {
+            Some(win_window::preview_effective_scale_percent(&clean))
+        } else {
+            None
+        };
         *self.shared.config.lock() = clean;
 
         if want_enabled {
+            #[cfg(windows)]
+            if let Some(est) = est_scale {
+                self.shared.telemetry.lock().effective_scale_percent = est;
+            }
             if self.shared.running.load(Ordering::SeqCst) {
                 #[cfg(windows)]
                 win_window::post_hwnd(&self.shared, win_window::MSG_APPLY_CONFIG);
@@ -3363,15 +3834,40 @@ impl FloatBallManager {
             let ssd_t = crate::core::hardware::query_primary_nvme_temperature_c();
             let (disp_t, disp_lbl) = pick_display_temp(&cfg.temp_source, gpu_t, ssd_t);
             let ip_snap = self.shared.ip_snapshot.lock().clone();
-            let (lan_live, lan_tun) = crate::core::ip_guard::detect_local_ipv4();
-            let eff_lan = lan_live.or(ip_snap.lan_ip.clone());
-            let (disp_ip, disp_ip_lbl) = pick_display_ip(
+            let loc = crate::core::ip_guard::detect_local_ipv4_detailed();
+            let has_local = loc.lan_ip.is_some();
+            let eff_lan = if has_local {
+                loc.lan_ip
+            } else {
+                ip_snap.lan_ip.clone()
+            };
+            let eff_adapter = if has_local {
+                loc.lan_adapter
+            } else {
+                ip_snap.lan_adapter.clone()
+            };
+            let eff_tun = if has_local {
+                loc.lan_is_tun
+            } else {
+                ip_snap.lan_is_tun
+            };
+            let eff_tun_ip = if has_local {
+                loc.tun_ip
+            } else {
+                ip_snap.tun_ip.clone()
+            };
+            let eff_tun_adapter = if has_local {
+                loc.tun_adapter
+            } else {
+                ip_snap.tun_adapter.clone()
+            };
+            let (disp_ip, disp_ip_lbl, ip_online, ip_mismatch) = pick_display_ip(
                 &cfg.ip_display,
-                ip_snap.public_ip.as_deref(),
-                ip_snap.public_country.as_deref(),
+                &ip_snap,
                 eff_lan.as_deref(),
-                lan_tun || ip_snap.lan_is_tun,
+                eff_tun,
                 cfg.mask_ip,
+                false,
             );
             let tel = FloatBallTelemetry {
                 ram_percent: ram_pct.min(100),
@@ -3384,6 +3880,13 @@ impl FloatBallManager {
                 ssd_temp_c: ssd_t,
                 display_temp_c: disp_t,
                 display_temp_label: disp_lbl.to_string(),
+                cn_ip: ip_snap.cn_ip,
+                cn_ip_country: ip_snap.cn_country,
+                cn_ip_location: if ip_snap.cn_location.is_empty() {
+                    None
+                } else {
+                    Some(ip_snap.cn_location)
+                },
                 public_ip: ip_snap.public_ip,
                 public_ip_country: ip_snap.public_country,
                 public_ip_location: if ip_snap.public_location.is_empty() {
@@ -3392,10 +3895,18 @@ impl FloatBallManager {
                     Some(ip_snap.public_location)
                 },
                 lan_ip: eff_lan,
+                lan_adapter: eff_adapter,
+                tun_ip: eff_tun_ip,
+                tun_adapter: eff_tun_adapter,
+                last_changed_kind: ip_snap.last_changed_kind,
                 display_ip: disp_ip,
                 display_ip_label: disp_ip_lbl,
-                ip_online: ip_snap.online,
-                ip_mismatch: ip_snap.expected_mismatch,
+                ip_online,
+                ip_mismatch,
+                #[cfg(windows)]
+                effective_scale_percent: win_window::preview_effective_scale_percent(&cfg),
+                #[cfg(not(windows))]
+                effective_scale_percent: cfg.scale_percent,
             };
             (tel, nvml_ok, ssd_t.is_some())
         };
@@ -3481,6 +3992,8 @@ mod tests {
             double_click_action: "explode".into(),
             interval_secs: 99,
             opacity_percent: 10,
+            auto_scale: true,
+            scale_percent: 999,
             always_on_top: false,
             snap_to_edge: true,
             locked: true,
@@ -3499,6 +4012,7 @@ mod tests {
         assert_eq!(clean.double_click_action, "open_memory");
         assert_eq!(clean.interval_secs, 5);
         assert_eq!(clean.opacity_percent, 60);
+        assert_eq!(clean.scale_percent, 200);
         assert_eq!(clean.pos_x, None);
         assert_eq!(clean.pos_y, None);
     }
@@ -3510,6 +4024,116 @@ mod tests {
         assert_eq!(pick_display_temp("auto", None, None), (None, "TEMP"));
         assert_eq!(pick_display_temp("gpu", None, Some(36)), (None, "GPU"));
         assert_eq!(pick_display_temp("ssd", Some(45), Some(36)), (Some(36), "SSD"));
+    }
+
+    #[test]
+    fn pick_display_ip_supports_dual_channels_and_flash_override() {
+        let snap = IpGuardSnapshot {
+            cn_ip: Some("223.104.1.8".into()),
+            cn_country: Some("CN".into()),
+            cn_online: true,
+            cn_expected_mismatch: false,
+            public_ip: Some("104.28.14.9".into()),
+            public_country: Some("US".into()),
+            public_online: true,
+            expected_mismatch: true,
+            last_changed_kind: Some("public".into()),
+            online: true,
+            ..Default::default()
+        };
+        // Auto prefers domestic CN direct IP at rest, bubbling any mismatch.
+        let (ip, lbl, on, mis) =
+            pick_display_ip("auto", &snap, Some("192.0.2.10"), false, false, false);
+        assert_eq!(ip.as_deref(), Some("223.104.1.8"));
+        assert_eq!(lbl, "直连 · CN");
+        assert!(on);
+        assert!(mis);
+
+        // During 6s change alert flash, auto highlights whichever channel just changed.
+        let (fip, flbl, _, fmis) =
+            pick_display_ip("auto", &snap, Some("192.0.2.10"), false, false, true);
+        assert_eq!(fip.as_deref(), Some("104.28.14.9"));
+        assert_eq!(flbl, "代理 · US");
+        assert!(fmis);
+
+        // Explicit modes isolate their own channel's online/mismatch state.
+        let (cip, clbl, _, cmis) =
+            pick_display_ip("cn", &snap, Some("192.0.2.10"), false, true, false);
+        assert_eq!(cip.as_deref(), Some("223.104.*.8"));
+        assert_eq!(clbl, "直连 · CN");
+        assert!(!cmis);
+
+        let (pip, plbl, _, pmis) =
+            pick_display_ip("public", &snap, Some("192.0.2.10"), false, false, false);
+        assert_eq!(pip.as_deref(), Some("104.28.14.9"));
+        assert_eq!(plbl, "代理 · US");
+        assert!(pmis);
+
+        let (lip, llbl, lon, lmis) =
+            pick_display_ip("lan", &snap, Some("192.0.2.10"), false, false, false);
+        assert_eq!(lip.as_deref(), Some("192.0.2.10"));
+        assert_eq!(llbl, "LAN");
+        assert!(lon);
+        assert!(!lmis);
+    }
+
+    #[test]
+    fn compute_effective_scale_adapts_across_mixed_monitors() {
+        let cw = 354.0;
+        // 1080p @ 100% -> 1.00x
+        assert!((compute_effective_scale(1920, 1080, 96, true, 100, cw) - 1.0).abs() < 0.01);
+        // 1080p laptop @ 125% -> honors Windows DPI (never shrinks below 1.25x)
+        assert!((compute_effective_scale(1920, 1080, 120, true, 100, cw) - 1.25).abs() < 0.01);
+        // 1440p @ 100% -> 1.333x
+        assert!((compute_effective_scale(2560, 1440, 96, true, 100, cw) - 1.333).abs() < 0.01);
+        // 4K @ 150% -> scales up to 2.00x to preserve identical screen-height ratio as 1080p
+        assert!((compute_effective_scale(3840, 2160, 144, true, 100, cw) - 2.0).abs() < 0.01);
+        // 4K @ 100% -> also 2.00x with auto_scale, drops to 1.00x when auto_scale is off
+        assert!((compute_effective_scale(3840, 2160, 96, true, 100, cw) - 2.0).abs() < 0.01);
+        assert!((compute_effective_scale(3840, 2160, 96, false, 100, cw) - 1.0).abs() < 0.01);
+        // 4K @ 150% with user 150% multiplier -> 3.00x crisp vector scaling
+        assert!((compute_effective_scale(3840, 2160, 144, true, 150, cw) - 3.0).abs() < 0.01);
+        // Narrow portrait 1080x1920 at user 200% -> capped at 85% of screen width so it never overflows
+        let narrow = compute_effective_scale(1080, 1920, 96, true, 200, cw);
+        assert!(narrow * cw <= 1080.0 * 0.85 + 0.5);
+
+        // Verify 2.0x and 3.0x 4K vector renders preserve premultiplied alpha & crisp glyphs.
+        let sample = FloatBallTelemetry {
+            ram_percent: 48,
+            cpu_percent: 22,
+            gpu_temp_c: Some(46),
+            display_temp_c: Some(46),
+            display_temp_label: "GPU".into(),
+            display_ip: Some("223.104.189.251".into()),
+            display_ip_label: "直连 · CN".into(),
+            ip_online: true,
+            effective_scale_percent: 200,
+            ..Default::default()
+        };
+        for s in [2.0_f32, 3.0_f32] {
+            let (w, h, buf) = render_widget_bgra(&RenderOptions {
+                style: "capsule",
+                show_ip: true,
+                light: false,
+                bebop: true,
+                hovered: false,
+                trim_flash: 0.0,
+                ip_flash: 0.0,
+                dpi_scale: s,
+                telemetry: &sample,
+            });
+            assert_eq!(w, (354.0 * s).round() as i32);
+            assert_eq!(h, (78.0 * s).round() as i32);
+            let mut bright = 0usize;
+            for px in buf.chunks_exact(4) {
+                assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+                if px[3] > 200 && px[0] > 220 && px[1] > 220 && px[2] > 220 {
+                    bright += 1;
+                }
+            }
+            assert!(bright > 200, "missing crisp glyphs at {s}x: {bright}");
+            assert!(buf[3] < 4, "shadow clipped at corner at {s}x");
+        }
     }
 
     #[test]
@@ -3543,14 +4167,22 @@ mod tests {
             ssd_temp_c: Some(36),
             display_temp_c: Some(45),
             display_temp_label: "GPU".into(),
+            cn_ip: Some("223.104.189.251".into()),
+            cn_ip_country: Some("CN".into()),
+            cn_ip_location: Some("中国 上海 电信".into()),
             public_ip: Some("104.28.14.9".into()),
             public_ip_country: Some("JP".into()),
             public_ip_location: Some("JP Tokyo · Cloudflare".into()),
-            lan_ip: Some("192.168.50.12".into()),
+            lan_ip: Some("192.0.2.12".into()),
+            lan_adapter: Some("以太网".into()),
+            tun_ip: Some("172.18.0.1".into()),
+            tun_adapter: Some("singbox_tun".into()),
+            last_changed_kind: Some("cn".into()),
             display_ip: Some("104.28.14.9".into()),
-            display_ip_label: "PUB · JP".into(),
+            display_ip_label: "代理 · JP".into(),
             ip_online: true,
             ip_mismatch: false,
+            effective_scale_percent: 150,
         };
         let high_ip = FloatBallTelemetry {
             ram_percent: 82,
@@ -3558,7 +4190,8 @@ mod tests {
             gpu_temp_c: Some(71),
             display_temp_c: Some(71),
             display_ip: Some("223.104.189.251".into()),
-            display_ip_label: "PUB · CN".into(),
+            display_ip_label: "直连 · CN".into(),
+            last_changed_kind: Some("cn".into()),
             ..sample.clone()
         };
 

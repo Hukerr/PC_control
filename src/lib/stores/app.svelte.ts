@@ -312,7 +312,12 @@ class AppStore {
           for (const ev of tick.newEvents) {
             if (!ev.oldIp || ev.id === this.lastIpEventId) continue;
             this.lastIpEventId = ev.id;
-            const kind = ev.kind === 'public' ? '公网 IP' : '局域网 IP';
+            const kind =
+              ev.kind === 'cn'
+                ? '国内直连 IP'
+                : ev.kind === 'public'
+                  ? '海外/代理 IP'
+                  : '局域网 IP';
             const loc = ev.newLocation ? `（${ev.newLocation}）` : '';
             this.pushToast(
               ev.expectedMismatch ? 'error' : 'warn',

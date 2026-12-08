@@ -109,6 +109,39 @@ pub fn decode_oem(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Decodes UTF-8 bytes directly, falling back to CP936 (GBK) for legacy Chinese HTTP endpoints
+/// (e.g. `whois.pconline.com.cn`) regardless of the host Windows OEM codepage.
+pub fn decode_utf8_or_gbk(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_string();
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+        const CP_GBK: u32 = 936;
+        unsafe {
+            let needed =
+                MultiByteToWideChar(CP_GBK, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, None);
+            if needed > 0 {
+                let mut wide = vec![0u16; needed as usize];
+                let written = MultiByteToWideChar(
+                    CP_GBK,
+                    MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+                    bytes,
+                    Some(&mut wide),
+                );
+                if written > 0 {
+                    return String::from_utf16_lossy(&wide[..written as usize]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 pub struct CmdOutput {
     pub code: i32,
     pub stdout: String,
@@ -145,6 +178,175 @@ pub fn format_link_speed_bps(bps: u64) -> String {
         format!("{:.0} Kbps", (bps as f64) / 1_000.0)
     } else {
         format!("{bps} bps")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveIpv4Adapter {
+    pub alias: String,
+    pub if_type: u32,
+    pub is_virtual: bool,
+    pub link_speed_bps: u64,
+    pub ipv4: String,
+    pub prefix_len: u8,
+}
+
+/// Identifies virtual / TUN / VPN / hypervisor network interfaces from NDIS metadata and name/desc.
+pub fn is_virtual_adapter_meta(is_hardware: bool, if_type: u32, lower_alias_and_desc: &str) -> bool {
+    if !is_hardware || matches!(if_type, 24 | 53 | 131) {
+        return true;
+    }
+    let hay = lower_alias_and_desc;
+    [
+        "wintun",
+        "wireguard",
+        "singbox",
+        "sing-box",
+        "clash",
+        "mihomo",
+        "easytier",
+        "flclash",
+        "hiddify",
+        "nekoray",
+        "v2ray",
+        "xray",
+        "openvpn",
+        "tailscale",
+        "zerotier",
+        "hamachi",
+        "radmin",
+        "vmware",
+        "virtualbox",
+        "hyper-v",
+        "vethernet",
+        "wsl",
+        "docker",
+        "podman",
+        "bluetooth",
+        "loopback",
+        "pseudo",
+        "tunnel",
+        "tap-windows",
+        "vpn",
+        "_tun",
+        "-tun",
+        " tun",
+        "tun ",
+        "_tap",
+        "-tap",
+        " tap",
+        "tap ",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+}
+
+/// Enumerates active IPv4 adapters via pure Win32 (`GetIfTable2` + `GetIpAddrTable`, `< 1 ms`,
+/// zero subprocesses, zero outbound packets).
+pub fn enumerate_active_ipv4_adapters_native() -> Vec<ActiveIpv4Adapter> {
+    #[cfg(windows)]
+    {
+        use std::collections::HashMap;
+        use windows::Win32::Foundation::NO_ERROR;
+        use windows::Win32::NetworkManagement::IpHelper::{
+            FreeMibTable, GetIfTable2, GetIpAddrTable, MIB_IF_TABLE2, MIB_IPADDRTABLE,
+        };
+        use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+        let mut addrs_by_idx: HashMap<u32, Vec<(String, u8)>> = HashMap::new();
+        let mut ip_buf_size = 0u32;
+        unsafe {
+            let _ = GetIpAddrTable(None, &mut ip_buf_size, false);
+        }
+        if ip_buf_size > 0 {
+            let mut raw = vec![0u8; ip_buf_size as usize];
+            let tbl_ptr = raw.as_mut_ptr() as *mut MIB_IPADDRTABLE;
+            if unsafe { GetIpAddrTable(Some(tbl_ptr), &mut ip_buf_size, false) } == 0 {
+                let count = unsafe { (*tbl_ptr).dwNumEntries } as usize;
+                let rows = unsafe { std::slice::from_raw_parts((*tbl_ptr).table.as_ptr(), count) };
+                for r in rows {
+                    let b = r.dwAddr.to_le_bytes();
+                    if b[0] == 0 || b[0] == 127 || (b[0] == 169 && b[1] == 254) {
+                        continue;
+                    }
+                    let ip = format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]);
+                    let prefix_len = r.dwMask.count_ones() as u8;
+                    addrs_by_idx
+                        .entry(r.dwIndex)
+                        .or_default()
+                        .push((ip, prefix_len));
+                }
+            }
+        }
+        if addrs_by_idx.is_empty() {
+            return Vec::new();
+        }
+
+        let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIfTable2(&mut table_ptr) } != NO_ERROR || table_ptr.is_null() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let num = unsafe { (*table_ptr).NumEntries } as usize;
+        let rows = unsafe { std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), num) };
+        for row in rows {
+            if row.OperStatus != IfOperStatusUp || row.Type == 24 {
+                continue;
+            }
+            let Some(ips) = addrs_by_idx.get(&row.InterfaceIndex) else {
+                continue;
+            };
+            let alias_end = row
+                .Alias
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(row.Alias.len());
+            let alias = String::from_utf16_lossy(&row.Alias[..alias_end])
+                .trim()
+                .to_string();
+            let desc_end = row
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(row.Description.len());
+            let desc = String::from_utf16_lossy(&row.Description[..desc_end])
+                .trim()
+                .to_string();
+            if alias.is_empty()
+                || desc.contains("WFP ")
+                || desc.contains("QoS Packet")
+                || desc.contains("Filter")
+                || desc.contains("Kernel Debug")
+                || desc.contains("Virtual Switch")
+            {
+                continue;
+            }
+            let hay = format!("{alias} {desc}").to_ascii_lowercase();
+            let is_virtual = is_virtual_adapter_meta(
+                (row.InterfaceAndOperStatusFlags._bitfield & 0x01) != 0,
+                row.Type,
+                &hay,
+            );
+            let bps = row.TransmitLinkSpeed.max(row.ReceiveLinkSpeed);
+            for (ip, prefix_len) in ips {
+                out.push(ActiveIpv4Adapter {
+                    alias: alias.clone(),
+                    if_type: row.Type,
+                    is_virtual,
+                    link_speed_bps: bps,
+                    ipv4: ip.clone(),
+                    prefix_len: *prefix_len,
+                });
+            }
+        }
+        unsafe {
+            FreeMibTable(table_ptr.cast());
+        }
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 
@@ -223,20 +425,11 @@ pub fn active_network_summary_native() -> Option<(String, String, String)> {
                 continue;
             }
             let hay = format!("{alias} {desc}").to_ascii_lowercase();
-            let is_virtual = (row.InterfaceAndOperStatusFlags._bitfield & 0x01) == 0
-                || row.Type == 131
-                || hay.contains("tun")
-                || hay.contains("tap")
-                || hay.contains("wintun")
-                || hay.contains("wireguard")
-                || hay.contains("vmware")
-                || hay.contains("virtualbox")
-                || hay.contains("hyper-v")
-                || hay.contains("vethernet")
-                || hay.contains("wsl")
-                || hay.contains("zerotier")
-                || hay.contains("tailscale")
-                || hay.contains("bluetooth");
+            let is_virtual = is_virtual_adapter_meta(
+                (row.InterfaceAndOperStatusFlags._bitfield & 0x01) != 0,
+                row.Type,
+                &hay,
+            );
 
             let ip = ipv4_by_idx
                 .get(&row.InterfaceIndex)

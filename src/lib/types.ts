@@ -1565,7 +1565,7 @@ export interface MemoryGuardTick {
 export type FloatBallStyle = 'capsule' | 'orb';
 export type FloatBallTheme = 'auto' | 'dark' | 'light' | 'bebop';
 export type FloatBallTempSource = 'auto' | 'gpu' | 'ssd';
-export type FloatBallIpDisplay = 'auto' | 'public' | 'lan';
+export type FloatBallIpDisplay = 'auto' | 'cn' | 'public' | 'lan';
 export type FloatBallDoubleClickAction = 'open_memory' | 'trim_memory' | 'open_overview' | 'open_ip';
 
 export interface FloatBallConfig {
@@ -1576,6 +1576,8 @@ export interface FloatBallConfig {
   doubleClickAction: FloatBallDoubleClickAction | string;
   intervalSecs: number;
   opacityPercent: number;
+  autoScale: boolean;
+  scalePercent: number;
   alwaysOnTop: boolean;
   snapToEdge: boolean;
   locked: boolean;
@@ -1598,14 +1600,22 @@ export interface FloatBallTelemetry {
   ssdTempC: number | null;
   displayTempC: number | null;
   displayTempLabel: string;
+  cnIp: string | null;
+  cnIpCountry: string | null;
+  cnIpLocation: string | null;
   publicIp: string | null;
   publicIpCountry: string | null;
   publicIpLocation: string | null;
   lanIp: string | null;
+  lanAdapter: string | null;
+  tunIp: string | null;
+  tunAdapter: string | null;
+  lastChangedKind: string | null;
   displayIp: string | null;
   displayIpLabel: string;
   ipOnline: boolean;
   ipMismatch: boolean;
+  effectiveScalePercent?: number;
 }
 
 export interface FloatBallStatus {
@@ -1619,7 +1629,7 @@ export interface FloatBallStatus {
 
 // ==================== Continuous IP Change Monitor (IpGuard) ====================
 
-export type IpProbeMode = 'global' | 'cn';
+export type IpProbeMode = 'both' | 'cn' | 'global';
 
 export interface IpGuardConfig {
   enabled: boolean;
@@ -1632,13 +1642,14 @@ export interface IpGuardConfig {
   notifyToast: boolean;
   soundOnChange: boolean;
   maskIpInUi: boolean;
+  expectedCnIp: string;
   expectedPublicIp: string;
 }
 
 export interface IpChangeEvent {
   id: string;
   timestamp: string;
-  kind: 'public' | 'lan' | string;
+  kind: 'cn' | 'public' | 'lan' | string;
   oldIp: string | null;
   newIp: string;
   oldLocation: string;
@@ -1650,14 +1661,29 @@ export interface IpChangeEvent {
 }
 
 export interface IpGuardSnapshot {
+  cnIp: string | null;
+  cnLocation: string;
+  cnCountry: string | null;
+  cnSource: string | null;
+  cnSince: string | null;
+  cnOnline: boolean;
+  cnError: string | null;
+  cnConsecutiveFailures: number;
+  cnExpectedMismatch: boolean;
   publicIp: string | null;
   publicLocation: string;
   publicCountry: string | null;
   publicSource: string | null;
   publicSince: string | null;
+  publicOnline: boolean;
+  publicError: string | null;
   lanIp: string | null;
+  lanAdapter: string | null;
   lanIsTun: boolean;
   lanSince: string | null;
+  tunIp: string | null;
+  tunAdapter: string | null;
+  lastChangedKind: string | null;
   lastCheckedAt: string | null;
   lastError: string | null;
   consecutiveFailures: number;

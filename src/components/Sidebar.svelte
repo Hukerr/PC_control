@@ -54,7 +54,7 @@
             ? 'rounded-[3px] bg-[#1a9e96]/22 text-[#2cc7bd] ring-1 ring-[#1a9e96]/45'
             : 'bg-accent-soft text-accent'}"
         >
-          v{appStore.overview?.appVersion ?? '0.1.6'}
+          v{appStore.overview?.appVersion ?? '0.1.7'}
         </span>
       </div>
       <div class="truncate text-[10.5px] text-ink-subtle {isBebop ? 'font-mono tracking-wider text-[#9699a4]' : 'text-[11px]'}">
