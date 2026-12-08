@@ -11,6 +11,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 use crate::core::actions::ElevatedExecutor;
+use crate::core::cpu_guard::CpuGuard;
 use crate::core::engine::ActionEngine;
 use crate::core::error::{AppError, AppResult};
 use crate::core::float_ball::{FloatBallEvent, FloatBallManager};
@@ -19,11 +20,12 @@ use crate::core::mem_guard::MemoryGuard;
 use crate::core::store::Store;
 use crate::core::system_info;
 use crate::core::types::{
-    ActionPreview, ActionResult, ActionSpec, AppSettings, AuditEntry, DashboardExtra, DefenderInfo,
-    DisplayAudioSnapshot, ElevatedCommand, ElevationStatus, FloatBallConfig, FloatBallStatus,
-    IpGuardConfig, IpGuardStatus, MemoryGuardConfig, MemoryGuardStatus, NativeToolId,
-    NetworkSnapshot, PowerStateSnapshot, ScheduleStateSnapshot, SecuritySnapshot, ServicesSnapshot,
-    StartupInventory, SystemOverview, TweaksSnapshot,
+    ActionPreview, ActionResult, ActionSpec, AppSettings, AuditEntry, CargoJobsStatus,
+    CpuGuardConfig, CpuGuardStatus, DashboardExtra, DefenderInfo, DisplayAudioSnapshot,
+    ElevatedCommand, ElevationStatus, FloatBallConfig, FloatBallStatus, IpGuardConfig,
+    IpGuardStatus, MemoryGuardConfig, MemoryGuardStatus, NativeToolId, NetworkSnapshot,
+    PowerStateSnapshot, RecommendedDefenderExclusion, ScheduleStateSnapshot, SecuritySnapshot,
+    ServicesSnapshot, StartupInventory, StutterDiagnosisSnapshot, SystemOverview, TweaksSnapshot,
 };
 use crate::core::win_util;
 use crate::elevation::client::ElevationManager;
@@ -33,6 +35,7 @@ pub struct AppState {
     pub engine: Arc<ActionEngine>,
     pub elevation: Arc<ElevationManager>,
     pub mem_guard: Arc<MemoryGuard>,
+    pub cpu_guard: Arc<CpuGuard>,
     pub ip_guard: Arc<IpGuard>,
     pub float_ball: Arc<FloatBallManager>,
     pub health_runner: Arc<crate::core::specs::HealthCheckRunner>,
@@ -1017,6 +1020,66 @@ fn ack_ip_guard_unread(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn get_cpu_guard_status(state: State<'_, AppState>) -> CpuGuardStatus {
+    state.cpu_guard.status()
+}
+
+#[tauri::command]
+fn save_cpu_guard_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: CpuGuardConfig,
+) -> AppResult<CpuGuardStatus> {
+    let status = state.cpu_guard.update_config(config)?;
+    if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
+        handles.sync_cpu_guard(status.config.enabled);
+    }
+    if app.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+        let _ = app.emit("windeck://cpu-config", &status.config);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn release_cpu_guard_now(state: State<'_, AppState>) -> u32 {
+    state.cpu_guard.release_all_now()
+}
+
+#[tauri::command]
+fn clear_cpu_guard_events(state: State<'_, AppState>) -> AppResult<()> {
+    state.cpu_guard.clear_events()
+}
+
+#[tauri::command]
+async fn diagnose_stutter_now(
+    state: State<'_, AppState>,
+    window_ms: Option<u32>,
+) -> AppResult<StutterDiagnosisSnapshot> {
+    let store = state.engine.store().clone();
+    let cg = state.cpu_guard.clone();
+    let win = window_ms.unwrap_or(450);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::cpu_guard::diagnose_stutter_snapshot(&store, &cg, win)
+    })
+    .await
+    .map_err(|e| AppError::System(format!("卡顿诊断采样失败: {e}")))?
+}
+
+#[tauri::command]
+fn get_cargo_jobs_status() -> CargoJobsStatus {
+    crate::core::cpu_guard::get_cargo_jobs_status()
+}
+
+#[tauri::command]
+fn list_recommended_defender_exclusions(
+    existing_paths: Option<Vec<String>>,
+) -> Vec<RecommendedDefenderExclusion> {
+    crate::core::security::list_recommended_defender_exclusions(
+        existing_paths.as_deref().unwrap_or(&[]),
+    )
+}
+
+#[tauri::command]
 fn restart_as_admin(app: AppHandle, open_route: Option<String>) -> AppResult<String> {
     if system_info::is_current_process_elevated() {
         return Ok("当前已处于管理员权限运行".into());
@@ -1130,6 +1193,7 @@ pub fn run() {
         .map(|s| s.theme)
         .unwrap_or_else(|_| "system".into());
     let mem_guard = MemoryGuard::new(store.clone(), can_silent_fn, purge_standby_fn);
+    let cpu_guard = CpuGuard::new(store.clone());
     let ip_guard = IpGuard::new(store.clone());
     let float_ball = FloatBallManager::new(store, initial_theme, ip_guard.snapshot_only());
     let health_runner = Arc::new(crate::core::specs::HealthCheckRunner::new());
@@ -1138,6 +1202,7 @@ pub fn run() {
         engine,
         elevation,
         mem_guard,
+        cpu_guard,
         ip_guard,
         float_ball,
         health_runner,
@@ -1220,6 +1285,14 @@ pub fn run() {
                         .sync_ip_snapshot(tick.snapshot.clone(), should_flash);
                     if h_ip.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
                         let _ = h_ip.emit("windeck://ip-tick", tick);
+                    }
+                }));
+            let h_cpu = app.handle().clone();
+            app.state::<AppState>()
+                .cpu_guard
+                .set_tick_callback(Arc::new(move |tick| {
+                    if h_cpu.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+                        let _ = h_cpu.emit("windeck://cpu-tick", tick);
                     }
                 }));
             if !start_minimized {
@@ -1326,6 +1399,13 @@ pub fn run() {
             check_ip_now,
             clear_ip_guard_events,
             ack_ip_guard_unread,
+            get_cpu_guard_status,
+            save_cpu_guard_config,
+            release_cpu_guard_now,
+            clear_cpu_guard_events,
+            diagnose_stutter_now,
+            get_cargo_jobs_status,
+            list_recommended_defender_exclusions,
             restart_as_admin,
             minimize_to_tray_only,
             quit_app,

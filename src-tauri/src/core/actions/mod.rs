@@ -5,6 +5,7 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use serde_json::Value;
 
+use crate::core::cpu_guard;
 use crate::core::display;
 use crate::core::ecoqos;
 use crate::core::error::{AppError, AppResult};
@@ -138,10 +139,11 @@ pub fn build_registry() -> Vec<Arc<dyn ActionHandler>> {
         Arc::new(profiles::ProfileApplyAction),
         Arc::new(profiles::ProfileSaveAction),
         Arc::new(profiles::ProfileDeleteAction),
-        // Module B+: Win11 EcoQoS Background Throttler
+        // Module B+: Win11 EcoQoS Background Throttler & Cargo build concurrency
         Arc::new(ecoqos::EcoQosToggleAutoAction),
         Arc::new(ecoqos::EcoQosWhitelistSaveAction),
         Arc::new(ecoqos::EcoQosProcessSetAction),
+        Arc::new(cpu_guard::CargoJobsSaveAction),
         // Module C+: NTP Time Sync
         Arc::new(timesync::NtpSetServerAction),
         Arc::new(timesync::NtpSyncNowAction),

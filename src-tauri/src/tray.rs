@@ -67,6 +67,7 @@ pub struct TrayHandles {
     awake_sys: CheckMenuItem<Wry>,
     awake_disp: CheckMenuItem<Wry>,
     mem_monitor: CheckMenuItem<Wry>,
+    cpu_guard: CheckMenuItem<Wry>,
     ip_monitor: CheckMenuItem<Wry>,
     float_ball: CheckMenuItem<Wry>,
     last_tooltip: parking_lot::Mutex<String>,
@@ -83,6 +84,10 @@ impl TrayHandles {
 
     pub fn sync_mem_monitor(&self, enabled: bool) {
         let _ = self.mem_monitor.set_checked(enabled);
+    }
+
+    pub fn sync_cpu_guard(&self, enabled: bool) {
+        let _ = self.cpu_guard.set_checked(enabled);
     }
 
     pub fn sync_ip_monitor(&self, enabled: bool) {
@@ -156,6 +161,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let sep_scene = PredefinedMenuItem::separator(app)?;
 
     let open_memory = MenuItem::with_id(app, "open_memory", "打开内存实时监控", true, None::<&str>)?;
+    let open_cpu = MenuItem::with_id(app, "open_cpu", "打开 CPU 防卡顿与诊断", true, None::<&str>)?;
     let open_ip = MenuItem::with_id(app, "open_ip", "打开 IP 变更监控", true, None::<&str>)?;
     let mem_monitor_enabled = app.state::<AppState>().mem_guard.status().config.monitor_enabled;
     let mem_monitor = CheckMenuItem::with_id(
@@ -164,6 +170,15 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         "后台持续监控内存",
         true,
         mem_monitor_enabled,
+        None::<&str>,
+    )?;
+    let cpu_guard_enabled = app.state::<AppState>().cpu_guard.config_snapshot().enabled;
+    let cpu_guard = CheckMenuItem::with_id(
+        app,
+        "cpu_guard_toggle",
+        "后台 CPU 防卡顿守护",
+        true,
+        cpu_guard_enabled,
         None::<&str>,
     )?;
     let mem_trim_now = MenuItem::with_id(
@@ -222,11 +237,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         &[
             &open_item,
             &open_memory,
+            &open_cpu,
             &open_ip,
             &release_item,
             &sep1,
             &mem_monitor,
             &mem_trim_now,
+            &cpu_guard,
             &ip_monitor,
             &ip_check_now,
             &float_ball,
@@ -273,6 +290,24 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
                     Some("hardware:memory".to_string());
                 let _ = ensure_main_window(app);
                 let _ = app.emit("windeck://navigate", "hardware:memory");
+            }
+            "open_cpu" => {
+                *app.state::<AppState>().pending_open_route.lock() =
+                    Some("hardware:cpu".to_string());
+                let _ = ensure_main_window(app);
+                let _ = app.emit("windeck://navigate", "hardware:cpu");
+            }
+            "cpu_guard_toggle" => {
+                let state = app.state::<AppState>();
+                let next = !state.cpu_guard.config_snapshot().enabled;
+                if let Ok(st) = state.cpu_guard.toggle_enabled(next) {
+                    if let Some(handles) = state.tray.lock().as_ref() {
+                        handles.sync_cpu_guard(st.config.enabled);
+                    }
+                    if app.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
+                        let _ = app.emit("windeck://cpu-config", &st.config);
+                    }
+                }
             }
             "open_ip" => {
                 *app.state::<AppState>().pending_open_route.lock() =
@@ -366,6 +401,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         awake_sys,
         awake_disp,
         mem_monitor,
+        cpu_guard,
         ip_monitor,
         float_ball,
         last_tooltip: parking_lot::Mutex::new(
@@ -578,6 +614,7 @@ pub fn request_full_exit(app: &AppHandle) {
     state.quitting.store(true, Ordering::SeqCst);
     state.float_ball.stop();
     state.ip_guard.stop();
+    state.cpu_guard.stop();
     state.mem_guard.stop();
     let _ = system_info::apply_keep_awake(KeepAwakeMode::Off);
     let _ = state.elevation.lock();

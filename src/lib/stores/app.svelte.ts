@@ -5,6 +5,8 @@ import type {
   ActionSpec,
   AppSettings,
   AuditEntry,
+  CpuGuardConfig,
+  CpuGuardTick,
   ElevationStatus,
   ExternalToolEntry,
   FavoriteItem,
@@ -74,6 +76,8 @@ class AppStore {
   lastUpdateCheck = $state<UpdateCheckResult | null>(null);
   updateAutoApply = $state(false);
   memTick = $state<MemoryGuardTick | null>(null);
+  cpuTick = $state<CpuGuardTick | null>(null);
+  cpuCfg = $state<CpuGuardConfig | null>(null);
   ipTick = $state<IpGuardTick | null>(null);
   nativeBackdropActive = $state(false);
   resolvedTheme = $state<'light' | 'dark' | 'bebop'>('dark');
@@ -83,6 +87,8 @@ class AppStore {
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private unlistenNav: UnlistenFn | null = null;
   private unlistenMemTick: UnlistenFn | null = null;
+  private unlistenCpuTick: UnlistenFn | null = null;
+  private unlistenCpuCfg: UnlistenFn | null = null;
   private unlistenIpTick: UnlistenFn | null = null;
   private unlistenIpCfg: UnlistenFn | null = null;
   private lastMemEventId = '';
@@ -375,6 +381,37 @@ class AppStore {
           };
         })
         .catch(() => {});
+      if (this.unlistenCpuTick) {
+        this.unlistenCpuTick();
+      }
+      this.unlistenCpuTick = await listen<CpuGuardTick>('windeck://cpu-tick', (event) => {
+        if (event.payload) this.cpuTick = event.payload;
+      });
+      if (this.unlistenCpuCfg) {
+        this.unlistenCpuCfg();
+      }
+      this.unlistenCpuCfg = await listen<CpuGuardConfig>('windeck://cpu-config', (event) => {
+        if (event.payload) this.cpuCfg = event.payload;
+      });
+      void api
+        .getCpuGuardStatus()
+        .then((st) => {
+          this.cpuCfg = st.config;
+          if (st.running || st.samples.length > 0) {
+            this.cpuTick = {
+              running: st.running,
+              engaged: st.engaged,
+              aboveSustainSecs: st.aboveSustainSecs,
+              activeThrottledPids: st.activeThrottledPids,
+              skippedElevatedPids: st.skippedElevatedPids,
+              activeGroups: st.activeGroups,
+              totalInterventions: st.totalInterventions,
+              current: st.current,
+              newEvent: null,
+            };
+          }
+        })
+        .catch(() => {});
       if (settings.autoCheckUpdates && !this.autoUpdateCheckedOnce && !this.lastUpdateCheck) {
         this.autoUpdateCheckedOnce = true;
         setTimeout(() => {
@@ -638,6 +675,14 @@ class AppStore {
     if (this.unlistenMemTick) {
       this.unlistenMemTick();
       this.unlistenMemTick = null;
+    }
+    if (this.unlistenCpuTick) {
+      this.unlistenCpuTick();
+      this.unlistenCpuTick = null;
+    }
+    if (this.unlistenCpuCfg) {
+      this.unlistenCpuCfg();
+      this.unlistenCpuCfg = null;
     }
     if (this.unlistenIpTick) {
       this.unlistenIpTick();

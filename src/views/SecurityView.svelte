@@ -2,7 +2,9 @@
   import { onMount } from 'svelte';
   import {
     BellOff,
+    Check,
     Clock,
+    FolderOpen,
     FolderPlus,
     Lock,
     Pause,
@@ -18,7 +20,7 @@
   import CertBlockerPanel from '../components/panels/CertBlockerPanel.svelte';
   import { api, formatApiError } from '../lib/api';
   import { appStore } from '../lib/stores/app.svelte';
-  import type { SecuritySnapshot } from '../lib/types';
+  import type { RecommendedDefenderExclusion, SecuritySnapshot } from '../lib/types';
 
   let secData = $state<SecuritySnapshot | null>(null);
   let loading = $state(false);
@@ -27,7 +29,9 @@
   let noAutoReboot = $state(false);
   let screenLockMins = $state(0);
   let newExclPath = $state('');
+  let recExcls = $state<RecommendedDefenderExclusion[]>([]);
   let confirmUacLevel = $state<number | null>(null);
+  let defenderEl = $state<HTMLElement | null>(null);
   let certEl = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
@@ -35,6 +39,8 @@
     const req = appStore.consumeTabFor('security');
     if (req === 'certs') {
       queueMicrotask(() => certEl?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    } else if (req === 'defender') {
+      queueMicrotask(() => defenderEl?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
     }
   });
 
@@ -187,6 +193,7 @@
       noAutoReboot = snap.windowsUpdate.noAutoRebootWithUsers;
       screenLockMins = Math.round((snap.login.screenLockTimeoutSecs || 0) / 60);
       confirmUacLevel = null;
+      void refreshRecExcls(snap.defender.exclusionPaths);
     } catch (err) {
       appStore.pushToast('error', `读取安全与更新策略失败：${formatApiError(err)}`);
     } finally {
@@ -238,12 +245,34 @@
     }
   }
 
+  async function refreshRecExcls(existing: string[]) {
+    if (!appStore.inTauri) return;
+    try {
+      recExcls = await api.listRecommendedDefenderExclusions(existing);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function pickDefenderFolder() {
+    if (!appStore.inTauri) return;
+    try {
+      const picked = await api.pickPathDialog({
+        pickFolder: true,
+        title: '选择要加入 Windows Defender 排除项的目录',
+      });
+      if (picked) newExclPath = picked;
+    } catch (err) {
+      appStore.pushToast('warn', formatApiError(err));
+    }
+  }
+
   async function loadDefenderElevated() {
     appStore.busyLabel = '正在以管理员权限读取杀毒排除目录…';
     try {
       const info = await api.queryDefenderElevated();
       if (secData) secData = { ...secData, defender: info };
-      await appStore.refreshElevation();
+      await Promise.all([appStore.refreshElevation(), refreshRecExcls(info.exclusionPaths)]);
       appStore.pushToast('ok', '已刷新 Defender 排除目录列表');
     } catch (err) {
       appStore.pushToast('warn', formatApiError(err));
@@ -579,7 +608,7 @@
     </div>
 
     <!-- 4. Microsoft Defender Exclusion Folders -->
-    <section class="rounded-xl border border-border bg-panel p-5 space-y-3.5">
+    <section bind:this={defenderEl} class="rounded-xl border border-border bg-panel p-5 space-y-3.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="space-y-0.5">
           <div class="flex items-center gap-2">
@@ -608,10 +637,56 @@
           placeholder="粘贴文件夹完整路径，例如 D:\Projects 或 C:\Users\YourName\.cargo"
           class="min-w-64 flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
         />
+        <button
+          type="button"
+          onclick={() => void pickDefenderFolder()}
+          disabled={!!appStore.busyLabel}
+          class="flex items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent cursor-pointer"
+        >
+          <FolderOpen size={14} /><span>浏览…</span>
+        </button>
         <button type="button" onclick={() => void modifyDefenderExcl('add', newExclPath)} disabled={!!appStore.busyLabel} class="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-[12px] font-medium text-accent-ink cursor-pointer">
           <FolderPlus size={14} /><span>加入白名单</span>
         </button>
       </div>
+
+      {#if recExcls.length > 0}
+        <div class="rounded-lg border border-border bg-surface/50 p-3 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[12px] font-medium text-ink">
+              本机已检测到的常用编译 / 包缓存目录（一键加入白名单）
+            </span>
+            <span class="text-[10.5px] text-ink-subtle">仅展示当前电脑实际存在的目录；也可点「浏览…」添加代码工作区</span>
+          </div>
+          <div class="grid gap-2 sm:grid-cols-2">
+            {#each recExcls as r (r.id)}
+              <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-panel px-3 py-2 text-[11.5px]">
+                <div class="min-w-0">
+                  <div class="font-medium text-ink">{r.label}</div>
+                  <div class="truncate font-mono text-[10.5px] text-ink-subtle" title={r.path}>{r.path}</div>
+                  {#if !isSimple}
+                    <div class="truncate text-[10px] text-ink-subtle">{r.desc}</div>
+                  {/if}
+                </div>
+                {#if r.alreadyExcluded}
+                  <span class="inline-flex shrink-0 items-center gap-1 rounded-full bg-ok/15 px-2 py-0.5 text-[10.5px] font-medium text-ok">
+                    <Check size={11} /> 已排除
+                  </span>
+                {:else}
+                  <button
+                    type="button"
+                    disabled={!!appStore.busyLabel}
+                    onclick={() => void modifyDefenderExcl('add', r.path)}
+                    class="shrink-0 rounded-md border border-accent/40 bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent hover:text-white disabled:opacity-45 cursor-pointer"
+                  >
+                    + 加入
+                  </button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       {#if secData.defender.exclusionPaths.length > 0}
         <div class="divide-y divide-border rounded-xl border border-border">

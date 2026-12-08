@@ -17,6 +17,7 @@
     Zap,
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
+  import CpuGuardPanel from '../components/panels/CpuGuardPanel.svelte';
   import HardwareSpecsPanel from '../components/panels/HardwareSpecsPanel.svelte';
   import MemoryMonitorPanel from '../components/panels/MemoryMonitorPanel.svelte';
   import { api, formatApiError } from '../lib/api';
@@ -28,7 +29,7 @@
     DiskHealthSnapshot,
   } from '../lib/types';
 
-  type TabId = 'specs' | 'smart' | 'space' | 'caches' | 'memory';
+  type TabId = 'specs' | 'smart' | 'space' | 'caches' | 'memory' | 'cpu';
   let tab = $state<TabId>('smart');
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
 
@@ -61,7 +62,14 @@
 
   function syncRequestedTab() {
     const req = appStore.consumeTabFor('hardware');
-    if (req === 'specs' || req === 'smart' || req === 'space' || req === 'caches' || req === 'memory') {
+    if (
+      req === 'specs' ||
+      req === 'smart' ||
+      req === 'space' ||
+      req === 'caches' ||
+      req === 'memory' ||
+      req === 'cpu'
+    ) {
       tab = req;
     }
   }
@@ -230,6 +238,12 @@
       simpleLabel: '内存监控与释放',
       desc: '持续监控物理内存实时曲线，支持手动释放与可选阈值自动深度释放守护',
     },
+    {
+      id: 'cpu',
+      label: 'CPU 防卡顿与诊断',
+      simpleLabel: 'CPU 防卡顿',
+      desc: '高负载自动降权留核（ProBalance）、按进程名分组抓取卡顿真凶、压缩内存透视与 Cargo 核数限制',
+    },
   ];
 </script>
 
@@ -286,8 +300,10 @@
           <FolderSearch size={14} />
         {:else if item.id === 'caches'}
           <Sparkles size={14} />
-        {:else}
+        {:else if item.id === 'memory'}
           <MemoryStick size={14} />
+        {:else}
+          <Zap size={14} />
         {/if}
         <span>{isSimple ? item.simpleLabel : item.label}</span>
       </button>
@@ -739,7 +755,11 @@
     </div>
 
   <!-- TAB 4: Continuous Memory Monitor & Auto-Release Guard -->
-  {:else}
+  {:else if tab === 'memory'}
     <MemoryMonitorPanel {isSimple} />
+
+  <!-- TAB 5: Smart CPU Anti-Stutter Guard & Diagnosis -->
+  {:else}
+    <CpuGuardPanel {isSimple} />
   {/if}
 </div>

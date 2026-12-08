@@ -81,6 +81,16 @@
   let cacheBytes = $derived(liveCur?.cacheBytes ?? 0);
   let commitBytes = $derived(liveCur?.commitBytes ?? memSnap?.commitTotalBytes ?? 0);
   let commitLimit = $derived(liveCur?.commitLimitBytes ?? memSnap?.commitLimitBytes ?? 0);
+  let commitRatio = $derived(totalBytes > 0 ? commitBytes / totalBytes : 0);
+  let lowThresholdRisk = $derived.by(() => {
+    if (!cfg?.autoReleaseEnabled) return false;
+    const trimsWs = cfg.releaseMode === 'both' || cfg.releaseMode === 'working_set';
+    if (!trimsWs) return false;
+    return (
+      cfg.thresholdPercent <= 75 ||
+      (commitRatio >= 1.4 && loadPct >= cfg.thresholdPercent - 5 && cfg.thresholdPercent < 85)
+    );
+  });
 
   let modeNeedsAdmin = $derived(
     !!cfg && (cfg.releaseMode === 'both' || cfg.releaseMode === 'standby'),
@@ -469,7 +479,7 @@
     </div>
 
     <!-- KPI Cards -->
-    <div class="grid gap-3 sm:grid-cols-2 {isSimple ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}">
+    <div class="grid gap-3 sm:grid-cols-2 {isSimple && commitRatio < 1.35 ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}">
       <div class="rounded-lg border border-border bg-surface/65 p-3">
         <div class="flex items-center justify-between text-[11.5px] text-ink-subtle">
           <span>已用物理内存 / 占用率</span>
@@ -524,16 +534,29 @@
         </div>
       </div>
 
-      {#if !isSimple}
-        <div class="rounded-lg border border-border bg-surface/65 p-3">
-          <div class="text-[11.5px] text-ink-subtle">已提交 / 提交上限</div>
-          <div class="mt-1 font-mono text-[13.5px] font-semibold tabular-nums text-ink">
+      {#if !isSimple || commitRatio >= 1.35}
+        <div class="rounded-lg border {commitRatio >= 1.45 ? 'border-warn/45 bg-warn/8' : 'border-border bg-surface/65'} p-3">
+          <div class="flex items-center justify-between text-[11.5px] text-ink-subtle">
+            <span>已提交 / 提交上限</span>
+            {#if commitRatio >= 1.35}
+              <span class="font-mono text-[10.5px] text-warn">{commitRatio.toFixed(2)}× 物理</span>
+            {/if}
+          </div>
+          <div class="mt-1 font-mono text-[13.5px] font-semibold tabular-nums {commitRatio >= 1.45 ? 'text-warn' : 'text-ink'}">
             {formatBytes(commitBytes)} / {formatBytes(commitLimit)}
           </div>
-          {#if memSnap}
+          {#if !isSimple && memSnap}
             <div class="mt-1.5 font-mono text-[10.5px] text-ink-subtle tabular-nums">
               内核池：{formatBytes(memSnap.pagedPoolBytes)} 分页 + {formatBytes(memSnap.nonPagedPoolBytes)} 非分页
             </div>
+          {:else if commitRatio >= 1.35}
+            <button
+              type="button"
+              onclick={() => appStore.navigate('hardware', 'cpu', 'CPU 防卡顿')}
+              class="mt-1 text-[10.5px] font-medium text-accent hover:underline cursor-pointer"
+            >
+              提交偏高 · 查看分组排行 →
+            </button>
           {/if}
         </div>
       {/if}
@@ -786,6 +809,44 @@
           ></span>
         </button>
       </div>
+
+      {#if lowThresholdRisk}
+        <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-warn/45 bg-warn/10 px-3.5 py-2.5 text-[12px]">
+          <div class="flex min-w-0 flex-1 items-start gap-2">
+            <AlertTriangle size={15} class="mt-0.5 shrink-0 text-warn" />
+            <div class="space-y-0.5">
+              <div class="font-semibold text-ink">
+                防换页卡顿提醒：当前阈值（{cfg.thresholdPercent}%）偏低{commitRatio >= 1.35 ? ` · 已提交虚拟内存达物理 ${commitRatio.toFixed(1)}×` : ''}
+              </div>
+              <p class="text-[11.5px] text-ink-muted">
+                日常占用接近阈值时，频繁执行工作集 + 备用列表深度释放会把活跃页挤进 Memory Compression 或硬盘页面文件，高负载编译时反而更容易引发缺页中断与鼠标微卡顿。建议调至 <strong>85%–90%</strong> 或改为仅清备用列表。
+              </p>
+            </div>
+          </div>
+          <div class="flex shrink-0 flex-wrap gap-1.5">
+            {#if cfg.thresholdPercent < 85}
+              <button
+                type="button"
+                disabled={savingCfg}
+                onclick={() => void patchConfig({ thresholdPercent: 85 }, '已将自动释放阈值调至推荐 85%')}
+                class="rounded-md bg-accent px-2.5 py-1 text-[11.5px] font-medium text-white hover:opacity-90 cursor-pointer"
+              >
+                调至推荐 85%
+              </button>
+            {/if}
+            {#if cfg.releaseMode === 'both'}
+              <button
+                type="button"
+                disabled={savingCfg}
+                onclick={() => void patchConfig({ releaseMode: 'standby' }, '已切换为「仅清空备用列表」（不动活跃工作集）')}
+                class="rounded-md border border-border bg-panel px-2.5 py-1 text-[11.5px] text-ink hover:border-accent cursor-pointer"
+              >
+                仅清备用列表
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/if}
 
       <!-- Privilege Status Bar (Honest UAC explanation for Standby List) -->
       {#if modeNeedsAdmin}

@@ -28,6 +28,7 @@
     Star,
     Trash2,
     X,
+    Zap,
   } from 'lucide-svelte';
   import ModuleIcon from '../components/ModuleIcon.svelte';
   import HealthCheckPanel from '../components/panels/HealthCheckPanel.svelte';
@@ -37,6 +38,7 @@
   import { appStore } from '../lib/stores/app.svelte';
   import { taskStore } from '../lib/stores/tasks.svelte';
   import type {
+    CpuGuardConfig,
     DashboardExtra,
     FloatBallConfig,
     FloatBallStatus,
@@ -56,8 +58,9 @@
   // Live guard states for Control Center quick toggles (local state only, zero outbound probes)
   let ipCfg = $state<IpGuardConfig | null>(null);
   let memCfg = $state<MemoryGuardConfig | null>(null);
+  let cpuCfg = $state<CpuGuardConfig | null>(null);
   let ballStatus = $state<FloatBallStatus | null>(null);
-  let guardBusy = $state<'ip' | 'mem' | 'ball' | null>(null);
+  let guardBusy = $state<'ip' | 'mem' | 'cpu' | 'ball' | null>(null);
 
   // Selected fixed drive index for storage card when >1 disk
   let diskIdx = $state(0);
@@ -73,6 +76,18 @@
     else if (req === 'home') taskStore.healthOpen = false;
   });
 
+  // Append real cpuTick readings when Smart CPU Guard is active
+  let lastCpuTickTs = 0;
+  $effect(() => {
+    const ctk = appStore.cpuTick;
+    if (!ctk || !ctk.running) return;
+    const ts = ctk.current.tsMs;
+    if (ts && ts !== lastCpuTickTs) {
+      lastCpuTickTs = ts;
+      cpuSeries = [...cpuSeries, ctk.current.cpuPercent].slice(-20);
+    }
+  });
+
   // Append real memTick readings to the trend buffer as they arrive
   let lastTickTs = 0;
   $effect(() => {
@@ -83,7 +98,7 @@
       lastTickTs = ts;
       const nextRam = [...ramSeries, tk.current.loadPercent].slice(-20);
       ramSeries = nextRam;
-      if (extra) {
+      if (!appStore.cpuTick?.running && extra) {
         cpuSeries = [...cpuSeries, extra.telemetry.cpuUsagePercent].slice(-20);
       }
     }
@@ -109,7 +124,11 @@
   );
   let liveRamUsed = $derived(appStore.memTick?.current.usedBytes ?? ov?.memoryUsedBytes ?? null);
   let liveRamTotal = $derived(appStore.memTick?.current.totalBytes ?? ov?.memoryTotalBytes ?? null);
-  let liveCpuPct = $derived(extra?.telemetry.cpuUsagePercent ?? null);
+  let liveCpuPct = $derived(
+    appStore.cpuTick?.running
+      ? appStore.cpuTick.current.cpuPercent
+      : (extra?.telemetry.cpuUsagePercent ?? null),
+  );
 
   let ipSnap = $derived(appStore.ipTick?.snapshot ?? null);
   let ipEnabled = $derived(ipCfg?.enabled ?? appStore.ipTick?.running ?? false);
@@ -119,6 +138,12 @@
   let memThreshold = $derived(
     memCfg?.thresholdPercent ?? appStore.memTick?.thresholdPercent ?? 80,
   );
+  let cpuEnabled = $derived(
+    appStore.cpuCfg?.enabled ?? cpuCfg?.enabled ?? appStore.cpuTick?.running ?? false,
+  );
+  let cpuEngaged = $derived(appStore.cpuTick?.engaged ?? false);
+  let cpuTrigger = $derived(appStore.cpuCfg?.triggerCpuPercent ?? cpuCfg?.triggerCpuPercent ?? 80);
+  let cpuReserve = $derived(appStore.cpuCfg?.reserveCores ?? cpuCfg?.reserveCores ?? 4);
   let ballEnabled = $derived(ballStatus?.config.enabled ?? false);
   let ballEffScale = $derived.by(() => {
     const eff = ballStatus?.telemetry.effectiveScalePercent;
@@ -254,9 +279,10 @@
 
   async function loadGuardStates() {
     if (!appStore.inTauri) return;
-    const [ipRes, memRes, ballRes] = await Promise.allSettled([
+    const [ipRes, memRes, cpuRes, ballRes] = await Promise.allSettled([
       api.getIpGuardStatus(),
       api.getMemoryGuardStatus(),
+      api.getCpuGuardStatus(),
       api.getFloatBallStatus(),
     ]);
     if (ipRes.status === 'fulfilled') {
@@ -266,6 +292,13 @@
       memCfg = memRes.value.config;
       if (memRes.value.samples && memRes.value.samples.length > 1) {
         ramSeries = memRes.value.samples.slice(-20).map((s) => s.loadPercent);
+      }
+    }
+    if (cpuRes.status === 'fulfilled') {
+      cpuCfg = cpuRes.value.config;
+      appStore.cpuCfg = cpuRes.value.config;
+      if (cpuRes.value.samples && cpuRes.value.samples.length > 1) {
+        cpuSeries = cpuRes.value.samples.slice(-20).map((s) => s.cpuPercent);
       }
     }
     if (ballRes.status === 'fulfilled') {
@@ -311,6 +344,38 @@
       appStore.pushToast(
         'info',
         res.config.monitorEnabled ? '连续内存守护已开启' : '连续内存守护已暂停',
+      );
+    } catch (err) {
+      appStore.pushToast('warn', formatApiError(err));
+    } finally {
+      guardBusy = null;
+    }
+  }
+
+  async function toggleCpuGuard() {
+    if (!appStore.inTauri || guardBusy) return;
+    guardBusy = 'cpu';
+    try {
+      const base = cpuCfg ?? appStore.cpuCfg ?? (await api.getCpuGuardStatus()).config;
+      const res = await api.saveCpuGuardConfig({ ...base, enabled: !base.enabled });
+      cpuCfg = res.config;
+      appStore.cpuCfg = res.config;
+      appStore.cpuTick = {
+        running: res.running,
+        engaged: res.engaged,
+        aboveSustainSecs: res.aboveSustainSecs,
+        activeThrottledPids: res.activeThrottledPids,
+        skippedElevatedPids: res.skippedElevatedPids,
+        activeGroups: res.activeGroups,
+        totalInterventions: res.totalInterventions,
+        current: res.current,
+        newEvent: null,
+      };
+      appStore.pushToast(
+        'info',
+        res.config.enabled
+          ? `CPU 防卡顿守护已开启（≥${res.config.triggerCpuPercent}% 自动留 ${res.config.reserveCores} 核）`
+          : 'CPU 防卡顿守护已暂停，已恢复受控进程',
       );
     } catch (err) {
       appStore.pushToast('warn', formatApiError(err));
@@ -774,8 +839,8 @@
     </div>
   </div>
 
-  <!-- Row 2: 3 Tactile Control Center Live Guard Tiles -->
-  <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+  <!-- Row 2: 4 Tactile Control Center Live Guard Tiles -->
+  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
     <!-- IP Guard Tile -->
     <div class="wd-glass-card flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3">
       <button
@@ -844,6 +909,49 @@
       >
         <span
           class="h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-200 {memEnabled ? 'translate-x-4' : 'translate-x-0'}"
+        ></span>
+      </button>
+    </div>
+
+    <!-- Smart CPU Anti-Stutter Guard Tile -->
+    <div class="wd-glass-card flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3">
+      <button
+        type="button"
+        onclick={() => appStore.navigate('hardware', 'cpu', 'CPU 防卡顿')}
+        class="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+      >
+        <span
+          class="wd-mac-badge flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] transition-colors {cpuEnabled ? 'text-white' : 'text-ink-subtle'}"
+          style="background:{cpuEngaged
+            ? 'linear-gradient(180deg, #ff6b6b 0%, #dc2626 100%)'
+            : cpuEnabled
+              ? 'linear-gradient(180deg, #ffb340 0%, #e07a00 100%)'
+              : 'var(--bg-track)'};"
+        >
+          <Zap size={16} />
+        </span>
+        <div class="min-w-0">
+          <div class="truncate text-[13px] font-semibold text-ink">CPU 防卡顿</div>
+          <div class="truncate text-[11.5px] text-ink-muted">
+            {cpuEngaged
+              ? `介入中 · 限流 ${appStore.cpuTick?.activeThrottledPids ?? 0} 个`
+              : cpuEnabled
+                ? `≥${cpuTrigger}% 自动留 ${cpuReserve} 核`
+                : '已暂停 · 点击抓卡顿真凶'}
+          </div>
+        </div>
+      </button>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={cpuEnabled}
+        aria-label="开关 CPU 防卡顿守护"
+        disabled={!appStore.inTauri || guardBusy === 'cpu'}
+        onclick={() => void toggleCpuGuard()}
+        class="wd-switch relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-45 cursor-pointer"
+      >
+        <span
+          class="h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-200 {cpuEnabled ? 'translate-x-4' : 'translate-x-0'}"
         ></span>
       </button>
     </div>

@@ -14,7 +14,10 @@ import type {
   AppCacheItem,
   AppSettings,
   AuditEntry,
+  CargoJobsStatus,
   ContextMenuItem,
+  CpuGuardConfig,
+  CpuGuardStatus,
   CrashLogSnapshot,
   DashboardExtra,
   DefenderInfo,
@@ -49,6 +52,7 @@ import type {
   NtpProbeResult,
   PowerStateSnapshot,
   PublicIpInfo,
+  RecommendedDefenderExclusion,
   ScheduleStateSnapshot,
   SecuritySnapshot,
   ServicesSnapshot,
@@ -56,6 +60,7 @@ import type {
   SpeedTestNode,
   SpeedTestResult,
   StartupInventory,
+  StutterDiagnosisSnapshot,
   SystemOverview,
   TimeSyncSnapshot,
   TrafficSample,
@@ -374,6 +379,18 @@ export const api = {
   checkIpNow: () => invoke<IpGuardStatus>('check_ip_now'),
   clearIpGuardEvents: () => invoke<void>('clear_ip_guard_events'),
   ackIpGuardUnread: () => invoke<void>('ack_ip_guard_unread'),
+  getCpuGuardStatus: () => invoke<CpuGuardStatus>('get_cpu_guard_status'),
+  saveCpuGuardConfig: (config: CpuGuardConfig) =>
+    invoke<CpuGuardStatus>('save_cpu_guard_config', { config }),
+  releaseCpuGuardNow: () => invoke<number>('release_cpu_guard_now'),
+  clearCpuGuardEvents: () => invoke<void>('clear_cpu_guard_events'),
+  diagnoseStutterNow: (windowMs = 450) =>
+    invoke<StutterDiagnosisSnapshot>('diagnose_stutter_now', { windowMs }),
+  getCargoJobsStatus: () => invoke<CargoJobsStatus>('get_cargo_jobs_status'),
+  listRecommendedDefenderExclusions: (existingPaths: string[] = []) =>
+    invoke<RecommendedDefenderExclusion[]>('list_recommended_defender_exclusions', {
+      existingPaths,
+    }),
   restartAsAdmin: (openRoute?: string | null) =>
     invoke<string>('restart_as_admin', { openRoute: openRoute ?? null }),
   minimizeToTrayOnly: () => {

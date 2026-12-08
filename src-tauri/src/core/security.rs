@@ -502,6 +502,135 @@ pub fn validate_defender_exclusion_path(raw: &str, require_exists: bool) -> AppR
     Ok(clean.to_string())
 }
 
+/// Discovers existing local developer/build cache directories suitable as optional Microsoft Defender
+/// exclusions to reduce real-time scan contention during builds. Pure local `Path::is_dir` checks.
+pub fn list_recommended_defender_exclusions(
+    existing_exclusions: &[String],
+) -> Vec<crate::core::types::RecommendedDefenderExclusion> {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    let norm_set: HashSet<String> = existing_exclusions
+        .iter()
+        .map(|s| s.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let env_dir = |key: &str| -> Option<PathBuf> {
+        std::env::var(key)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let user = env_dir("USERPROFILE");
+    let local = env_dir("LOCALAPPDATA");
+    let roaming = env_dir("APPDATA");
+
+    let mut candidates: Vec<(&str, &str, &str, Option<PathBuf>)> = vec![
+        (
+            "cargo",
+            "Rust Cargo 缓存与工具",
+            "大幅降低 rustc / cargo 编译时 MsMpEng.exe 逐个扫描 .rlib/.exe 的 CPU 与磁盘抢占",
+            env_dir("CARGO_HOME").or_else(|| user.as_ref().map(|u| u.join(".cargo"))),
+        ),
+        (
+            "rustup",
+            "Rustup 工具链目录",
+            "包含 rustc / std / llvm 二进制文件，避免每次构建反复校验工具链",
+            env_dir("RUSTUP_HOME").or_else(|| user.as_ref().map(|u| u.join(".rustup"))),
+        ),
+        (
+            "pnpm_store",
+            "pnpm 全局包存储",
+            "前端安装/打包会产生海量硬链接小文件，排除后可明显减轻杀毒 I/O 占用",
+            local.as_ref().map(|l| l.join("pnpm").join("store")),
+        ),
+        (
+            "npm_cache",
+            "npm 本地缓存",
+            "Node.js 包下载与解压缓存目录",
+            local
+                .as_ref()
+                .map(|l| l.join("npm-cache"))
+                .filter(|p| p.is_dir())
+                .or_else(|| roaming.as_ref().map(|r| r.join("npm-cache"))),
+        ),
+        (
+            "pip_cache",
+            "Python pip 缓存",
+            "Python wheel/源码包缓存，减少安装依赖时的扫描耗时",
+            local.as_ref().map(|l| l.join("pip").join("cache")),
+        ),
+        (
+            "uv_cache",
+            "Python uv 缓存",
+            "uv 高速包管理器全局缓存目录",
+            local.as_ref().map(|l| l.join("uv").join("cache")),
+        ),
+        (
+            "gradle",
+            "Gradle 构建缓存",
+            "Java / Android / Kotlin 依赖与构建缓存",
+            user.as_ref().map(|u| u.join(".gradle").join("caches")),
+        ),
+        (
+            "maven",
+            "Maven 本地仓库",
+            "Java Maven 依赖 JAR 包仓库",
+            user.as_ref().map(|u| u.join(".m2").join("repository")),
+        ),
+        (
+            "nuget",
+            ".NET NuGet 包缓存",
+            "C# / .NET / MSBuild 还原包缓存",
+            user.as_ref().map(|u| u.join(".nuget").join("packages")),
+        ),
+        (
+            "go_pkg",
+            "Go 模块与构建缓存",
+            "Go 语言模块依赖与编译缓存",
+            env_dir("GOPATH")
+                .map(|g| g.join("pkg"))
+                .or_else(|| user.as_ref().map(|u| u.join("go").join("pkg"))),
+        ),
+        (
+            "vcpkg",
+            "vcpkg C/C++ 缓存",
+            "C/C++ 原生库编译缓存",
+            local.as_ref().map(|l| l.join("vcpkg")),
+        ),
+    ];
+
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (id, label, desc, maybe_path) in candidates.drain(..) {
+        let Some(p) = maybe_path else { continue };
+        let raw = p.to_string_lossy().into_owned();
+        let Ok(clean) = validate_defender_exclusion_path(&raw, true) else {
+            continue;
+        };
+        let norm = clean.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        if !seen_paths.insert(norm.clone()) {
+            continue;
+        }
+        let already_excluded = norm_set.iter().any(|ex| {
+            norm == *ex
+                || norm
+                    .strip_prefix(ex.as_str())
+                    .is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/'))
+        });
+        out.push(crate::core::types::RecommendedDefenderExclusion {
+            id: id.into(),
+            label: label.into(),
+            desc: desc.into(),
+            path: clean,
+            already_excluded,
+        });
+    }
+    out
+}
+
 pub fn get_security_snapshot() -> AppResult<SecuritySnapshot> {
     Ok(SecuritySnapshot {
         login: read_login_info(),

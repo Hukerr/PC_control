@@ -2723,3 +2723,279 @@ pub struct IpGuardTick {
     pub total_changes: u64,
     pub new_events: Vec<IpChangeEvent>,
 }
+
+// ==================== Smart CPU Anti-Stutter Guard & Stutter Diagnosis ====================
+
+fn default_cpu_interval_ms() -> u32 {
+    1000
+}
+fn default_cpu_trigger() -> u32 {
+    80
+}
+fn default_cpu_release() -> u32 {
+    60
+}
+fn default_cpu_sustain_secs() -> u32 {
+    1
+}
+fn default_cpu_group_min() -> u32 {
+    12
+}
+fn default_cpu_throttle_mode() -> String {
+    "below_normal".into()
+}
+fn default_cpu_reserve_cores() -> u32 {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4);
+    if cores >= 20 {
+        4
+    } else if cores >= 12 {
+        3
+    } else if cores >= 8 {
+        2
+    } else if cores >= 4 {
+        1
+    } else {
+        0
+    }
+}
+pub fn default_cpu_whitelist() -> Vec<String> {
+    [
+        "explorer.exe",
+        "dwm.exe",
+        "audiodg.exe",
+        "taskmgr.exe",
+        "searchhost.exe",
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "textinputhost.exe",
+        "ctfmon.exe",
+        "obs64.exe",
+        "obs32.exe",
+        "cloudmusic.exe",
+        "qqmusic.exe",
+        "spotify.exe",
+        "foobar2000.exe",
+        "potplayermini64.exe",
+        "clash-verge.exe",
+        "mihomo.exe",
+        "v2rayn.exe",
+        "sunloginclient.exe",
+        "gameviewer.exe",
+        "magpie.exe",
+        "losslessscaling.exe",
+        "todesk.exe",
+        "parsec.exe",
+        "rustdesk.exe",
+        "snipaste.exe",
+        "everything.exe",
+        "windeck.exe",
+        "pc-control.exe",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuGuardConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_cpu_interval_ms")]
+    pub sample_interval_ms: u32,
+    #[serde(default = "default_cpu_trigger")]
+    pub trigger_cpu_percent: u32,
+    #[serde(default = "default_cpu_release")]
+    pub release_cpu_percent: u32,
+    #[serde(default = "default_cpu_sustain_secs")]
+    pub sustain_secs: u32,
+    #[serde(default = "default_cpu_group_min")]
+    pub group_min_cpu_percent: u32,
+    /// "below_normal" | "ecoqos" | "idle"
+    #[serde(default = "default_cpu_throttle_mode")]
+    pub throttle_mode: String,
+    #[serde(default = "default_cpu_reserve_cores")]
+    pub reserve_cores: u32,
+    #[serde(default = "default_true")]
+    pub protect_foreground: bool,
+    #[serde(default)]
+    pub always_throttle_rules: Vec<String>,
+    #[serde(default = "default_cpu_whitelist")]
+    pub whitelist: Vec<String>,
+}
+
+impl Default for CpuGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            sample_interval_ms: default_cpu_interval_ms(),
+            trigger_cpu_percent: default_cpu_trigger(),
+            release_cpu_percent: default_cpu_release(),
+            sustain_secs: default_cpu_sustain_secs(),
+            group_min_cpu_percent: default_cpu_group_min(),
+            throttle_mode: default_cpu_throttle_mode(),
+            reserve_cores: default_cpu_reserve_cores(),
+            protect_foreground: true,
+            always_throttle_rules: Vec::new(),
+            whitelist: default_cpu_whitelist(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuSamplePoint {
+    pub ts_ms: u64,
+    pub cpu_percent: u32,
+    pub engaged: bool,
+    pub throttled_count: u32,
+    pub commit_ratio_pct: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveThrottledGroup {
+    pub name: String,
+    pub pid_count: u32,
+    pub cpu_percent: f32,
+    /// "auto" | "rule"
+    pub reason: String,
+    pub mode: String,
+    pub affinity_limited: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuGuardEvent {
+    pub id: String,
+    pub timestamp: String,
+    /// "engage" | "release" | "rule"
+    pub kind: String,
+    pub cpu_percent: u32,
+    pub summary: String,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub affected_pids: u32,
+    #[serde(default)]
+    pub reserved_cores: u32,
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuGuardStatus {
+    pub config: CpuGuardConfig,
+    pub running: bool,
+    pub engaged: bool,
+    pub logical_cores: u32,
+    pub recommended_reserve_cores: u32,
+    pub is_self_elevated: bool,
+    pub above_sustain_secs: u32,
+    pub active_throttled_pids: u32,
+    pub skipped_elevated_pids: u32,
+    pub active_groups: Vec<ActiveThrottledGroup>,
+    pub total_interventions: u64,
+    pub current: CpuSamplePoint,
+    pub samples: Vec<CpuSamplePoint>,
+    pub events: Vec<CpuGuardEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuGuardTick {
+    pub running: bool,
+    pub engaged: bool,
+    pub above_sustain_secs: u32,
+    pub active_throttled_pids: u32,
+    pub skipped_elevated_pids: u32,
+    pub active_groups: Vec<ActiveThrottledGroup>,
+    pub total_interventions: u64,
+    pub current: CpuSamplePoint,
+    pub new_event: Option<CpuGuardEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupedProcessStat {
+    pub name: String,
+    pub instance_count: u32,
+    pub pids: Vec<u32>,
+    pub cpu_percent: f32,
+    pub working_set_bytes: u64,
+    pub commit_bytes: u64,
+    pub io_bytes_per_sec: u64,
+    pub is_protected: bool,
+    pub is_throttled: bool,
+    pub is_whitelisted: bool,
+    pub is_rule_target: bool,
+    pub tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookSuspectItem {
+    pub name: String,
+    pub instance_count: u32,
+    pub category: String,
+    pub note: String,
+    pub working_set_bytes: u64,
+    pub whitelisted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StutterFinding {
+    pub id: String,
+    /// "ok" | "warn" | "high"
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    pub action_label: Option<String>,
+    pub action_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StutterDiagnosisSnapshot {
+    pub sampled_at: String,
+    pub sample_window_ms: u32,
+    pub logical_cores: u32,
+    pub total_cpu_percent: f32,
+    pub ram_load_percent: u32,
+    pub ram_used_bytes: u64,
+    pub ram_total_bytes: u64,
+    pub commit_bytes: u64,
+    pub commit_limit_bytes: u64,
+    pub commit_ratio_to_phys: f32,
+    pub compressed_memory_bytes: u64,
+    pub process_count: u32,
+    pub used_nt_query: bool,
+    pub grouped_processes: Vec<GroupedProcessStat>,
+    pub hook_suspects: Vec<HookSuspectItem>,
+    pub findings: Vec<StutterFinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoJobsStatus {
+    pub cargo_installed: bool,
+    pub config_path: String,
+    pub config_exists: bool,
+    pub current_jobs: Option<u32>,
+    pub logical_cores: u32,
+    pub recommended_jobs: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendedDefenderExclusion {
+    pub id: String,
+    pub label: String,
+    pub desc: String,
+    pub path: String,
+    pub already_excluded: bool,
+}

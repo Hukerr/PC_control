@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod cpu_guard;
 pub mod display;
 pub mod display_ccd;
 pub mod ecoqos;

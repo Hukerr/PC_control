@@ -108,6 +108,13 @@
       </div>
       <p class="text-[12px] text-ink-subtle">
         自动把切到后台的程序降到 Windows 11 效率模式（优先跑能效核），你正在用的前台窗口保持满血流畅；关闭时立即全部恢复。
+        <button
+          type="button"
+          onclick={() => appStore.navigate('hardware', 'cpu', 'CPU 防卡顿')}
+          class="ml-1 font-medium text-accent hover:underline cursor-pointer"
+        >
+          只想在 CPU 满载时防卡顿留核？去用「智能 CPU 防卡顿」→
+        </button>
       </p>
     </div>
 

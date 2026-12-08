@@ -1735,3 +1735,148 @@ export interface IpGuardTick {
   totalChanges: number;
   newEvents: IpChangeEvent[];
 }
+
+// ==================== Smart CPU Anti-Stutter Guard & Stutter Diagnosis ====================
+
+export type CpuThrottleMode = 'below_normal' | 'ecoqos' | 'idle';
+
+export interface CpuGuardConfig {
+  enabled: boolean;
+  sampleIntervalMs: number;
+  triggerCpuPercent: number;
+  releaseCpuPercent: number;
+  sustainSecs: number;
+  groupMinCpuPercent: number;
+  throttleMode: CpuThrottleMode | string;
+  reserveCores: number;
+  protectForeground: boolean;
+  alwaysThrottleRules: string[];
+  whitelist: string[];
+}
+
+export interface CpuSamplePoint {
+  tsMs: number;
+  cpuPercent: number;
+  engaged: boolean;
+  throttledCount: number;
+  commitRatioPct: number;
+}
+
+export interface ActiveThrottledGroup {
+  name: string;
+  pidCount: number;
+  cpuPercent: number;
+  reason: 'auto' | 'rule' | string;
+  mode: string;
+  affinityLimited: boolean;
+}
+
+export interface CpuGuardEvent {
+  id: string;
+  timestamp: string;
+  kind: 'engage' | 'release' | 'rule' | string;
+  cpuPercent: number;
+  summary: string;
+  groups: string[];
+  affectedPids: number;
+  reservedCores: number;
+  mode: string;
+}
+
+export interface CpuGuardStatus {
+  config: CpuGuardConfig;
+  running: boolean;
+  engaged: boolean;
+  logicalCores: number;
+  recommendedReserveCores: number;
+  isSelfElevated: boolean;
+  aboveSustainSecs: number;
+  activeThrottledPids: number;
+  skippedElevatedPids: number;
+  activeGroups: ActiveThrottledGroup[];
+  totalInterventions: number;
+  current: CpuSamplePoint;
+  samples: CpuSamplePoint[];
+  events: CpuGuardEvent[];
+}
+
+export interface CpuGuardTick {
+  running: boolean;
+  engaged: boolean;
+  aboveSustainSecs: number;
+  activeThrottledPids: number;
+  skippedElevatedPids: number;
+  activeGroups: ActiveThrottledGroup[];
+  totalInterventions: number;
+  current: CpuSamplePoint;
+  newEvent: CpuGuardEvent | null;
+}
+
+export interface GroupedProcessStat {
+  name: string;
+  instanceCount: number;
+  pids: number[];
+  cpuPercent: number;
+  workingSetBytes: number;
+  commitBytes: number;
+  ioBytesPerSec: number;
+  isProtected: boolean;
+  isThrottled: boolean;
+  isWhitelisted: boolean;
+  isRuleTarget: boolean;
+  tag: string | null;
+}
+
+export interface HookSuspectItem {
+  name: string;
+  instanceCount: number;
+  category: string;
+  note: string;
+  workingSetBytes: number;
+  whitelisted: boolean;
+}
+
+export interface StutterFinding {
+  id: string;
+  severity: 'ok' | 'warn' | 'high' | string;
+  title: string;
+  detail: string;
+  actionLabel: string | null;
+  actionTarget: string | null;
+}
+
+export interface StutterDiagnosisSnapshot {
+  sampledAt: string;
+  sampleWindowMs: number;
+  logicalCores: number;
+  totalCpuPercent: number;
+  ramLoadPercent: number;
+  ramUsedBytes: number;
+  ramTotalBytes: number;
+  commitBytes: number;
+  commitLimitBytes: number;
+  commitRatioToPhys: number;
+  compressedMemoryBytes: number;
+  processCount: number;
+  usedNtQuery: boolean;
+  groupedProcesses: GroupedProcessStat[];
+  hookSuspects: HookSuspectItem[];
+  findings: StutterFinding[];
+}
+
+export interface CargoJobsStatus {
+  cargoInstalled: boolean;
+  configPath: string;
+  configExists: boolean;
+  currentJobs: number | null;
+  logicalCores: number;
+  recommendedJobs: number;
+}
+
+export interface RecommendedDefenderExclusion {
+  id: string;
+  label: string;
+  desc: string;
+  path: string;
+  alreadyExcluded: boolean;
+}
