@@ -220,7 +220,7 @@
       <span
         class="hidden rounded-[3px] bg-[#d92b5a] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#f2efe9] tabular-nums md:inline"
       >
-        {appStore.lastUpdateCheck?.hasUpdate ? 'NEW' : `v${appStore.overview?.appVersion ?? '0.1.8'}`}
+        {appStore.lastUpdateCheck?.hasUpdate ? 'NEW' : `v${appStore.overview?.appVersion ?? '0.1.9'}`}
       </span>
       <button
         type="button"

@@ -50,7 +50,7 @@
         <div class="flex items-center gap-1.5">
           <span class="truncate text-[14px] font-bold tracking-wider uppercase text-ink">WinDeck</span>
           <span class="rounded-[3px] bg-[#1a9e96]/22 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[#2cc7bd] ring-1 ring-[#1a9e96]/45">
-            v{appStore.overview?.appVersion ?? '0.1.8'}
+            v{appStore.overview?.appVersion ?? '0.1.9'}
           </span>
         </div>
         <div class="truncate font-mono text-[10px] tracking-wider text-[#9699a4]">
@@ -62,7 +62,7 @@
       <div class="flex min-w-0 items-baseline gap-1.5 pointer-events-none">
         <span class="truncate text-[13.5px] font-semibold tracking-tight text-ink">WinDeck</span>
         <span class="font-mono text-[11px] text-ink-subtle">
-          v{appStore.overview?.appVersion ?? '0.1.8'}
+          v{appStore.overview?.appVersion ?? '0.1.9'}
         </span>
       </div>
     {/if}

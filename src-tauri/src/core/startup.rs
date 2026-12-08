@@ -970,7 +970,229 @@ struct PsStartupTask {
     arguments: Option<String>,
 }
 
-fn scan_startup_scheduled_tasks(include_system: bool) -> (Vec<StartupItem>, usize) {
+#[cfg(windows)]
+fn query_startup_tasks_com(include_system: bool) -> Option<(Vec<PsStartupTask>, usize)> {
+    use std::collections::VecDeque;
+    use windows::core::{Interface, BSTR, VARIANT};
+    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_BOOL};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::TaskScheduler::{
+        IBootTrigger, IExecAction, ILogonTrigger, ITaskFolder, ITaskService, TaskScheduler,
+        TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_RUNLEVEL_HIGHEST, TASK_RUNLEVEL_TYPE,
+        TASK_STATE_DISABLED, TASK_TRIGGER_BOOT, TASK_TRIGGER_LOGON, TASK_TRIGGER_TYPE2,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let should_uninit = if hr.is_ok() {
+        true
+    } else if hr == RPC_E_CHANGED_MODE {
+        false
+    } else {
+        return None;
+    };
+    let _com = ComGuard(should_uninit);
+
+    let svc: ITaskService =
+        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let empty = VARIANT::default();
+    unsafe { svc.Connect(&empty, &empty, &empty, &empty) }.ok()?;
+    let root: ITaskFolder = unsafe { svc.GetFolder(&BSTR::from(r"\")) }.ok()?;
+
+    let mut queue = VecDeque::new();
+    queue.push_back(root);
+    let mut rows = Vec::new();
+    let mut hidden_sys = 0usize;
+
+    while let Some(folder) = queue.pop_front() {
+        let folder_path_raw = unsafe { folder.Path() }
+            .map(|b| b.to_string())
+            .unwrap_or_else(|_| r"\".into());
+        let folder_path = if folder_path_raw.ends_with('\\') {
+            folder_path_raw
+        } else {
+            format!(r"{folder_path_raw}\")
+        };
+        let is_sys_folder = folder_path.starts_with(r"\Microsoft\Windows\")
+            || folder_path.starts_with(r"\Microsoft\Office\");
+
+        if let Ok(tasks) = unsafe { folder.GetTasks(0) } {
+            let count = unsafe { tasks.Count() }.unwrap_or(0);
+            for i in 1..=count {
+                let idx_var = VARIANT::from(i);
+                let Ok(task) = (unsafe { tasks.get_Item(&idx_var) }) else {
+                    continue;
+                };
+                let Ok(def) = (unsafe { task.Definition() }) else {
+                    continue;
+                };
+                let Ok(triggers) = (unsafe { def.Triggers() }) else {
+                    continue;
+                };
+                let mut t_count = 0i32;
+                if unsafe { triggers.Count(&mut t_count) }.is_err() || t_count <= 0 {
+                    continue;
+                }
+
+                let mut has_boot = false;
+                let mut has_logon = false;
+                let mut any_trig_enabled = false;
+                let mut delay: Option<String> = None;
+
+                for ti in 1..=t_count {
+                    let Ok(trig) = (unsafe { triggers.get_Item(ti) }) else {
+                        continue;
+                    };
+                    let mut t_type = TASK_TRIGGER_TYPE2(0);
+                    if unsafe { trig.Type(&mut t_type) }.is_err() {
+                        continue;
+                    }
+                    if t_type != TASK_TRIGGER_BOOT && t_type != TASK_TRIGGER_LOGON {
+                        continue;
+                    }
+                    if t_type == TASK_TRIGGER_BOOT {
+                        has_boot = true;
+                    } else {
+                        has_logon = true;
+                    }
+                    // For hidden Microsoft system tasks, skip extra COM calls once trigger matches.
+                    if is_sys_folder && !include_system {
+                        break;
+                    }
+                    let mut en = VARIANT_BOOL(0);
+                    if unsafe { trig.Enabled(&mut en) }.is_ok() && en.as_bool() {
+                        any_trig_enabled = true;
+                    }
+                    if delay.is_none() {
+                        let mut d_bstr = BSTR::new();
+                        let got = if t_type == TASK_TRIGGER_BOOT {
+                            trig.cast::<IBootTrigger>()
+                                .and_then(|bt| unsafe { bt.Delay(&mut d_bstr) })
+                                .is_ok()
+                        } else {
+                            trig.cast::<ILogonTrigger>()
+                                .and_then(|lt| unsafe { lt.Delay(&mut d_bstr) })
+                                .is_ok()
+                        };
+                        if got {
+                            let ds = d_bstr.to_string();
+                            if !ds.trim().is_empty() {
+                                delay = Some(ds);
+                            }
+                        }
+                    }
+                }
+
+                if !has_boot && !has_logon {
+                    continue;
+                }
+                if is_sys_folder && !include_system {
+                    hidden_sys += 1;
+                    continue;
+                }
+
+                let task_name = unsafe { task.Name() }
+                    .map(|b| b.to_string())
+                    .unwrap_or_default();
+                let state = unsafe { task.State() }.unwrap_or(TASK_STATE_DISABLED);
+                let task_enabled = unsafe { task.Enabled() }
+                    .map(|v| v.as_bool())
+                    .unwrap_or(true);
+                let enabled = state != TASK_STATE_DISABLED && task_enabled && any_trig_enabled;
+
+                let author = unsafe { def.RegistrationInfo() }.ok().and_then(|ri| {
+                    let mut a = BSTR::new();
+                    unsafe { ri.Author(&mut a) }.ok()?;
+                    let s = a.to_string();
+                    if s.is_empty() { None } else { Some(s) }
+                });
+
+                let run_level = unsafe { def.Principal() }.ok().and_then(|p| {
+                    let mut rl = TASK_RUNLEVEL_TYPE(0);
+                    unsafe { p.RunLevel(&mut rl) }.ok()?;
+                    Some(if rl == TASK_RUNLEVEL_HIGHEST {
+                        "Highest".to_string()
+                    } else {
+                        "Limited".to_string()
+                    })
+                });
+
+                let mut execute = String::new();
+                let mut arguments = String::new();
+                if let Ok(actions) = unsafe { def.Actions() } {
+                    let mut a_count = 0i32;
+                    if unsafe { actions.Count(&mut a_count) }.is_ok() {
+                        for ai in 1..=a_count {
+                            let Ok(act) = (unsafe { actions.get_Item(ai) }) else {
+                                continue;
+                            };
+                            let mut a_type = TASK_ACTION_TYPE(-1);
+                            if unsafe { act.Type(&mut a_type) }.is_ok()
+                                && a_type == TASK_ACTION_EXEC
+                            {
+                                if let Ok(ea) = act.cast::<IExecAction>() {
+                                    let mut p = BSTR::new();
+                                    if unsafe { ea.Path(&mut p) }.is_ok() {
+                                        execute = p.to_string();
+                                    }
+                                    let mut arg = BSTR::new();
+                                    if unsafe { ea.Arguments(&mut arg) }.is_ok() {
+                                        arguments = arg.to_string();
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                let trigger_types = match (has_boot, has_logon) {
+                    (true, true) => Some("开机时 / 登录时".to_string()),
+                    (true, false) => Some("开机时".to_string()),
+                    (false, true) => Some("登录时".to_string()),
+                    (false, false) => None,
+                };
+
+                rows.push(PsStartupTask {
+                    task_name,
+                    task_path: folder_path.clone(),
+                    enabled,
+                    author,
+                    run_level,
+                    trigger_types,
+                    delay,
+                    execute: Some(execute),
+                    arguments: Some(arguments),
+                });
+            }
+        }
+
+        if let Ok(subfolders) = unsafe { folder.GetFolders(0) } {
+            let f_count = unsafe { subfolders.Count() }.unwrap_or(0);
+            for fi in 1..=f_count {
+                let idx_var = VARIANT::from(fi);
+                if let Ok(sf) = unsafe { subfolders.get_Item(&idx_var) } {
+                    queue.push_back(sf);
+                }
+            }
+        }
+    }
+
+    Some((rows, hidden_sys))
+}
+
+fn query_startup_tasks_ps_fallback() -> Vec<PsStartupTask> {
     let script = r#"
 $res = @(Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object {
   $trigs = @($_.Triggers | Where-Object { $_.CimClass.CimClassName -in @('MSFT_TaskLogonTrigger','MSFT_TaskBootTrigger') })
@@ -992,27 +1214,35 @@ $res = @(Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object {
 })
 if ($res.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $res -Depth 3 -Compress }
 "#;
-
     let Ok(out) = run_powershell_utf8(script) else {
-        return (Vec::new(), 0);
+        return Vec::new();
     };
     if out.code != 0 {
-        return (Vec::new(), 0);
+        return Vec::new();
     }
     let trimmed = out.stdout.trim();
     if trimmed.is_empty() || trimmed == "[]" {
-        return (Vec::new(), 0);
+        return Vec::new();
     }
-    let parsed: Vec<PsStartupTask> = match serde_json::from_str(trimmed) {
+    match serde_json::from_str(trimmed) {
         Ok(v) => v,
         Err(_) => match serde_json::from_str::<PsStartupTask>(trimmed) {
             Ok(one) => vec![one],
-            Err(_) => return (Vec::new(), 0),
+            Err(_) => Vec::new(),
         },
-    };
+    }
+}
 
-    let mut hidden = 0usize;
-    let mut items = Vec::new();
+fn scan_startup_scheduled_tasks(include_system: bool) -> (Vec<StartupItem>, usize) {
+    #[cfg(windows)]
+    let (parsed, mut hidden) = match query_startup_tasks_com(include_system) {
+        Some(res) => res,
+        None => (query_startup_tasks_ps_fallback(), 0),
+    };
+    #[cfg(not(windows))]
+    let (parsed, mut hidden) = (query_startup_tasks_ps_fallback(), 0);
+
+    let mut items = Vec::with_capacity(parsed.len());
     for t in parsed {
         let is_sys = t.task_path.starts_with(r"\Microsoft\Windows\")
             || t.task_path.starts_with(r"\Microsoft\Office\");

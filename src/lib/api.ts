@@ -36,6 +36,7 @@ import type {
   FloatBallStatus,
   HardwareSpecSheet,
   HealthCheckReport,
+  HealthCheckStatus,
   HistoryItem,
   InstalledAppItem,
   IpGuardConfig,
@@ -312,6 +313,10 @@ export const api = {
     invoke<string>('export_hardware_specs_file', { destDir, format }),
   runHealthCheck: (includeWinget = false) =>
     invoke<HealthCheckReport>('run_health_check', { includeWinget }),
+  startHealthCheck: (includeWinget = false) =>
+    invoke<HealthCheckStatus>('start_health_check', { includeWinget }),
+  getHealthCheckStatus: () => invoke<HealthCheckStatus>('get_health_check_status'),
+  cancelHealthCheck: () => invoke<HealthCheckStatus>('cancel_health_check'),
   listUwpApps: (force = false) =>
     cachedInvoke('uwp:list', TTL_LONG, () => invoke<UwpAppItem[]>('list_uwp_apps'), force),
   inspectWingetExportFile: (path: string) =>

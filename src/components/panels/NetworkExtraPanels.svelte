@@ -14,10 +14,10 @@
   import { api, formatApiError } from '../../lib/api';
   import { formatBytes } from '../../lib/format';
   import { appStore } from '../../lib/stores/app.svelte';
+  import { taskStore } from '../../lib/stores/tasks.svelte';
   import SpeedTestPanel from './SpeedTestPanel.svelte';
   import type {
     ActiveNetConnection,
-    DnsBenchResult,
     NetAdapterInfo,
     PublicIpInfo,
     TrafficSample,
@@ -40,8 +40,8 @@
   let revealed = $state<Record<string, boolean>>({});
 
   // DNS bench & public IP & repair
-  let dnsResults = $state<DnsBenchResult[]>([]);
-  let dnsBenching = $state(false);
+  let dnsResults = $derived(taskStore.dnsResults);
+  let dnsBenching = $derived(taskStore.dnsBenching);
   let targetAlias = $state('');
   let pubIp = $state<PublicIpInfo | null>(null);
   let pubIpLoading = $state(false);
@@ -183,18 +183,7 @@
   }
 
   async function runDnsBench() {
-    dnsBenching = true;
-    try {
-      dnsResults = await api.benchmarkDns();
-      const top = dnsResults.find((d) => d.reachable);
-      if (top) {
-        appStore.pushToast('ok', `DNS 测速完成，最快：${top.label} (${top.avgMs} ms)`);
-      }
-    } catch (err) {
-      appStore.pushToast('error', formatApiError(err));
-    } finally {
-      dnsBenching = false;
-    }
+    await taskStore.runDnsBench();
   }
 
   async function fetchPublicIp() {

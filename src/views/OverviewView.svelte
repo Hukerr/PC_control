@@ -35,6 +35,7 @@
   import { MODULES } from '../lib/catalog';
   import { formatBytes, formatUptime } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
+  import { taskStore } from '../lib/stores/tasks.svelte';
   import type {
     DashboardExtra,
     FloatBallConfig,
@@ -48,7 +49,6 @@
 
   let extra = $state<DashboardExtra | null>(null);
   let loadingExtra = $state(false);
-  let healthOpen = $state(false);
   let createOpen = $state(false);
   let modulesExpanded = $state(false);
   let trimmingMem = $state(false);
@@ -69,8 +69,8 @@
   $effect(() => {
     void appStore.tabRequestNonce;
     const req = appStore.consumeTabFor('overview');
-    if (req === 'health') healthOpen = true;
-    else if (req === 'home') healthOpen = false;
+    if (req === 'health') taskStore.healthOpen = true;
+    else if (req === 'home') taskStore.healthOpen = false;
   });
 
   // Append real memTick readings to the trend buffer as they arrive
@@ -495,16 +495,29 @@
       </button>
       <button
         type="button"
-        onclick={() => (healthOpen = !healthOpen)}
+        onclick={() => (taskStore.healthOpen = !taskStore.healthOpen)}
         disabled={!appStore.inTauri}
         class="wd-btn-glass-pri inline-flex h-8 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium hover:opacity-92 disabled:opacity-45 cursor-pointer"
       >
-        <span>{healthOpen ? '收起体检' : '开始体检'}</span>
+        {#if taskStore.healthStatus.running}
+          <span class="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-white"></span>
+          <span>
+            {taskStore.healthOpen
+              ? `收起体检 (${taskStore.healthStatus.completedSteps}/${taskStore.healthStatus.totalSteps || 6})`
+              : `体检中 ${taskStore.healthStatus.completedSteps}/${taskStore.healthStatus.totalSteps || 6}`}
+          </span>
+        {:else if taskStore.healthOpen}
+          <span>收起体检</span>
+        {:else if taskStore.healthStatus.report}
+          <span>查看体检报告</span>
+        {:else}
+          <span>开始体检</span>
+        {/if}
       </button>
     </div>
   </div>
 
-  {#if healthOpen}
+  {#if taskStore.healthOpen}
     <HealthCheckPanel />
   {/if}
 

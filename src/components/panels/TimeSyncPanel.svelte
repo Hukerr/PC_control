@@ -3,15 +3,16 @@
   import { CheckCircle2, Clock, Gauge, RefreshCw, Star, Wrench } from 'lucide-svelte';
   import { api, formatApiError } from '../../lib/api';
   import { appStore } from '../../lib/stores/app.svelte';
+  import { taskStore } from '../../lib/stores/tasks.svelte';
   import type { NtpProbeResult, TimeSyncSnapshot } from '../../lib/types';
 
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
   let snap = $state<TimeSyncSnapshot | null>(null);
-  let probes = $state<NtpProbeResult[]>([]);
+  let probes = $derived(taskStore.ntpProbes);
   let loading = $state(false);
-  let probing = $state(false);
+  let probing = $derived(taskStore.ntpProbing);
   let busy = $state(false);
-  let customHost = $state('');
+  let customHost = $derived(taskStore.ntpCustomHost);
 
   onMount(() => {
     if (appStore.inTauri) void refresh();
@@ -29,18 +30,7 @@
   }
 
   async function runProbe() {
-    probing = true;
-    try {
-      probes = await api.probeNtpServers(customHost.trim() || undefined);
-      const best = probes.find((p) => p.reachable);
-      if (best) {
-        appStore.pushToast('info', `测速完成，最快节点：${best.label} (${best.rttMs} ms)`);
-      }
-    } catch (err) {
-      appStore.pushToast('error', formatApiError(err));
-    } finally {
-      probing = false;
-    }
+    await taskStore.runNtpProbe();
   }
 
   async function setServer(host: string) {
@@ -241,7 +231,7 @@
     {#if !isSimple}
       <div class="flex gap-2">
         <input
-          bind:value={customHost}
+          bind:value={taskStore.ntpCustomHost}
           type="text"
           placeholder="自定义 NTP 域名，例如 pool.ntp.org"
           class="flex-1 rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-accent"

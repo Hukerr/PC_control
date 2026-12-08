@@ -20,18 +20,19 @@
   import { api, formatApiError } from '../../lib/api';
   import { formatBytes } from '../../lib/format';
   import { appStore } from '../../lib/stores/app.svelte';
-  import type { ActiveNetRouteInfo, SpeedTestNode, SpeedTestResult } from '../../lib/types';
+  import { taskStore } from '../../lib/stores/tasks.svelte';
+  import type { ActiveNetRouteInfo, SpeedTestNode } from '../../lib/types';
 
   let nodes = $state<SpeedTestNode[]>([]);
   let activeRoute = $state<ActiveNetRouteInfo | null>(null);
   let routeLoading = $state(false);
-  let selectedNode = $state('auto');
-  let durationSecs = $state(6);
-  let includeUpload = $state(false);
-  let running = $state(false);
   let showGuide = $state(false);
-  let latest = $state<SpeedTestResult | null>(null);
-  let history = $state<SpeedTestResult[]>([]);
+
+  let selectedNode = $derived(taskStore.speedSelectedNode);
+  let durationSecs = $derived(taskStore.speedDurationSecs);
+  let running = $derived(taskStore.speedRunning);
+  let latest = $derived(taskStore.speedLatest);
+  let history = $derived(taskStore.speedHistory);
 
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
   let currentNodeMeta = $derived(nodes.find((n) => n.id === selectedNode) ?? null);
@@ -72,8 +73,8 @@
         api.listSpeedtestHistory(),
       ]);
       nodes = n;
-      history = h;
-      if (h.length > 0 && !latest) latest = h[0];
+      taskStore.speedHistory = h;
+      if (h.length > 0 && !taskStore.speedLatest) taskStore.speedLatest = h[0];
     } catch {
       // Ignore quietly
     }
@@ -81,33 +82,16 @@
   });
 
   async function startTest() {
-    if (!appStore.inTauri || running) return;
-    running = true;
+    if (!appStore.inTauri || taskStore.speedRunning) return;
     void refreshRoute();
-    try {
-      const res = await api.runSpeedTest(
-        selectedNode,
-        durationSecs,
-        selectedNode === 'cloudflare' && includeUpload,
-      );
-      latest = res;
-      history = await api.listSpeedtestHistory();
-      appStore.pushToast(
-        'ok',
-        `测速完成：下载 ${res.downloadMbps.toFixed(1)} Mbps（约 ${res.downloadMbPerSec.toFixed(1)} MB/s）`,
-      );
-    } catch (err) {
-      appStore.pushToast('error', formatApiError(err));
-    } finally {
-      running = false;
-    }
+    await taskStore.startSpeedTest();
   }
 
   async function clearHist() {
     if (!appStore.inTauri) return;
     try {
       await api.clearSpeedtestHistory();
-      history = [];
+      taskStore.speedHistory = [];
       appStore.pushToast('ok', '已清空测速历史记录');
     } catch (err) {
       appStore.pushToast('warn', formatApiError(err));
@@ -291,7 +275,7 @@
     <label class="flex items-center gap-2 text-[12px] text-ink">
       <span class="text-ink-subtle">{isSimple ? '对端测速服务器' : '测速节点'}</span>
       <select
-        bind:value={selectedNode}
+        bind:value={taskStore.speedSelectedNode}
         disabled={running}
         class="rounded-md border border-border bg-panel px-2.5 py-1 text-[12px] text-ink outline-none focus:border-accent"
       >
@@ -305,7 +289,7 @@
       <label class="flex items-center gap-2 text-[12px] text-ink">
         <span class="text-ink-subtle">时长</span>
         <select
-          bind:value={durationSecs}
+          bind:value={taskStore.speedDurationSecs}
           disabled={running}
           class="rounded-md border border-border bg-panel px-2 py-1 text-[12px] text-ink outline-none focus:border-accent"
         >
@@ -320,7 +304,7 @@
       <label class="flex cursor-pointer items-center gap-1.5 text-[12px] text-ink select-none">
         <input
           type="checkbox"
-          bind:checked={includeUpload}
+          bind:checked={taskStore.speedIncludeUpload}
           disabled={running}
           class="h-3.5 w-3.5 accent-accent"
         />

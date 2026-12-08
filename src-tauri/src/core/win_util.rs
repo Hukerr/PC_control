@@ -1056,46 +1056,214 @@ pub fn broadcast_setting_change(area: &str) {
     }
 }
 
-/// Sums regular file sizes under `root` without following symlinks/reparse points.
-pub fn dir_size_limited(root: &Path, max_depth: usize, max_entries: usize) -> (u64, u64) {
-    let mut total_bytes = 0u64;
-    let mut file_count = 0u64;
-    let mut visited = 0usize;
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            visited += 1;
-            if visited > max_entries {
-                return (total_bytes, file_count);
-            }
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                // Skip NTFS junction / reparse points (FILE_ATTRIBUTE_REPARSE_POINT = 0x0400).
-                if (meta.file_attributes() & 0x0400) != 0 {
-                    continue;
-                }
-            }
-            if meta.is_dir() {
-                if depth < max_depth {
-                    stack.push((entry.path(), depth + 1));
-                }
-            } else {
-                total_bytes = total_bytes.saturating_add(meta.len());
-                file_count = file_count.saturating_add(1);
+/// Converts a Windows path into UTF-16 code units (without trailing NUL), using `\\?\` when long.
+#[cfg(windows)]
+pub(crate) fn path_to_wide_no_nul(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let raw: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if raw.len() <= 235
+        || (raw.len() >= 4
+            && raw[0] == b'\\' as u16
+            && raw[1] == b'\\' as u16
+            && (raw[2] == b'?' as u16 || raw[2] == b'.' as u16)
+            && raw[3] == b'\\' as u16)
+    {
+        return raw;
+    }
+    if raw.len() >= 2 && raw[0] == b'\\' as u16 && raw[1] == b'\\' as u16 {
+        // UNC path: \\server\share -> \\?\UNC\server\share
+        let mut out = Vec::with_capacity(raw.len() + 6);
+        for &c in &[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16, b'U' as u16, b'N' as u16, b'C' as u16] {
+            out.push(c);
+        }
+        out.extend_from_slice(&raw[1..]);
+        out
+    } else {
+        let mut out = Vec::with_capacity(raw.len() + 4);
+        out.extend_from_slice(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]);
+        out.extend_from_slice(&raw);
+        out
+    }
+}
+
+/// Enumerates immediate entries of a Windows directory using `FindFirstFileExW` with
+/// `FindExInfoBasic` (skips 8.3 short names) and `FIND_FIRST_EX_LARGE_FETCH` (64 KB batch buffer),
+/// avoiding extra `symlink_metadata` / `CreateFileW` syscalls per file.
+/// Callback receives `(name_utf16, file_attributes, file_size_bytes)` and returns `false` to stop early.
+#[cfg(windows)]
+pub(crate) fn walk_dir_entries_fast<F>(dir_wide: &[u16], query_buf: &mut Vec<u16>, mut on_entry: F)
+where
+    F: FnMut(&[u16], u32, u64) -> bool,
+{
+    use std::ffi::c_void;
+    use std::mem::MaybeUninit;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{
+        FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
+        FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
+    };
+
+    struct FindGuard(HANDLE);
+    impl Drop for FindGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = FindClose(self.0);
             }
         }
     }
-    (total_bytes, file_count)
+
+    if dir_wide.is_empty() {
+        return;
+    }
+    query_buf.clear();
+    query_buf.reserve(dir_wide.len() + 3);
+    query_buf.extend_from_slice(dir_wide);
+    if *dir_wide.last().unwrap_or(&0) != b'\\' as u16 {
+        query_buf.push(b'\\' as u16);
+    }
+    query_buf.push(b'*' as u16);
+    query_buf.push(0);
+
+    let mut data = MaybeUninit::<WIN32_FIND_DATAW>::uninit();
+    let handle = match unsafe {
+        FindFirstFileExW(
+            PCWSTR(query_buf.as_ptr()),
+            FindExInfoBasic,
+            data.as_mut_ptr() as *mut c_void,
+            FindExSearchNameMatch,
+            None,
+            FIND_FIRST_EX_LARGE_FETCH,
+        )
+    } {
+        Ok(h) if !h.is_invalid() && h != INVALID_HANDLE_VALUE => h,
+        _ => return,
+    };
+    let _guard = FindGuard(handle);
+    let data = unsafe { data.assume_init_mut() };
+
+    loop {
+        let name_arr = &data.cFileName;
+        let is_dot = name_arr[0] == b'.' as u16
+            && (name_arr[1] == 0 || (name_arr[1] == b'.' as u16 && name_arr[2] == 0));
+        if !is_dot {
+            let name_len = name_arr
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(name_arr.len());
+            let size = ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64);
+            if !on_entry(&name_arr[..name_len], data.dwFileAttributes, size) {
+                break;
+            }
+        }
+        if unsafe { FindNextFileW(handle, data) }.is_err() {
+            break;
+        }
+    }
+}
+
+/// Sums regular file sizes under `root` without following symlinks/reparse points,
+/// supporting optional cooperative cancellation via `AtomicBool`.
+pub fn dir_size_limited_cancelable(
+    root: &Path,
+    max_depth: usize,
+    max_entries: usize,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> (u64, u64) {
+    use std::sync::atomic::Ordering;
+
+    #[cfg(windows)]
+    {
+        const ATTR_DIR: u32 = 0x0010;
+        const ATTR_REPARSE: u32 = 0x0400;
+
+        let mut total_bytes = 0u64;
+        let mut file_count = 0u64;
+        let mut visited = 0usize;
+        let mut stack = vec![(path_to_wide_no_nul(root), 0usize)];
+        let mut query_buf = Vec::<u16>::with_capacity(320);
+
+        while let Some((dir, depth)) = stack.pop() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return (total_bytes, file_count);
+            }
+            let mut stopped = false;
+            let has_slash = dir.last().copied() == Some(b'\\' as u16);
+            walk_dir_entries_fast(&dir, &mut query_buf, |name, attrs, size| {
+                visited += 1;
+                if visited > max_entries
+                    || ((visited & 255) == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)))
+                {
+                    stopped = true;
+                    return false;
+                }
+                if (attrs & ATTR_REPARSE) != 0 {
+                    return true;
+                }
+                if (attrs & ATTR_DIR) != 0 {
+                    if depth < max_depth {
+                        let mut child = Vec::with_capacity(dir.len() + name.len() + 2);
+                        child.extend_from_slice(&dir);
+                        if !has_slash {
+                            child.push(b'\\' as u16);
+                        }
+                        child.extend_from_slice(name);
+                        stack.push((child, depth + 1));
+                    }
+                } else {
+                    total_bytes = total_bytes.saturating_add(size);
+                    file_count = file_count.saturating_add(1);
+                }
+                true
+            });
+            if stopped {
+                return (total_bytes, file_count);
+            }
+        }
+        (total_bytes, file_count)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut total_bytes = 0u64;
+        let mut file_count = 0u64;
+        let mut visited = 0usize;
+        let mut stack = vec![(root.to_path_buf(), 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return (total_bytes, file_count);
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                visited += 1;
+                if visited > max_entries {
+                    return (total_bytes, file_count);
+                }
+                let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    if depth < max_depth {
+                        stack.push((entry.path(), depth + 1));
+                    }
+                } else {
+                    total_bytes = total_bytes.saturating_add(meta.len());
+                    file_count = file_count.saturating_add(1);
+                }
+            }
+        }
+        (total_bytes, file_count)
+    }
+}
+
+/// Sums regular file sizes under `root` without following symlinks/reparse points.
+pub fn dir_size_limited(root: &Path, max_depth: usize, max_entries: usize) -> (u64, u64) {
+    dir_size_limited_cancelable(root, max_depth, max_entries, None)
 }
 
 /// Escapes special characters for safe embedding inside Task Scheduler XML text nodes.
@@ -2033,5 +2201,27 @@ mod tests {
         assert!(!procs.is_empty());
         assert!(!plan.is_empty());
         assert!(!svcs.is_empty());
+    }
+
+    #[test]
+    fn dir_size_fast_counts_accurately_and_respects_cancel() {
+        use std::sync::atomic::AtomicBool;
+        let root = std::env::temp_dir().join(format!("windeck_dirsize_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join("a.bin"), vec![1u8; 123]).unwrap();
+        std::fs::write(sub.join("b.bin"), vec![2u8; 456]).unwrap();
+
+        let (bytes, count) = dir_size_limited(&root, 4, 1000);
+        assert_eq!(bytes, 579);
+        assert_eq!(count, 2);
+
+        let cancelled = AtomicBool::new(true);
+        let (c_bytes, c_count) = dir_size_limited_cancelable(&root, 4, 1000, Some(&cancelled));
+        assert_eq!(c_bytes, 0);
+        assert_eq!(c_count, 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

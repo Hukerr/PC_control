@@ -25,9 +25,9 @@
   import { api, formatApiError } from '../lib/api';
   import { formatBytes } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
+  import { taskStore } from '../lib/stores/tasks.svelte';
   import type {
     ExternalToolEntry,
-    FileLockReport,
     ManagedWindowInfo,
     WindowManagerSnapshot,
   } from '../lib/types';
@@ -36,10 +36,10 @@
   let tab = $state<TabId>('filelock');
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
 
-  // File Locksmith
-  let lockPath = $state('');
-  let lockReport = $state<FileLockReport | null>(null);
-  let lockScanning = $state(false);
+  // File Locksmith (backed by taskStore so route/tab switches never interrupt active scan)
+  let lockPath = $derived(taskStore.lockPath);
+  let lockReport = $derived(taskStore.lockReport);
+  let lockScanning = $derived(taskStore.lockScanning);
 
   // Window Manager
   let winSnap = $state<WindowManagerSnapshot | null>(null);
@@ -112,7 +112,7 @@
         title: folder ? '选择删不掉的文件夹' : '选择被占用的文件',
       });
       if (picked) {
-        lockPath = picked;
+        taskStore.lockPath = picked;
         await scanLocks();
       }
     } catch (err) {
@@ -121,15 +121,7 @@
   }
 
   async function scanLocks() {
-    if (!lockPath.trim()) return;
-    lockScanning = true;
-    try {
-      lockReport = await api.findFileLocks(lockPath);
-    } catch (err) {
-      appStore.pushToast('error', formatApiError(err));
-    } finally {
-      lockScanning = false;
-    }
+    await taskStore.scanFileLocks(taskStore.lockPath);
   }
 
   async function killLockPid(pid: number, processName: string) {
@@ -326,7 +318,7 @@
     <div class="rounded-xl border border-border bg-panel p-4 space-y-4">
       <div class="flex flex-wrap items-center gap-2">
         <input
-          bind:value={lockPath}
+          bind:value={taskStore.lockPath}
           onkeydown={(e) => e.key === 'Enter' && void scanLocks()}
           type="text"
           placeholder="粘贴文件路径，或点击右侧按钮选择文件 / 文件夹…"

@@ -2105,6 +2105,33 @@ pub struct HealthCheckReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HealthCheckStepState {
+    pub id: String,
+    pub label: String,
+    /// "running" | "done" | "cancelled" | "error"
+    pub state: String,
+    #[serde(default)]
+    pub elapsed_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthCheckStatus {
+    pub run_id: u64,
+    pub running: bool,
+    pub include_winget: bool,
+    pub completed_steps: usize,
+    pub total_steps: usize,
+    pub elapsed_ms: u64,
+    pub steps: Vec<HealthCheckStepState>,
+    pub partial_items: Vec<HealthCheckItem>,
+    pub report: Option<HealthCheckReport>,
+    pub error: Option<String>,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SpeedTestNode {
     pub id: String,
     pub label: String,

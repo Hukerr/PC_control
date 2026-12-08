@@ -1386,6 +1386,27 @@ export interface HealthCheckReport {
   items: HealthCheckItem[];
 }
 
+export interface HealthCheckStepState {
+  id: string;
+  label: string;
+  state: 'running' | 'done' | 'cancelled' | 'error' | string;
+  elapsedMs: number | null;
+}
+
+export interface HealthCheckStatus {
+  runId: number;
+  running: boolean;
+  includeWinget: boolean;
+  completedSteps: number;
+  totalSteps: number;
+  elapsedMs: number;
+  steps: HealthCheckStepState[];
+  partialItems: HealthCheckItem[];
+  report: HealthCheckReport | null;
+  error: string | null;
+  cancelled: boolean;
+}
+
 export interface SpeedTestNode {
   id: string;
   label: string;

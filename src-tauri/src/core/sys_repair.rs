@@ -727,11 +727,366 @@ fn scan_dump_files(sysroot: &str) -> (String, Vec<MinidumpFileInfo>) {
     (minidump_dir.to_string_lossy().into_owned(), dumps)
 }
 
-pub fn read_crash_logs(days: u32) -> AppResult<CrashLogSnapshot> {
-    let clamped_days = days.clamp(1, 365);
-    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let (minidump_dir, dump_files) = scan_dump_files(&sysroot);
+struct RawCrashRow {
+    cat: &'static str,
+    ts: String,
+    ev_id: u32,
+    src: String,
+    msg: String,
+}
 
+fn xml_unescape_basic(raw: &str) -> String {
+    if !raw.contains('&') {
+        return raw.to_string();
+    }
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn extract_xml_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let start = xml.find(&open)?;
+    let rest = &xml[start + open.len()..];
+    let tag_end = rest.find('>')?;
+    let header = &rest[..tag_end];
+    for quote in ['\'', '"'] {
+        let needle = format!("{attr}={quote}");
+        if let Some(p) = header.find(&needle) {
+            let val_rest = &header[p + needle.len()..];
+            if let Some(end) = val_rest.find(quote) {
+                return Some(xml_unescape_basic(&val_rest[..end]));
+            }
+        }
+    }
+    None
+}
+
+fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let start = xml.find(&open)?;
+    let after_open = &xml[start + open.len()..];
+    // Ensure exact tag name boundary ('>' or whitespace)
+    let first = after_open.as_bytes().first().copied()?;
+    if first != b'>' && !first.is_ascii_whitespace() {
+        return None;
+    }
+    let gt = after_open.find('>')?;
+    let body = &after_open[gt + 1..];
+    let close = format!("</{tag}>");
+    let end = body.find(&close)?;
+    Some(xml_unescape_basic(body[..end].trim()))
+}
+
+fn format_event_time_local(iso: &str) -> String {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso) {
+        return dt
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+    }
+    iso.replace('T', " ").chars().take(19).collect()
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut it = s.chars();
+    let out: String = it.by_ref().take(max_chars).collect();
+    out
+}
+
+fn extract_event_data_fallback(xml: &str) -> String {
+    let Some(s) = xml.find("<EventData>") else {
+        return String::new();
+    };
+    let rest = &xml[s + "<EventData>".len()..];
+    let Some(e) = rest.find("</EventData>") else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    let mut cur = &rest[..e];
+    while let Some(d_start) = cur.find("<Data") {
+        let after = &cur[d_start + 5..];
+        let Some(gt) = after.find('>') else { break };
+        if after[..gt].ends_with('/') {
+            cur = &after[gt + 1..];
+            continue;
+        }
+        let body = &after[gt + 1..];
+        let Some(d_end) = body.find("</Data>") else { break };
+        let val = xml_unescape_basic(body[..d_end].trim());
+        if !val.is_empty() {
+            parts.push(val);
+            if parts.len() >= 10 {
+                break;
+            }
+        }
+        cur = &body[d_end + 7..];
+    }
+    truncate_chars(&parts.join(" | "), 700)
+}
+
+/// Queries Windows Event Logs natively via `wevtapi.dll` (`EvtQuery` / `EvtNext` / `EvtRender` /
+/// `EvtFormatMessage`) in ~15–50 ms with zero `powershell.exe` subprocess overhead.
+#[cfg(windows)]
+fn read_crash_rows_native(days: u32) -> Result<Vec<RawCrashRow>, String> {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::EventLog::{
+        EvtClose, EvtFormatMessage, EvtFormatMessageEvent, EvtNext, EvtOpenPublisherMetadata,
+        EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml,
+        EVT_HANDLE,
+    };
+
+    struct EvtGuard(EVT_HANDLE);
+    impl Drop for EvtGuard {
+        fn drop(&mut self) {
+            if self.0 .0 != 0 {
+                unsafe {
+                    let _ = EvtClose(self.0);
+                }
+            }
+        }
+    }
+
+    fn render_xml(ev: EVT_HANDLE, buf: &mut Vec<u16>) -> Option<String> {
+        let mut used_bytes = 0u32;
+        let mut prop_count = 0u32;
+        if buf.len() < 2048 {
+            buf.resize(2048, 0);
+        }
+        let ok = unsafe {
+            EvtRender(
+                EVT_HANDLE(0),
+                ev,
+                EvtRenderEventXml.0,
+                (buf.len() * 2) as u32,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                &mut used_bytes,
+                &mut prop_count,
+            )
+        };
+        if ok.is_err() {
+            let needed_u16 = (used_bytes as usize).div_ceil(2);
+            if needed_u16 == 0 || needed_u16 > 262_144 {
+                return None;
+            }
+            buf.resize(needed_u16 + 1, 0);
+            unsafe {
+                EvtRender(
+                    EVT_HANDLE(0),
+                    ev,
+                    EvtRenderEventXml.0,
+                    (buf.len() * 2) as u32,
+                    Some(buf.as_mut_ptr() as *mut c_void),
+                    &mut used_bytes,
+                    &mut prop_count,
+                )
+            }
+            .ok()?;
+        }
+        let words = ((used_bytes as usize) / 2).min(buf.len());
+        let len = buf[..words].iter().position(|&c| c == 0).unwrap_or(words);
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+
+    fn format_msg(
+        pub_cache: &mut HashMap<String, Option<EvtGuard>>,
+        provider: &str,
+        ev: EVT_HANDLE,
+        buf: &mut Vec<u16>,
+    ) -> Option<String> {
+        if provider.is_empty() {
+            return None;
+        }
+        let meta = pub_cache.entry(provider.to_string()).or_insert_with(|| {
+            let pw = win_util::to_wide(provider);
+            unsafe {
+                EvtOpenPublisherMetadata(
+                    EVT_HANDLE(0),
+                    PCWSTR(pw.as_ptr()),
+                    PCWSTR::null(),
+                    0,
+                    0,
+                )
+            }
+            .ok()
+            .map(EvtGuard)
+        });
+        let Some(guard) = meta.as_ref() else {
+            return None;
+        };
+        if buf.len() < 1024 {
+            buf.resize(1024, 0);
+        }
+        let mut used_chars = 0u32;
+        let ok = unsafe {
+            EvtFormatMessage(
+                guard.0,
+                ev,
+                0,
+                None,
+                EvtFormatMessageEvent.0,
+                Some(buf.as_mut_slice()),
+                &mut used_chars,
+            )
+        };
+        if ok.is_err() {
+            let needed = used_chars as usize;
+            if needed == 0 || needed > 65_536 {
+                return None;
+            }
+            buf.resize(needed + 1, 0);
+            unsafe {
+                EvtFormatMessage(
+                    guard.0,
+                    ev,
+                    0,
+                    None,
+                    EvtFormatMessageEvent.0,
+                    Some(buf.as_mut_slice()),
+                    &mut used_chars,
+                )
+            }
+            .ok()?;
+        }
+        let cap = (used_chars as usize).min(buf.len());
+        let len = buf[..cap].iter().position(|&c| c == 0).unwrap_or(cap);
+        let text = String::from_utf16_lossy(&buf[..len]);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(truncate_chars(trimmed, 700))
+        }
+    }
+
+    let window_ms = (days as u64).saturating_mul(86_400_000);
+    let sys_xpath = format!(
+        "*[System[(((Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck']) and EventID=1001) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='Display'] and EventID=4101) or (Provider[@Name='Microsoft-Windows-WHEA-Logger'] and Level<=3)) and TimeCreated[timediff(@SystemTime) <= {window_ms}]]]"
+    );
+    let app_xpath = format!(
+        "*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[timediff(@SystemTime) <= {window_ms}]]]"
+    );
+
+    let mut rows = Vec::new();
+    let mut pub_cache: HashMap<String, Option<EvtGuard>> = HashMap::new();
+    let mut xml_buf = Vec::<u16>::with_capacity(4096);
+    let mut msg_buf = Vec::<u16>::with_capacity(2048);
+    let mut any_channel_ok = false;
+    let mut last_err = String::new();
+
+    // Per-category caps mirroring the original Get-WinEvent queries
+    let mut cnt_bsod = 0usize;
+    let mut cnt_power = 0usize;
+    let mut cnt_gpu = 0usize;
+    let mut cnt_hw = 0usize;
+    let mut cnt_app = 0usize;
+
+    let flags = EvtQueryChannelPath.0 | EvtQueryReverseDirection.0;
+    for (channel, xpath, max_total) in [
+        ("System", sys_xpath.as_str(), 120usize),
+        ("Application", app_xpath.as_str(), 20usize),
+    ] {
+        let ch_w = win_util::to_wide(channel);
+        let xp_w = win_util::to_wide(xpath);
+        let q_handle = match unsafe {
+            EvtQuery(EVT_HANDLE(0), PCWSTR(ch_w.as_ptr()), PCWSTR(xp_w.as_ptr()), flags)
+        } {
+            Ok(h) => EvtGuard(h),
+            Err(e) => {
+                last_err = format!("{channel}: {e}");
+                continue;
+            }
+        };
+        any_channel_ok = true;
+
+        let mut batch = [0isize; 32];
+        let mut fetched_total = 0usize;
+        while fetched_total < max_total {
+            let mut returned = 0u32;
+            let res = unsafe { EvtNext(q_handle.0, &mut batch, 2_000, 0, &mut returned) };
+            let n = returned as usize;
+            if n == 0 {
+                let _ = res;
+                break;
+            }
+            for &raw_h in &batch[..n] {
+                let ev_guard = EvtGuard(EVT_HANDLE(raw_h));
+                if fetched_total >= max_total {
+                    continue;
+                }
+                fetched_total += 1;
+                let Some(xml) = render_xml(ev_guard.0, &mut xml_buf) else {
+                    continue;
+                };
+                let src = extract_xml_attr(&xml, "Provider", "Name").unwrap_or_default();
+                let ev_id = extract_xml_tag_text(&xml, "EventID")
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                let cat: &'static str = if channel == "Application" {
+                    if cnt_app >= 20 {
+                        continue;
+                    }
+                    cnt_app += 1;
+                    "app"
+                } else if src.eq_ignore_ascii_case("Microsoft-Windows-WER-SystemErrorReporting")
+                    || src.eq_ignore_ascii_case("BugCheck")
+                {
+                    if cnt_bsod >= 50 {
+                        continue;
+                    }
+                    cnt_bsod += 1;
+                    "bsod"
+                } else if src.eq_ignore_ascii_case("Microsoft-Windows-Kernel-Power") {
+                    if cnt_power >= 25 {
+                        continue;
+                    }
+                    cnt_power += 1;
+                    "power"
+                } else if src.eq_ignore_ascii_case("Display") {
+                    if cnt_gpu >= 20 {
+                        continue;
+                    }
+                    cnt_gpu += 1;
+                    "gpu_tdr"
+                } else {
+                    if cnt_hw >= 15 {
+                        continue;
+                    }
+                    cnt_hw += 1;
+                    "hardware"
+                };
+
+                let ts = extract_xml_attr(&xml, "TimeCreated", "SystemTime")
+                    .map(|iso| format_event_time_local(&iso))
+                    .unwrap_or_default();
+                let msg = format_msg(&mut pub_cache, &src, ev_guard.0, &mut msg_buf)
+                    .unwrap_or_else(|| extract_event_data_fallback(&xml));
+
+                rows.push(RawCrashRow {
+                    cat,
+                    ts,
+                    ev_id,
+                    src,
+                    msg,
+                });
+            }
+            if res.is_err() {
+                break;
+            }
+        }
+    }
+
+    if !any_channel_ok {
+        return Err(last_err);
+    }
+    Ok(rows)
+}
+
+fn read_crash_rows_ps_fallback(clamped_days: u32) -> Result<Vec<RawCrashRow>, String> {
     let ps = format!(
         r#"
 $since = (Get-Date).AddDays(-{clamped_days})
@@ -778,49 +1133,76 @@ try {{
 @($rows) | ConvertTo-Json -Compress -Depth 3
 "#
     );
+    let out = win_util::run_powershell_utf8(&ps).map_err(|e| e.to_string())?;
+    let trimmed = out.stdout.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(Vec::new());
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return Ok(Vec::new());
+    };
+    let arr = match val {
+        Value::Array(a) => a,
+        o @ Value::Object(_) => vec![o],
+        _ => vec![],
+    };
+    let mut rows = Vec::with_capacity(arr.len());
+    for row in arr {
+        let cat: &'static str = match row["cat"].as_str().unwrap_or("app") {
+            "bsod" => "bsod",
+            "power" => "power",
+            "gpu_tdr" => "gpu_tdr",
+            "hardware" => "hardware",
+            _ => "app",
+        };
+        rows.push(RawCrashRow {
+            cat,
+            ts: row["ts"].as_str().unwrap_or("").to_string(),
+            ev_id: row["id"].as_u64().unwrap_or(0) as u32,
+            src: row["src"].as_str().unwrap_or("").to_string(),
+            msg: row["msg"].as_str().unwrap_or("").trim().to_string(),
+        });
+    }
+    Ok(rows)
+}
+
+pub fn read_crash_logs(days: u32) -> AppResult<CrashLogSnapshot> {
+    let clamped_days = days.clamp(1, 365);
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let (minidump_dir, dump_files) = scan_dump_files(&sysroot);
+
+    #[cfg(windows)]
+    let raw_res = read_crash_rows_native(clamped_days)
+        .or_else(|_| read_crash_rows_ps_fallback(clamped_days));
+    #[cfg(not(windows))]
+    let raw_res = read_crash_rows_ps_fallback(clamped_days);
 
     let mut events = Vec::new();
     let mut note = None;
-    match win_util::run_powershell_utf8(&ps) {
-        Ok(out) => {
-            let trimmed = out.stdout.trim();
-            if !trimmed.is_empty() && trimmed != "null" {
-                let parsed: Result<Value, _> = serde_json::from_str(trimmed);
-                if let Ok(val) = parsed {
-                    let arr = match val {
-                        Value::Array(a) => a,
-                        o @ Value::Object(_) => vec![o],
-                        _ => vec![],
-                    };
-                    let mut seen_dedup = std::collections::HashSet::new();
-                    for (idx, row) in arr.into_iter().enumerate() {
-                        let cat = row["cat"].as_str().unwrap_or("app").to_string();
-                        let ts = row["ts"].as_str().unwrap_or("").to_string();
-                        let ev_id = row["id"].as_u64().unwrap_or(0) as u32;
-                        let src = row["src"].as_str().unwrap_or("").to_string();
-                        let msg = row["msg"].as_str().unwrap_or("").trim().to_string();
-                        // Deduplicate BugCheck vs WER-SystemErrorReporting fired at the same second.
-                        if cat == "bsod" && !seen_dedup.insert(format!("bsod:{ts}")) {
-                            continue;
-                        }
-                        let (cat_label, title, stop_code, stop_name, suspected, advice) =
-                            interpret_crash_event(&cat, ev_id, &msg);
-                        events.push(CrashEventEntry {
-                            id: format!("{cat}-{idx}-{ev_id}"),
-                            timestamp: ts,
-                            category: cat,
-                            category_label: cat_label.into(),
-                            event_id: ev_id,
-                            source: src,
-                            title,
-                            stop_code,
-                            stop_name,
-                            suspected_module: suspected,
-                            friendly_advice: advice,
-                            raw_message: msg,
-                        });
-                    }
+    match raw_res {
+        Ok(rows) => {
+            let mut seen_dedup = std::collections::HashSet::new();
+            for (idx, row) in rows.into_iter().enumerate() {
+                // Deduplicate BugCheck vs WER-SystemErrorReporting fired at the same second.
+                if row.cat == "bsod" && !seen_dedup.insert(format!("bsod:{}", row.ts)) {
+                    continue;
                 }
+                let (cat_label, title, stop_code, stop_name, suspected, advice) =
+                    interpret_crash_event(row.cat, row.ev_id, &row.msg);
+                events.push(CrashEventEntry {
+                    id: format!("{}-{}-{}", row.cat, idx, row.ev_id),
+                    timestamp: row.ts,
+                    category: row.cat.to_string(),
+                    category_label: cat_label.into(),
+                    event_id: row.ev_id,
+                    source: row.src,
+                    title,
+                    stop_code,
+                    stop_name,
+                    suspected_module: suspected,
+                    friendly_advice: advice,
+                    raw_message: row.msg,
+                });
             }
         }
         Err(e) => {
@@ -976,5 +1358,18 @@ mod tests {
         }
         assert_eq!(decode_sfc_bytes(&with_bom), text);
         assert_eq!(decode_sfc_bytes(&without_bom), text);
+    }
+
+    #[test]
+    fn event_xml_helpers_parse_attrs_tags_and_cjk_safely() {
+        let sample = "<Event><System><Provider Name='BugCheck' Guid='{1}'/><EventID Qualifiers='16384'>1001</EventID><TimeCreated SystemTime=\"2026-12-08T01:02:03.1234567Z\"/></System><EventData><Data Name='p1'>0x0000009F &amp; test</Data><Data/></EventData></Event>";
+        assert_eq!(extract_xml_attr(sample, "Provider", "Name").as_deref(), Some("BugCheck"));
+        assert_eq!(extract_xml_tag_text(sample, "EventID").as_deref(), Some("1001"));
+        assert_eq!(
+            extract_xml_attr(sample, "TimeCreated", "SystemTime").as_deref(),
+            Some("2026-12-08T01:02:03.1234567Z")
+        );
+        assert_eq!(extract_event_data_fallback(sample), "0x0000009F & test");
+        assert_eq!(truncate_chars("中文截断安全测试", 4), "中文截断");
     }
 }

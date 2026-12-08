@@ -4,12 +4,9 @@
   import {
     Coffee,
     Copy,
-    Disc3,
     Lock,
     MemoryStick,
     Minus,
-    Monitor,
-    Moon,
     Pin,
     RefreshCw,
     Search,
@@ -17,7 +14,6 @@
     ShieldCheck,
     Square,
     Star,
-    Sun,
     X,
   } from 'lucide-svelte';
   import { api } from '../lib/api';
@@ -320,25 +316,6 @@
       class="flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-muted hover:bg-panel-alt hover:text-ink disabled:opacity-40 cursor-pointer"
     >
       <RefreshCw size={13} class={refreshing ? 'animate-spin text-accent' : ''} />
-    </button>
-
-    <button
-      type="button"
-      onclick={() => appStore.cycleTheme()}
-      title="切换外观（跟随系统 / 浅色玻璃 / 深色玻璃 / 星际牛仔）"
-      class="flex h-7 w-7 items-center justify-center rounded-[7px] hover:bg-panel-alt hover:text-ink cursor-pointer {isBebop
-        ? 'text-accent'
-        : 'text-ink-muted'}"
-    >
-      {#if appStore.settings.theme === 'bebop'}
-        <Disc3 size={13.5} />
-      {:else if appStore.settings.theme === 'dark'}
-        <Moon size={13.5} />
-      {:else if appStore.settings.theme === 'light'}
-        <Sun size={13.5} />
-      {:else}
-        <Monitor size={13.5} />
-      {/if}
     </button>
 
     <!-- Windows-style integrated window controls (─ ▢ ×) -->

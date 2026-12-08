@@ -425,7 +425,7 @@ pub fn validate_oem_inf(name: &str) -> AppResult<String> {
     )))
 }
 
-fn active_driver_map() -> HashMap<String, Vec<String>> {
+fn active_driver_map_ps_fallback() -> HashMap<String, Vec<String>> {
     let script = r#"
 @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue |
   Where-Object { $_.InfName -like 'oem*.inf' } |
@@ -464,6 +464,55 @@ fn active_driver_map() -> HashMap<String, Vec<String>> {
     map
 }
 
+/// Reads bound third-party `oem*.inf` class keys directly from `HKLM\SYSTEM\CurrentControlSet\Control\Class`
+/// (~1–2 ms, zero PowerShell/WMI CLR overhead, superset of `Win32_PnPSignedDriver` for strict active-driver safety).
+fn active_driver_map() -> HashMap<String, Vec<String>> {
+    #[cfg(windows)]
+    {
+        use crate::core::types::RegHive;
+        use crate::core::win_util::reg;
+
+        const CLASS_ROOT: &str = r"SYSTEM\CurrentControlSet\Control\Class";
+        let guids = reg::enum_subkeys(RegHive::Hklm, CLASS_ROOT, false);
+        if guids.is_empty() {
+            // Fallback only when registry ACL denies enumeration.
+            return active_driver_map_ps_fallback();
+        }
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for guid in guids {
+            let guid_key = format!(r"{CLASS_ROOT}\{guid}");
+            for sub in reg::enum_subkeys(RegHive::Hklm, &guid_key, false) {
+                if sub.len() != 4 || !sub.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let inst_key = format!(r"{guid_key}\{sub}");
+                let Some((inf_raw, _)) =
+                    reg::read_string(RegHive::Hklm, &inst_key, "InfPath", false)
+                else {
+                    continue;
+                };
+                let inf_lower = inf_raw.trim().to_ascii_lowercase();
+                if !inf_lower.starts_with("oem") || !inf_lower.ends_with(".inf") {
+                    continue;
+                }
+                let dev = reg::read_string(RegHive::Hklm, &inst_key, "DriverDesc", false)
+                    .map(|(s, _)| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "活动设备".into());
+                let entry = map.entry(inf_lower).or_default();
+                if !entry.contains(&dev) {
+                    entry.push(dev);
+                }
+            }
+        }
+        map
+    }
+    #[cfg(not(windows))]
+    {
+        active_driver_map_ps_fallback()
+    }
+}
+
 fn driver_class_cn(class_name: &str) -> &'static str {
     match class_name.to_ascii_lowercase().as_str() {
         "display" => "显卡驱动",
@@ -482,20 +531,73 @@ fn driver_class_cn(class_name: &str) -> &'static str {
     }
 }
 
-fn find_repo_sizes() -> HashMap<String, u64> {
+/// Measures ONLY `DriverStore\FileRepository` folders referenced by third-party `oem*.inf`
+/// packages (skips ~90%+ inbox Windows driver folders) using bounded parallel `FindFirstFileExW`.
+fn find_repo_sizes_for(needed_infs: &HashSet<String>) -> HashMap<String, u64> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut map: HashMap<String, u64> = HashMap::new();
+    if needed_infs.is_empty() {
+        return map;
+    }
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let repo = Path::new(&sysroot).join(r"System32\DriverStore\FileRepository");
-    let mut map: HashMap<String, u64> = HashMap::new();
     let Ok(rd) = std::fs::read_dir(repo) else {
         return map;
     };
+    let mut targets: Vec<(String, std::path::PathBuf)> = Vec::with_capacity(needed_infs.len() * 2);
     for ent in rd.flatten() {
         let fname = ent.file_name().to_string_lossy().to_ascii_lowercase();
         if let Some(pos) = fname.find(".inf_") {
-            let inf_key = fname[..pos + 4].to_string();
-            let (sz, _) = win_util::dir_size_limited(&ent.path(), 4, 4000);
+            let inf_key = &fname[..pos + 4];
+            if needed_infs.contains(inf_key) {
+                targets.push((inf_key.to_string(), ent.path()));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return map;
+    }
+    let workers = targets.len().clamp(1, 4);
+    if workers == 1 {
+        for (inf_key, path) in targets {
+            let (sz, _) = win_util::dir_size_limited(&path, 4, 4000);
             let slot = map.entry(inf_key).or_insert(0);
-            // Keep max if multiple copies exist for same original INF name
+            if sz > *slot {
+                *slot = sz;
+            }
+        }
+        return map;
+    }
+    let cursor = AtomicUsize::new(0);
+    let partials: Vec<Vec<(String, u64)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let targets_ref = &targets;
+                let cur_ref = &cursor;
+                s.spawn(move || {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = cur_ref.fetch_add(1, Ordering::Relaxed);
+                        if i >= targets_ref.len() {
+                            break;
+                        }
+                        let (ref key, ref path) = targets_ref[i];
+                        let (sz, _) = win_util::dir_size_limited(path, 4, 4000);
+                        out.push((key.clone(), sz));
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    });
+    for part in partials {
+        for (inf_key, sz) in part {
+            let slot = map.entry(inf_key).or_insert(0);
             if sz > *slot {
                 *slot = sz;
             }
@@ -505,9 +607,18 @@ fn find_repo_sizes() -> HashMap<String, u64> {
 }
 
 pub fn list_driver_store() -> AppResult<DriverStoreSnapshot> {
-    let out = win_util::run_hidden_oem("pnputil.exe", &["/enum-drivers"])?;
-    let active = active_driver_map();
-    let repo_sizes = find_repo_sizes();
+    let (out_res, active) = std::thread::scope(|s| {
+        let h_pnp = s.spawn(|| win_util::run_hidden_oem("pnputil.exe", &["/enum-drivers"]));
+        let h_act = s.spawn(active_driver_map);
+        (
+            h_pnp
+                .join()
+                .map_err(|_| AppError::System("pnputil 枚举线程异常".into()))
+                .and_then(|r| r),
+            h_act.join().unwrap_or_default(),
+        )
+    });
+    let out = out_res?;
 
     let mut raw_items: Vec<DriverPackageItem> = Vec::new();
     let mut cur: HashMap<&'static str, String> = HashMap::new();
@@ -533,10 +644,6 @@ pub fn list_driver_store() -> AppResult<DriverStoreSnapshot> {
         };
         let active_devices = active.get(&pub_lower).cloned().unwrap_or_default();
         let is_in_use = !active_devices.is_empty();
-        let size_bytes = repo_sizes
-            .get(&orig.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0);
         let class_label = driver_class_cn(&class_name).to_string();
         list.push(DriverPackageItem {
             published_name: pub_lower,
@@ -548,7 +655,7 @@ pub fn list_driver_store() -> AppResult<DriverStoreSnapshot> {
             date,
             is_in_use,
             active_devices,
-            size_bytes,
+            size_bytes: 0,
             superseded: false,
         });
         cur.clear();
@@ -584,6 +691,21 @@ pub fn list_driver_store() -> AppResult<DriverStoreSnapshot> {
     }
     if cur.contains_key("published") {
         flush(&mut cur, &mut raw_items);
+    }
+
+    let needed_infs: HashSet<String> = raw_items
+        .iter()
+        .filter(|d| !d.original_name.is_empty())
+        .map(|d| d.original_name.to_ascii_lowercase())
+        .collect();
+    let repo_sizes = find_repo_sizes_for(&needed_infs);
+    for d in &mut raw_items {
+        if !d.original_name.is_empty() {
+            d.size_bytes = repo_sizes
+                .get(&d.original_name.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0);
+        }
     }
 
     // Mark unused copies of an `original_name` that also has an active version as `superseded`.

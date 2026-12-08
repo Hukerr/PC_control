@@ -286,7 +286,422 @@ fn query_storage_device_temperature(_device_index: u32) -> Option<i32> {
     None
 }
 
+#[cfg(windows)]
+fn read_cstr_at(buf: &[u8], offset: u32) -> String {
+    let start = offset as usize;
+    if start == 0 || start >= buf.len() {
+        return String::new();
+    }
+    let slice = &buf[start..];
+    let len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    String::from_utf8_lossy(&slice[..len]).trim().to_string()
+}
+
+#[cfg(windows)]
+fn bus_type_name(code: u32) -> &'static str {
+    match code {
+        1 => "SCSI",
+        2 => "ATAPI",
+        3 => "ATA",
+        4 => "1394",
+        5 => "SSA",
+        6 => "Fibre",
+        7 => "USB",
+        8 => "RAID",
+        9 => "iSCSI",
+        10 => "SAS",
+        11 => "SATA",
+        12 => "SD",
+        13 => "MMC",
+        14 => "Virtual",
+        15 => "FileBackedVirtual",
+        16 => "Spaces",
+        17 => "NVMe",
+        18 => "SCM",
+        19 => "UFS",
+        _ => "Unknown",
+    }
+}
+
+#[cfg(windows)]
+fn query_fixed_volumes_native() -> Vec<LogicalVolumeTrimInfo> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
+    };
+
+    const DRIVE_FIXED: u32 = 3;
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetLogicalDriveStringsW(Some(&mut buf)) } as usize;
+    if len == 0 || len >= buf.len() {
+        return Vec::new();
+    }
+    let mut volumes = Vec::new();
+    let mut pos = 0;
+    while pos < len {
+        let end = buf[pos..len]
+            .iter()
+            .position(|&c| c == 0)
+            .map(|o| pos + o)
+            .unwrap_or(len);
+        if end == pos {
+            break;
+        }
+        let root_w = &buf[pos..=end];
+        pos = end + 1;
+        if unsafe { GetDriveTypeW(PCWSTR(root_w.as_ptr())) } != DRIVE_FIXED {
+            continue;
+        }
+        let letter_ch = char::from_u32(root_w[0] as u32)
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or('?');
+        if !letter_ch.is_ascii_alphabetic() {
+            continue;
+        }
+        let mut avail = 0u64;
+        let mut total = 0u64;
+        let mut free_total = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                PCWSTR(root_w.as_ptr()),
+                Some(&mut avail),
+                Some(&mut total),
+                Some(&mut free_total),
+            )
+        }
+        .is_ok();
+        if !ok || total == 0 {
+            continue;
+        }
+        let mut label_buf = [0u16; 128];
+        let mut fs_buf = [0u16; 64];
+        let _ = unsafe {
+            GetVolumeInformationW(
+                PCWSTR(root_w.as_ptr()),
+                Some(&mut label_buf),
+                None,
+                None,
+                None,
+                Some(&mut fs_buf),
+            )
+        };
+        let label_len = label_buf.iter().position(|&c| c == 0).unwrap_or(0);
+        let fs_len = fs_buf.iter().position(|&c| c == 0).unwrap_or(0);
+        let label_raw = String::from_utf16_lossy(&label_buf[..label_len])
+            .trim()
+            .to_string();
+        let fs_raw = String::from_utf16_lossy(&fs_buf[..fs_len])
+            .trim()
+            .to_string();
+        let used = total.saturating_sub(free_total);
+        let used_percent = ((used as f64 / total as f64) * 100.0).round() as u32;
+        volumes.push(LogicalVolumeTrimInfo {
+            drive_letter: letter_ch.to_string(),
+            label: if label_raw.is_empty() {
+                "本地磁盘".into()
+            } else {
+                label_raw
+            },
+            file_system: if fs_raw.is_empty() {
+                "NTFS".into()
+            } else {
+                fs_raw
+            },
+            total_bytes: total,
+            free_bytes: free_total,
+            used_percent,
+        });
+    }
+    volumes.sort_by(|a, b| a.drive_letter.cmp(&b.drive_letter));
+    volumes
+}
+
+/// Queries physical disk descriptors, size, SSD/HDD seek penalty and NVMe Log Page `0x02`
+/// natively via `DeviceIoControl` with zero PowerShell subprocesses and no admin requirement.
+#[cfg(windows)]
+fn query_physical_disks_native() -> Vec<DiskSmartInfo> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::IO::DeviceIoControl;
+
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
+    const STORAGE_DEVICE_PROPERTY: u32 = 0;
+    const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: u32 = 7;
+
+    struct HandleGuard(windows::Win32::Foundation::HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    let mut out_disks = Vec::new();
+    let mut consecutive_misses = 0u32;
+
+    for idx in 0..16u32 {
+        let Some(raw_handle) = open_physical_drive_readonly_meta(idx) else {
+            consecutive_misses += 1;
+            if idx >= 4 && consecutive_misses >= 4 {
+                break;
+            }
+            continue;
+        };
+        consecutive_misses = 0;
+        let handle = HandleGuard(raw_handle);
+
+        // 1. StorageDeviceProperty (vendor, product, firmware, serial, bus type, removable flag)
+        let dev_query: [u32; 3] = [STORAGE_DEVICE_PROPERTY, 0, 0];
+        let mut dev_buf = [0u8; 1024];
+        let mut dev_ret = 0u32;
+        let dev_ok = unsafe {
+            DeviceIoControl(
+                handle.0,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                Some(dev_query.as_ptr() as *const c_void),
+                std::mem::size_of_val(&dev_query) as u32,
+                Some(dev_buf.as_mut_ptr() as *mut c_void),
+                dev_buf.len() as u32,
+                Some(&mut dev_ret),
+                None,
+            )
+        }
+        .is_ok();
+        if !dev_ok || (dev_ret as usize) < 32 {
+            continue;
+        }
+        let valid = &dev_buf[..(dev_ret as usize).min(dev_buf.len())];
+        let removable = valid[10] != 0;
+        let vendor_off = u32::from_le_bytes([valid[12], valid[13], valid[14], valid[15]]);
+        let product_off = u32::from_le_bytes([valid[16], valid[17], valid[18], valid[19]]);
+        let rev_off = u32::from_le_bytes([valid[20], valid[21], valid[22], valid[23]]);
+        let serial_off = u32::from_le_bytes([valid[24], valid[25], valid[26], valid[27]]);
+        let bus_code = u32::from_le_bytes([valid[28], valid[29], valid[30], valid[31]]);
+
+        let vendor = read_cstr_at(valid, vendor_off);
+        let product = read_cstr_at(valid, product_off);
+        let friendly_name = match (vendor.is_empty(), product.is_empty()) {
+            (false, false) => {
+                if product
+                    .to_ascii_lowercase()
+                    .starts_with(&vendor.to_ascii_lowercase())
+                {
+                    product
+                } else {
+                    format!("{vendor} {product}")
+                }
+            }
+            (true, false) => product,
+            (false, true) => vendor,
+            (true, true) => format!("PhysicalDrive{idx}"),
+        };
+        let firmware_version = {
+            let r = read_cstr_at(valid, rev_off);
+            if r.is_empty() { None } else { Some(r) }
+        };
+        let serial_raw = read_cstr_at(valid, serial_off);
+        let bus_type = bus_type_name(bus_code).to_string();
+
+        // 2. Disk capacity via IOCTL_DISK_GET_DRIVE_GEOMETRY_EX (works with dwDesiredAccess = 0)
+        let mut geom_buf = [0u8; 64];
+        let mut geom_ret = 0u32;
+        let size_bytes = if unsafe {
+            DeviceIoControl(
+                handle.0,
+                IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
+                None,
+                0,
+                Some(geom_buf.as_mut_ptr() as *mut c_void),
+                geom_buf.len() as u32,
+                Some(&mut geom_ret),
+                None,
+            )
+        }
+        .is_ok()
+            && (geom_ret as usize) >= 32
+        {
+            let raw_sz = i64::from_le_bytes([
+                geom_buf[24],
+                geom_buf[25],
+                geom_buf[26],
+                geom_buf[27],
+                geom_buf[28],
+                geom_buf[29],
+                geom_buf[30],
+                geom_buf[31],
+            ]);
+            raw_sz.max(0) as u64
+        } else {
+            0
+        };
+        if removable && size_bytes == 0 {
+            continue;
+        }
+
+        // 3. SSD vs HDD via StorageDeviceSeekPenaltyProperty
+        let media_type = if bus_type == "NVMe" {
+            "SSD".to_string()
+        } else {
+            let sp_query: [u32; 3] = [STORAGE_DEVICE_SEEK_PENALTY_PROPERTY, 0, 0];
+            let mut sp_buf = [0u8; 16];
+            let mut sp_ret = 0u32;
+            if unsafe {
+                DeviceIoControl(
+                    handle.0,
+                    IOCTL_STORAGE_QUERY_PROPERTY,
+                    Some(sp_query.as_ptr() as *const c_void),
+                    std::mem::size_of_val(&sp_query) as u32,
+                    Some(sp_buf.as_mut_ptr() as *mut c_void),
+                    sp_buf.len() as u32,
+                    Some(&mut sp_ret),
+                    None,
+                )
+            }
+            .is_ok()
+                && (sp_ret as usize) >= 9
+            {
+                if sp_buf[8] == 0 {
+                    "SSD".to_string()
+                } else {
+                    "HDD".to_string()
+                }
+            } else {
+                "Unspecified".to_string()
+            }
+        };
+
+        drop(handle);
+
+        let mut health_status = "Healthy".to_string();
+        let mut health_label = "健康良好".to_string();
+        let nvme = if bus_type == "NVMe" || bus_type == "Unknown" {
+            query_nvme_health_log(idx)
+        } else {
+            None
+        };
+        let (
+            temperature_c,
+            wear_percent,
+            power_on_hours,
+            available_spare_percent,
+            data_read_bytes,
+            data_written_bytes,
+            power_cycles,
+            unsafe_shutdowns,
+            media_errors,
+            critical_warning,
+        ) = if let Some(ref n) = nvme {
+            if n.critical_warning != 0 {
+                health_status = "Warning".into();
+                health_label = "SMART 告警".into();
+            }
+            (
+                n.temperature_c,
+                Some(n.wear_percent),
+                n.power_on_hours,
+                n.available_spare_percent,
+                n.data_read_bytes,
+                n.data_written_bytes,
+                n.power_cycles,
+                n.unsafe_shutdowns,
+                Some(n.media_errors),
+                Some(n.critical_warning),
+            )
+        } else {
+            (
+                query_storage_device_temperature(idx),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let remaining_life_percent = wear_percent.map(|w| 100u32.saturating_sub(w));
+        let kind_cn = match (bus_type.as_str(), media_type.as_str()) {
+            ("NVMe", _) => "NVMe 高速固态硬盘",
+            (_, "SSD") => "SATA/其他固态硬盘",
+            (_, "HDD") => "机械硬盘",
+            _ => "存储设备",
+        };
+        let mut hints = vec![format!("{kind_cn}，状态：{health_label}")];
+        if let Some(cw) = critical_warning.filter(|&c| c != 0) {
+            hints.push(format!("SMART 临界告警 (0x{cw:02X})"));
+        }
+        if let Some(t) = temperature_c {
+            if t >= 65 {
+                hints.push(format!("温度偏高 ({t}°C)"));
+            } else {
+                hints.push(format!("温度正常 ({t}°C)"));
+            }
+        }
+        if let Some(rem) = remaining_life_percent {
+            hints.push(format!("剩余参考寿命约 {rem}%"));
+        }
+        out_disks.push(DiskSmartInfo {
+            friendly_name,
+            serial_masked: mask_serial(&serial_raw),
+            serial_raw,
+            media_type,
+            bus_type,
+            health_status,
+            health_label,
+            size_bytes,
+            temperature_c,
+            wear_percent,
+            remaining_life_percent,
+            power_on_hours,
+            read_errors: None,
+            write_errors: None,
+            firmware_version,
+            available_spare_percent,
+            data_read_bytes,
+            data_written_bytes,
+            power_cycles,
+            unsafe_shutdowns,
+            media_errors,
+            critical_warning,
+            friendly_desc: hints.join(" · "),
+        });
+    }
+    out_disks
+}
+
 pub fn get_disk_health() -> AppResult<DiskHealthSnapshot> {
+    #[cfg(windows)]
+    {
+        let physical_disks = query_physical_disks_native();
+        let volumes = query_fixed_volumes_native();
+        if !physical_disks.is_empty() {
+            return Ok(DiskHealthSnapshot {
+                physical_disks,
+                volumes,
+            });
+        }
+        if let Ok(mut ps_snap) = get_disk_health_ps() {
+            if ps_snap.volumes.is_empty() && !volumes.is_empty() {
+                ps_snap.volumes = volumes;
+            }
+            return Ok(ps_snap);
+        }
+        return Ok(DiskHealthSnapshot {
+            physical_disks,
+            volumes,
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        get_disk_health_ps()
+    }
+}
+
+fn get_disk_health_ps() -> AppResult<DiskHealthSnapshot> {
     let script = r#"
 $disks = @(Get-PhysicalDisk | ForEach-Object {
   $rel = $null
@@ -651,11 +1066,9 @@ pub fn analyze_disk_space(raw_root: &str) -> AppResult<SpaceAnalysisResult> {
 
     let started = Instant::now();
     let deadline = Duration::from_secs(8);
-    let max_entries: usize = 250_000;
+    let max_entries: usize = 400_000;
     let top_n_files: usize = 40;
 
-    let mut visited = 0usize;
-    let mut truncated = false;
     let mut total_bytes = 0u64;
     let mut total_files = 0u64;
     let mut top_heap: BinaryHeap<Reverse<FileRank>> = BinaryHeap::with_capacity(top_n_files + 1);
@@ -670,7 +1083,7 @@ pub fn analyze_disk_space(raw_root: &str) -> AppResult<SpaceAnalysisResult> {
     let mut child_dirs: Vec<(String, PathBuf)> = Vec::new();
     for entry in rd.flatten() {
         let p = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
         if meta.file_type().is_symlink() {
@@ -701,80 +1114,256 @@ pub fn analyze_disk_space(raw_root: &str) -> AppResult<SpaceAnalysisResult> {
         }
     }
 
-    for (child_name, child_path) in child_dirs {
-        if started.elapsed() >= deadline || visited >= max_entries {
-            truncated = true;
-            break;
+    let truncated: bool;
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        const ATTR_DIR: u32 = 0x0010;
+        const ATTR_REPARSE: u32 = 0x0400;
+
+        let visited_global = AtomicUsize::new(0);
+        let trunc_flag = AtomicBool::new(false);
+        let cursor = AtomicUsize::new(0);
+        let workers = child_dirs.len().clamp(1, 6);
+
+        let worker_results: Vec<(Vec<SpaceEntry>, BinaryHeap<Reverse<FileRank>>)> =
+            if child_dirs.is_empty() {
+                Vec::new()
+            } else {
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = (0..workers)
+                        .map(|_| {
+                            let dirs_ref = &child_dirs;
+                            let cur_ref = &cursor;
+                            let vis_ref = &visited_global;
+                            let tr_ref = &trunc_flag;
+                            s.spawn(move || {
+                                let mut local_dirs = Vec::new();
+                                let mut local_heap: BinaryHeap<Reverse<FileRank>> =
+                                    BinaryHeap::with_capacity(top_n_files + 1);
+                                let mut query_buf = Vec::<u16>::with_capacity(384);
+                                loop {
+                                    if tr_ref.load(Ordering::Relaxed)
+                                        || started.elapsed() >= deadline
+                                    {
+                                        tr_ref.store(true, Ordering::Relaxed);
+                                        break;
+                                    }
+                                    let idx = cur_ref.fetch_add(1, Ordering::Relaxed);
+                                    if idx >= dirs_ref.len() {
+                                        break;
+                                    }
+                                    let (ref child_name, ref child_path) = dirs_ref[idx];
+                                    let mut sub_bytes = 0u64;
+                                    let mut sub_files = 0u64;
+                                    let mut local_vis = 0usize;
+                                    let mut stack =
+                                        vec![(win_util::path_to_wide_no_nul(child_path), 0usize)];
+                                    while let Some((dir, depth)) = stack.pop() {
+                                        if tr_ref.load(Ordering::Relaxed) {
+                                            break;
+                                        }
+                                        let has_slash = dir.last().copied() == Some(b'\\' as u16);
+                                        win_util::walk_dir_entries_fast(
+                                            &dir,
+                                            &mut query_buf,
+                                            |name, attrs, sz| {
+                                                local_vis += 1;
+                                                if (local_vis & 255) == 0 {
+                                                    let total_v =
+                                                        vis_ref.fetch_add(256, Ordering::Relaxed)
+                                                            + 256;
+                                                    if total_v >= max_entries
+                                                        || started.elapsed() >= deadline
+                                                    {
+                                                        tr_ref.store(true, Ordering::Relaxed);
+                                                        return false;
+                                                    }
+                                                }
+                                                if (attrs & ATTR_REPARSE) != 0 {
+                                                    return true;
+                                                }
+                                                if (attrs & ATTR_DIR) != 0 {
+                                                    if depth < 14 {
+                                                        let mut child = Vec::with_capacity(
+                                                            dir.len() + name.len() + 2,
+                                                        );
+                                                        child.extend_from_slice(&dir);
+                                                        if !has_slash {
+                                                            child.push(b'\\' as u16);
+                                                        }
+                                                        child.extend_from_slice(name);
+                                                        stack.push((child, depth + 1));
+                                                    }
+                                                } else {
+                                                    sub_bytes = sub_bytes.saturating_add(sz);
+                                                    sub_files = sub_files.saturating_add(1);
+                                                    let min_in_heap = local_heap
+                                                        .peek()
+                                                        .map(|r| r.0.size)
+                                                        .unwrap_or(0);
+                                                    if (local_heap.len() < top_n_files
+                                                        || sz > min_in_heap)
+                                                        && (sz >= 10 * 1024 * 1024
+                                                            || local_heap.len() < top_n_files)
+                                                    {
+                                                        let fname = String::from_utf16_lossy(name);
+                                                        let mut full_dir =
+                                                            String::from_utf16_lossy(&dir);
+                                                        if let Some(stripped) =
+                                                            full_dir.strip_prefix(r"\\?\UNC\")
+                                                        {
+                                                            full_dir = format!(r"\\{stripped}");
+                                                        } else if let Some(stripped) =
+                                                            full_dir.strip_prefix(r"\\?\")
+                                                        {
+                                                            full_dir = stripped.to_string();
+                                                        }
+                                                        let full_path = if has_slash {
+                                                            format!("{full_dir}{fname}")
+                                                        } else {
+                                                            format!(r"{full_dir}\{fname}")
+                                                        };
+                                                        let ext = Path::new(&fname)
+                                                            .extension()
+                                                            .and_then(|s| s.to_str())
+                                                            .map(|s| {
+                                                                format!(
+                                                                    ".{}",
+                                                                    s.to_ascii_lowercase()
+                                                                )
+                                                            })
+                                                            .unwrap_or_default();
+                                                        push_top_file(
+                                                            &mut local_heap,
+                                                            top_n_files,
+                                                            sz,
+                                                            full_path,
+                                                            fname,
+                                                            ext,
+                                                        );
+                                                    }
+                                                }
+                                                true
+                                            },
+                                        );
+                                    }
+                                    let rem = local_vis & 255;
+                                    if rem > 0 {
+                                        vis_ref.fetch_add(rem, Ordering::Relaxed);
+                                    }
+                                    local_dirs.push(SpaceEntry {
+                                        name: child_name.clone(),
+                                        path: child_path.to_string_lossy().into_owned(),
+                                        size_bytes: sub_bytes,
+                                        file_count: sub_files,
+                                        percent_of_parent: 0.0,
+                                        is_dir: true,
+                                        extension: String::new(),
+                                    });
+                                }
+                                (local_dirs, local_heap)
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                })
+            };
+
+        truncated = trunc_flag.load(Ordering::Relaxed);
+        for (l_dirs, l_heap) in worker_results {
+            for d in l_dirs {
+                total_bytes = total_bytes.saturating_add(d.size_bytes);
+                total_files = total_files.saturating_add(d.file_count);
+                dir_entries.push(d);
+            }
+            for Reverse(item) in l_heap {
+                push_top_file(
+                    &mut top_heap,
+                    top_n_files,
+                    item.size,
+                    item.path,
+                    item.name,
+                    item.ext,
+                );
+            }
         }
-        let mut sub_bytes = 0u64;
-        let mut sub_files = 0u64;
-        let mut stack = vec![(child_path.clone(), 0usize)];
-        while let Some((dir, depth)) = stack.pop() {
-            if visited >= max_entries || (visited & 1023 == 0 && started.elapsed() >= deadline) {
-                truncated = true;
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut visited = 0usize;
+        let mut trunc_local = false;
+        for (child_name, child_path) in child_dirs {
+            if started.elapsed() >= deadline || visited >= max_entries {
+                trunc_local = true;
                 break;
             }
-            let Ok(iter) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for ent in iter.flatten() {
-                visited += 1;
-                if visited >= max_entries {
-                    truncated = true;
+            let mut sub_bytes = 0u64;
+            let mut sub_files = 0u64;
+            let mut stack = vec![(child_path.clone(), 0usize)];
+            while let Some((dir, depth)) = stack.pop() {
+                if visited >= max_entries || (visited & 1023 == 0 && started.elapsed() >= deadline)
+                {
+                    trunc_local = true;
                     break;
                 }
-                let ep = ent.path();
-                let Ok(meta) = std::fs::symlink_metadata(&ep) else {
+                let Ok(iter) = std::fs::read_dir(&dir) else {
                     continue;
                 };
-                if meta.file_type().is_symlink() {
-                    continue;
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if (meta.file_attributes() & 0x0400) != 0 {
+                for ent in iter.flatten() {
+                    visited += 1;
+                    if visited >= max_entries {
+                        trunc_local = true;
+                        break;
+                    }
+                    let ep = ent.path();
+                    let Ok(meta) = std::fs::symlink_metadata(&ep) else {
+                        continue;
+                    };
+                    if meta.file_type().is_symlink() {
                         continue;
                     }
-                }
-                if meta.is_dir() {
-                    if depth < 14 {
-                        stack.push((ep, depth + 1));
-                    }
-                } else {
-                    let sz = meta.len();
-                    sub_bytes = sub_bytes.saturating_add(sz);
-                    sub_files = sub_files.saturating_add(1);
-                    if sz >= 10 * 1024 * 1024 || top_heap.len() < top_n_files {
-                        let fname = ent.file_name().to_string_lossy().into_owned();
-                        let ext = ep
-                            .extension()
-                            .and_then(|s| s.to_str())
-                            .map(|s| format!(".{}", s.to_ascii_lowercase()))
-                            .unwrap_or_default();
-                        push_top_file(
-                            &mut top_heap,
-                            top_n_files,
-                            sz,
-                            ep.to_string_lossy().into_owned(),
-                            fname,
-                            ext,
-                        );
+                    if meta.is_dir() {
+                        if depth < 14 {
+                            stack.push((ep, depth + 1));
+                        }
+                    } else {
+                        let sz = meta.len();
+                        sub_bytes = sub_bytes.saturating_add(sz);
+                        sub_files = sub_files.saturating_add(1);
+                        if sz >= 10 * 1024 * 1024 || top_heap.len() < top_n_files {
+                            let fname = ent.file_name().to_string_lossy().into_owned();
+                            let ext = ep
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .map(|s| format!(".{}", s.to_ascii_lowercase()))
+                                .unwrap_or_default();
+                            push_top_file(
+                                &mut top_heap,
+                                top_n_files,
+                                sz,
+                                ep.to_string_lossy().into_owned(),
+                                fname,
+                                ext,
+                            );
+                        }
                     }
                 }
             }
+            total_bytes = total_bytes.saturating_add(sub_bytes);
+            total_files = total_files.saturating_add(sub_files);
+            dir_entries.push(SpaceEntry {
+                name: child_name,
+                path: child_path.to_string_lossy().into_owned(),
+                size_bytes: sub_bytes,
+                file_count: sub_files,
+                percent_of_parent: 0.0,
+                is_dir: true,
+                extension: String::new(),
+            });
         }
-        total_bytes = total_bytes.saturating_add(sub_bytes);
-        total_files = total_files.saturating_add(sub_files);
-        dir_entries.push(SpaceEntry {
-            name: child_name,
-            path: child_path.to_string_lossy().into_owned(),
-            size_bytes: sub_bytes,
-            file_count: sub_files,
-            percent_of_parent: 0.0,
-            is_dir: true,
-            extension: String::new(),
-        });
+        truncated = trunc_local;
     }
 
     if root_files_count > 0 {
@@ -1258,69 +1847,85 @@ fn query_recycle_bin() -> (u64, u64) {
 }
 
 pub fn scan_app_caches() -> AppResult<Vec<AppCacheItem>> {
+    scan_app_caches_with_options(true, None)
+}
+
+/// Scans application & system caches. Pass `include_readonly = false` during one-click health check
+/// to avoid walking up to 200k+ personal chat/AI model/WSL files that are never marked cleanable.
+pub fn scan_app_caches_with_options(
+    include_readonly: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> AppResult<Vec<AppCacheItem>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let rules = build_cache_rules();
     let profile = std::env::var("USERPROFILE").unwrap_or_default();
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let ollama_dir = std::env::var("OLLAMA_MODELS")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(&profile).join(r".ollama\models"));
-    let lmstudio_dir = {
-        let a = PathBuf::from(&profile).join(r".lmstudio\models");
-        if a.is_dir() {
-            a
-        } else {
-            PathBuf::from(&profile).join(r".cache\lm-studio")
+    let mut readonly_dirs: Vec<(&str, &str, &str, PathBuf, &str)> = Vec::new();
+    if include_readonly {
+        let ollama_dir = std::env::var("OLLAMA_MODELS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&profile).join(r".ollama\models"));
+        let lmstudio_dir = {
+            let a = PathBuf::from(&profile).join(r".lmstudio\models");
+            if a.is_dir() {
+                a
+            } else {
+                PathBuf::from(&profile).join(r".cache\lm-studio")
+            }
+        };
+        readonly_dirs = vec![
+            (
+                "ollama_models",
+                "Ollama 本地大模型权重（只读）",
+                "本地下载的 LLM 模型文件（常占几十 GB）；如需删除请用 ollama rm 或手动打开目录。",
+                ollama_dir,
+                "只读展示 · 防误删模型",
+            ),
+            (
+                "lmstudio_models",
+                "LM Studio 本地模型目录（只读）",
+                "LM Studio 下载的 GGUF/MLX 模型权重目录；仅统计体积供定位。",
+                lmstudio_dir,
+                "只读展示 · 防误删模型",
+            ),
+            (
+                "antigravity_data",
+                "Antigravity 对话与缓存目录（只读）",
+                "包含本地会话记录、产物与插件缓存；请按需手动检查。",
+                PathBuf::from(&profile).join(r".gemini\antigravity"),
+                "只读展示 · 防误删记录",
+            ),
+            (
+                "qq_files",
+                "QQ 聊天记录与文件目录（只读）",
+                "包含 QQ 接收的图片、视频与文件，建议在 QQ 设置 → 存储空间中清理。",
+                PathBuf::from(&profile).join(r"Documents\Tencent Files"),
+                "只读展示 · 绝不自动删除",
+            ),
+        ];
+        if let Some(wc) = detect_wechat_files_dir(&profile) {
+            readonly_dirs.push((
+                "wechat_files",
+                "微信聊天记录与文件目录（只读）",
+                "自动识别微信存储路径（含聊天图片/视频/文档），建议在微信设置 → 文件管理内清理。",
+                wc,
+                "只读展示 · 绝不自动删除",
+            ));
         }
-    };
-    let mut readonly_dirs: Vec<(&str, &str, &str, PathBuf, &str)> = vec![
-        (
-            "ollama_models",
-            "Ollama 本地大模型权重（只读）",
-            "本地下载的 LLM 模型文件（常占几十 GB）；如需删除请用 ollama rm 或手动打开目录。",
-            ollama_dir,
-            "只读展示 · 防误删模型",
-        ),
-        (
-            "lmstudio_models",
-            "LM Studio 本地模型目录（只读）",
-            "LM Studio 下载的 GGUF/MLX 模型权重目录；仅统计体积供定位。",
-            lmstudio_dir,
-            "只读展示 · 防误删模型",
-        ),
-        (
-            "antigravity_data",
-            "Antigravity 对话与缓存目录（只读）",
-            "包含本地会话记录、产物与插件缓存；请按需手动检查。",
-            PathBuf::from(&profile).join(r".gemini\antigravity"),
-            "只读展示 · 防误删记录",
-        ),
-        (
-            "qq_files",
-            "QQ 聊天记录与文件目录（只读）",
-            "包含 QQ 接收的图片、视频与文件，建议在 QQ 设置 → 存储空间中清理。",
-            PathBuf::from(&profile).join(r"Documents\Tencent Files"),
-            "只读展示 · 绝不自动删除",
-        ),
-    ];
-    if let Some(wc) = detect_wechat_files_dir(&profile) {
-        readonly_dirs.push((
-            "wechat_files",
-            "微信聊天记录与文件目录（只读）",
-            "自动识别微信存储路径（含聊天图片/视频/文档），建议在微信设置 → 文件管理内清理。",
-            wc,
-            "只读展示 · 绝不自动删除",
-        ));
     }
 
     // Parallel bounded NVMe directory scan (~4x-8x faster than serial traversal, capped at 6 workers).
     let rule_cursor = AtomicUsize::new(0);
     let (rb, rule_items, ro_items, wsl_res) = std::thread::scope(|s| {
         let h_rb = s.spawn(query_recycle_bin);
-        let h_wsl = s.spawn(|| collect_wsl_vhdx_files(&local));
+        let h_wsl = if include_readonly {
+            Some(s.spawn(|| collect_wsl_vhdx_files(&local)))
+        } else {
+            None
+        };
 
         let rule_workers = rules.len().clamp(1, 6);
         let rule_handles: Vec<_> = (0..rule_workers)
@@ -1330,6 +1935,9 @@ pub fn scan_app_caches() -> AppResult<Vec<AppCacheItem>> {
                 s.spawn(move || {
                     let mut local_out = Vec::new();
                     loop {
+                        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                            break;
+                        }
                         let idx = cur_ref.fetch_add(1, Ordering::Relaxed);
                         if idx >= rules_ref.len() {
                             break;
@@ -1340,12 +1948,16 @@ pub fn scan_app_caches() -> AppResult<Vec<AppCacheItem>> {
                         let mut any_exists = false;
                         let mut primary_path = String::new();
                         for p in &rule.paths {
+                            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                break;
+                            }
                             if primary_path.is_empty() {
                                 primary_path = p.to_string_lossy().into_owned();
                             }
                             if p.exists() {
                                 any_exists = true;
-                                let (b, c) = win_util::dir_size_limited(p, 8, 50_000);
+                                let (b, c) =
+                                    win_util::dir_size_limited_cancelable(p, 8, 50_000, cancel);
                                 total = total.saturating_add(b);
                                 count = count.saturating_add(c);
                             }
@@ -1379,7 +1991,8 @@ pub fn scan_app_caches() -> AppResult<Vec<AppCacheItem>> {
                 let desc = *desc;
                 let advice = *advice;
                 s.spawn(move || {
-                    let (sz, cnt) = win_util::dir_size_limited(path, 6, 40_000);
+                    let (sz, cnt) =
+                        win_util::dir_size_limited_cancelable(path, 6, 40_000, cancel);
                     if sz >= 10 * 1024 * 1024 {
                         Some(AppCacheItem {
                             id: id.into(),
@@ -1418,7 +2031,9 @@ pub fn scan_app_caches() -> AppResult<Vec<AppCacheItem>> {
             h_rb.join().unwrap_or((0, 0)),
             all_rules,
             all_ro,
-            h_wsl.join().unwrap_or_else(|_| (0, 0, String::new())),
+            h_wsl
+                .and_then(|h| h.join().ok())
+                .unwrap_or_else(|| (0, 0, String::new())),
         )
     });
 

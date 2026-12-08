@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, type Component } from 'svelte';
-  import { Loader2, TriangleAlert } from 'lucide-svelte';
+  import { ArrowUpRight, Loader2, TriangleAlert, X } from 'lucide-svelte';
   import BebopDeckBar from './components/BebopDeckBar.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import Sidebar from './components/Sidebar.svelte';
@@ -9,6 +9,7 @@
   import Topbar from './components/Topbar.svelte';
   import { getCachedView, loadView } from './lib/routes';
   import { appStore } from './lib/stores/app.svelte';
+  import { taskStore } from './lib/stores/tasks.svelte';
   import type { RouteId } from './lib/types';
 
   let activeComponent = $state<Component | null>(getCachedView(appStore.activeRoute));
@@ -45,6 +46,7 @@
 
   onMount(() => {
     void appStore.init();
+    void taskStore.init();
 
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onSystemTheme = () => {
@@ -69,6 +71,7 @@
     return () => {
       mq.removeEventListener('change', onSystemTheme);
       window.removeEventListener('keydown', onKeydown);
+      taskStore.destroy();
       appStore.destroy();
     };
   });
@@ -100,11 +103,49 @@
         </div>
       {/if}
 
-      {#if appStore.busyLabel}
+      {#if appStore.busyLabel || taskStore.activeBadges.length > 0}
         <div class="relative overflow-hidden border-b border-accent/25 bg-accent-soft px-5 py-1.5 text-[12px] text-accent">
-          <div class="flex items-center gap-2">
-            <Loader2 size={13.5} class="animate-spin shrink-0" />
-            <span class="font-medium">{appStore.busyLabel}</span>
+          <div class="flex flex-wrap items-center gap-2">
+            {#if appStore.busyLabel}
+              <div class="flex items-center gap-1.5">
+                <Loader2 size={13} class="animate-spin shrink-0" />
+                <span class="font-medium">{appStore.busyLabel}</span>
+              </div>
+            {/if}
+            {#each taskStore.activeBadges as badge (badge.id)}
+              <div class="inline-flex items-center overflow-hidden rounded-full border border-accent/30 bg-panel/80 text-[11.5px] text-ink shadow-xs">
+                <button
+                  type="button"
+                  onclick={() => appStore.navigate(badge.route, badge.tab, badge.navLabel)}
+                  title="后台持续运行中，点击直达查看"
+                  class="inline-flex items-center gap-1.5 px-2.5 py-0.5 hover:bg-accent/10 cursor-pointer transition-colors"
+                >
+                  <Loader2 size={11.5} class="animate-spin text-accent shrink-0" />
+                  <span class="font-medium text-ink">{badge.label}</span>
+                  {#if badge.detail}
+                    <span class="max-w-[140px] truncate font-mono text-[10.5px] text-accent">
+                      {badge.detail}
+                    </span>
+                  {/if}
+                  <ArrowUpRight size={11} class="text-ink-subtle shrink-0" />
+                </button>
+                {#if badge.cancellable && badge.onCancel}
+                  <button
+                    type="button"
+                    onclick={badge.onCancel}
+                    title="取消此后台任务"
+                    class="inline-flex h-full items-center border-l border-accent/20 px-1.5 py-0.5 text-ink-subtle hover:bg-danger/15 hover:text-danger cursor-pointer transition-colors"
+                  >
+                    <X size={11} />
+                  </button>
+                {/if}
+              </div>
+            {/each}
+            {#if !appStore.busyLabel && taskStore.activeBadges.length > 0}
+              <span class="ml-auto hidden text-[10.5px] text-ink-subtle sm:inline">
+                切换页面不中断 · 点击胶囊可随时返回查看
+              </span>
+            {/if}
           </div>
           <div class="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-accent/15">
             <div class="busy-bar h-full w-1/3 rounded-full bg-accent"></div>

@@ -35,6 +35,7 @@ pub struct AppState {
     pub mem_guard: Arc<MemoryGuard>,
     pub ip_guard: Arc<IpGuard>,
     pub float_ball: Arc<FloatBallManager>,
+    pub health_runner: Arc<crate::core::specs::HealthCheckRunner>,
     pub quitting: AtomicBool,
     pub native_backdrop_active: AtomicBool,
     pub tray: Mutex<Option<TrayHandles>>,
@@ -158,6 +159,7 @@ async fn execute_action(
     .await
     .map_err(|e| AppError::System(format!("后台任务执行异常: {e}")))??;
 
+    state.health_runner.clear_warm_caches();
     if is_mem_opt {
         let st = app.state::<AppState>();
         st.mem_guard.record_manual_release_point();
@@ -180,6 +182,7 @@ async fn rollback_audit(
         .await
         .map_err(|e| AppError::System(format!("回滚任务执行异常: {e}")))??;
 
+    state.health_runner.clear_warm_caches();
     if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
         handles.sync_keep_awake(app.state::<AppState>().engine.keep_awake_mode());
     }
@@ -256,8 +259,13 @@ async fn get_startup_inventory(
     state: State<'_, AppState>,
     include_system_tasks: Option<bool>,
 ) -> AppResult<StartupInventory> {
-    let engine = state.engine.clone();
     let inc = include_system_tasks.unwrap_or(false);
+    if !inc {
+        if let Some(warm) = state.health_runner.take_warm_startup() {
+            return Ok(warm);
+        }
+    }
+    let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || engine.get_startup_inventory(inc))
         .await
         .map_err(|e| AppError::System(format!("扫描自启动项异常: {e}")))?
@@ -522,6 +530,9 @@ async fn search_winget_packages(
 async fn list_driver_store(
     state: State<'_, AppState>,
 ) -> AppResult<crate::core::types::DriverStoreSnapshot> {
+    if let Some(warm) = state.health_runner.take_warm_drivers() {
+        return Ok(warm);
+    }
     let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || engine.list_driver_store())
         .await
@@ -542,6 +553,9 @@ async fn get_features_and_runtimes(
 async fn get_disk_health(
     state: State<'_, AppState>,
 ) -> AppResult<crate::core::types::DiskHealthSnapshot> {
+    if let Some(warm) = state.health_runner.take_warm_disk_health() {
+        return Ok(warm);
+    }
     let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || engine.get_disk_health())
         .await
@@ -663,6 +677,11 @@ async fn read_crash_logs(
     state: State<'_, AppState>,
     days: u32,
 ) -> AppResult<crate::core::types::CrashLogSnapshot> {
+    if days == 30 {
+        if let Some(warm) = state.health_runner.take_warm_crash_logs_30() {
+            return Ok(warm);
+        }
+    }
     let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || engine.read_crash_logs(days))
         .await
@@ -700,6 +719,41 @@ async fn run_health_check(
     tauri::async_runtime::spawn_blocking(move || engine.run_health_check(include_winget))
         .await
         .map_err(|e| AppError::System(format!("一键体检异常: {e}")))?
+}
+
+fn make_health_progress_cb(app: AppHandle) -> crate::core::specs::HealthProgressCallback {
+    Arc::new(move |status| {
+        if app.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+            let _ = app.emit("windeck://health-progress", status);
+        }
+    })
+}
+
+#[tauri::command]
+fn start_health_check(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    include_winget: bool,
+) -> crate::core::types::HealthCheckStatus {
+    state
+        .health_runner
+        .start(include_winget, Some(make_health_progress_cb(app)))
+}
+
+#[tauri::command]
+fn get_health_check_status(
+    state: State<'_, AppState>,
+) -> crate::core::types::HealthCheckStatus {
+    state.health_runner.status()
+}
+
+#[tauri::command]
+fn cancel_health_check(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> crate::core::types::HealthCheckStatus {
+    let cb = make_health_progress_cb(app);
+    state.health_runner.cancel(Some(&cb))
 }
 
 #[tauri::command]
@@ -1028,7 +1082,8 @@ fn restart_as_admin(app: AppHandle, open_route: Option<String>) -> AppResult<Str
 }
 
 #[tauri::command]
-fn minimize_to_tray_only(app: AppHandle) {
+fn minimize_to_tray_only(app: AppHandle, state: State<'_, AppState>) {
+    state.health_runner.clear_warm_caches();
     tray::release_main_window(&app);
 }
 
@@ -1077,6 +1132,7 @@ pub fn run() {
     let mem_guard = MemoryGuard::new(store.clone(), can_silent_fn, purge_standby_fn);
     let ip_guard = IpGuard::new(store.clone());
     let float_ball = FloatBallManager::new(store, initial_theme, ip_guard.snapshot_only());
+    let health_runner = Arc::new(crate::core::specs::HealthCheckRunner::new());
 
     let state = AppState {
         engine,
@@ -1084,6 +1140,7 @@ pub fn run() {
         mem_guard,
         ip_guard,
         float_ball,
+        health_runner,
         quitting: AtomicBool::new(false),
         native_backdrop_active: AtomicBool::new(false),
         tray: Mutex::new(None),
@@ -1240,6 +1297,9 @@ pub fn run() {
             get_hardware_specs,
             export_hardware_specs_file,
             run_health_check,
+            start_health_check,
+            get_health_check_status,
+            cancel_health_check,
             list_uwp_apps,
             inspect_winget_export_file,
             list_speedtest_nodes,

@@ -22,10 +22,10 @@
   import { api, formatApiError } from '../lib/api';
   import { formatBytes } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
+  import { taskStore } from '../lib/stores/tasks.svelte';
   import type {
     AppCacheItem,
     DiskHealthSnapshot,
-    SpaceAnalysisResult,
   } from '../lib/types';
 
   type TabId = 'specs' | 'smart' | 'space' | 'caches' | 'memory';
@@ -38,17 +38,17 @@
   let trimBusy = $state<string | null>(null);
   let smartElevBusy = $state(false);
 
-  // Space Analyzer
-  let scanRoot = $state('C:\\');
-  let spaceRes = $state<SpaceAnalysisResult | null>(null);
-  let spaceLoading = $state(false);
-  let spaceView = $state<'dirs' | 'files'>('dirs');
+  // Space Analyzer (backed by taskStore so route/tab switches never lose in-flight scan)
+  let scanRoot = $derived(taskStore.spaceScanRoot);
+  let spaceRes = $derived(taskStore.spaceRes);
+  let spaceLoading = $derived(taskStore.spaceLoading);
+  let spaceView = $derived(taskStore.spaceView);
 
   // App Caches
   let caches = $state<AppCacheItem[]>([]);
   let cacheLoading = $state(false);
   let cacheChecked = $state<Record<string, boolean>>({});
-  let cleaning = $state(false);
+  let cleaning = $derived(taskStore.cacheCleaning);
 
   let selectedCacheIds = $derived(
     caches.filter((c) => c.canClean && cacheChecked[c.id]).map((c) => c.id),
@@ -127,7 +127,7 @@
         title: '选择要分析空间占用的文件夹',
       });
       if (picked) {
-        scanRoot = picked;
+        taskStore.spaceScanRoot = picked;
         await runSpaceScan(picked);
       }
     } catch (err) {
@@ -135,17 +135,8 @@
     }
   }
 
-  async function runSpaceScan(target = scanRoot) {
-    if (!target.trim()) return;
-    scanRoot = target;
-    spaceLoading = true;
-    try {
-      spaceRes = await api.analyzeDiskSpace(target);
-    } catch (err) {
-      appStore.pushToast('error', `空间分析失败：${formatApiError(err)}`);
-    } finally {
-      spaceLoading = false;
-    }
+  async function runSpaceScan(target = taskStore.spaceScanRoot) {
+    await taskStore.runDiskSpaceScan(target);
   }
 
   function goParentDir() {
@@ -186,18 +177,9 @@
 
   async function cleanSelectedCaches() {
     if (selectedCacheIds.length === 0) return;
-    cleaning = true;
-    appStore.busyLabel = `正在清理 ${selectedCacheIds.length} 项缓存…`;
-    try {
-      const res = await api.executeAction('hardware.cache.clean', { ids: selectedCacheIds });
-      appStore.pushToast('ok', res.message);
-      await Promise.all([loadCaches(), appStore.refreshElevation(), appStore.refreshAudits()]);
-    } catch (err) {
-      appStore.pushToast('error', formatApiError(err));
-    } finally {
-      cleaning = false;
-      appStore.busyLabel = null;
-    }
+    await taskStore.cleanSelectedCaches(selectedCacheIds, async () => {
+      await loadCaches();
+    });
   }
 
   const cacheCategoryBadge = (cat: string): { label: string; cls: string } | null => {
@@ -514,7 +496,7 @@
     <div class="rounded-xl border border-border bg-panel p-4 space-y-4">
       <div class="flex flex-wrap items-center gap-2">
         <input
-          bind:value={scanRoot}
+          bind:value={taskStore.spaceScanRoot}
           onkeydown={(e) => e.key === 'Enter' && void runSpaceScan()}
           type="text"
           placeholder="输入盘符或文件夹路径，例如 C:\ 或 C:\Users"
@@ -577,7 +559,7 @@
           <div class="flex items-center gap-1 rounded-md border border-border bg-panel p-0.5">
             <button
               type="button"
-              onclick={() => (spaceView = 'dirs')}
+              onclick={() => (taskStore.spaceView = 'dirs')}
               class="rounded px-2 py-0.5 text-[11.5px] cursor-pointer {spaceView === 'dirs'
                 ? 'bg-accent text-white'
                 : 'text-ink-muted'}"
@@ -586,7 +568,7 @@
             </button>
             <button
               type="button"
-              onclick={() => (spaceView = 'files')}
+              onclick={() => (taskStore.spaceView = 'files')}
               class="rounded px-2 py-0.5 text-[11.5px] cursor-pointer {spaceView === 'files'
                 ? 'bg-accent text-white'
                 : 'text-ink-muted'}"

@@ -12,14 +12,13 @@
     ShieldCheck,
     Wrench,
   } from 'lucide-svelte';
-  import { api, formatApiError } from '../../lib/api';
   import { appStore } from '../../lib/stores/app.svelte';
-  import type { SystemRepairResult } from '../../lib/types';
+  import { taskStore } from '../../lib/stores/tasks.svelte';
 
-  let runningOp = $state<string | null>(null);
   let confirmOp = $state<string | null>(null);
-  let lastResult = $state<SystemRepairResult | null>(null);
-  let showRaw = $state(false);
+  let runningOp = $derived(taskStore.repairRunningOp);
+  let lastResult = $derived(taskStore.repairLastResult);
+  let showRaw = $derived(taskStore.repairShowRaw);
 
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
 
@@ -131,37 +130,13 @@
   ];
 
   async function runRepair(card: RepairCard) {
-    if (!appStore.inTauri || runningOp) return;
+    if (!appStore.inTauri || taskStore.repairRunningOp) return;
     if (card.confirmFirst && confirmOp !== card.op) {
       confirmOp = card.op;
       return;
     }
     confirmOp = null;
-    runningOp = card.op;
-    appStore.busyLabel = `正在执行「${card.title}」（${card.eta}）…`;
-    try {
-      const res = await api.executeAction('system.repair.run', { op: card.op });
-      const data = res.after as Partial<SystemRepairResult> | undefined;
-      if (data && typeof data.summary === 'string') {
-        lastResult = {
-          op: data.op ?? card.op,
-          label: data.label ?? card.title,
-          exitCode: data.exitCode ?? 0,
-          elapsedSecs: data.elapsedSecs ?? 0,
-          summary: data.summary,
-          output: data.output ?? '',
-          rebootRecommended: Boolean(data.rebootRecommended),
-        };
-        showRaw = !isSimple;
-      }
-      await Promise.all([appStore.refreshElevation(), appStore.refreshAudits()]);
-      appStore.pushToast('ok', res.message);
-    } catch (err) {
-      appStore.pushToast('error', formatApiError(err));
-    } finally {
-      runningOp = null;
-      appStore.busyLabel = null;
-    }
+    await taskStore.runSystemRepair(card.op, card.title, card.eta, isSimple);
   }
 </script>
 
@@ -211,7 +186,7 @@
         {#if lastResult.output}
           <button
             type="button"
-            onclick={() => (showRaw = !showRaw)}
+            onclick={() => (taskStore.repairShowRaw = !taskStore.repairShowRaw)}
             class="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2.5 py-1 text-[11.5px] text-ink-subtle hover:text-ink"
           >
             {#if showRaw}<ChevronDown class="h-3.5 w-3.5" />{:else}<ChevronRight class="h-3.5 w-3.5" />{/if}
