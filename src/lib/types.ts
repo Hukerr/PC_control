@@ -2034,7 +2034,10 @@ export interface CursorUnlockResult {
   event: CursorLockEvent | null;
 }
 
-// ==================== Bluetooth Battery & Low-Battery Guard ====================
+// ==================== Wireless Peripheral Battery & Low-Battery Guard ====================
+
+export type PeripheralTransport = 'bluetooth' | 'ble' | '2.4g' | 'usb' | 'xinput' | string;
+export type PeripheralChargingStatus = 'unknown' | 'discharging' | 'charging' | 'full' | 'error' | string;
 
 export interface BluetoothDeviceInfo {
   id: string;
@@ -2046,6 +2049,14 @@ export interface BluetoothDeviceInfo {
   lastConnected: string | null;
   isLow: boolean;
   ignored: boolean;
+  transport: PeripheralTransport;
+  protocol: string;
+  chargingStatus: PeripheralChargingStatus;
+  rechargeable: boolean | null;
+  voltageMv: number | null;
+  isApproximate: boolean;
+  vidPid: string | null;
+  batteryNote: string | null;
 }
 
 export interface BluetoothGuardConfig {
@@ -2055,6 +2066,7 @@ export interface BluetoothGuardConfig {
   onlyConnected: boolean;
   notifyWindows: boolean;
   notifyToast: boolean;
+  includeWireless24g: boolean;
   ignoredIds: string[];
 }
 
@@ -2072,6 +2084,7 @@ export interface BluetoothAlertEvent {
 export interface BluetoothGuardStatus {
   config: BluetoothGuardConfig;
   running: boolean;
+  hotplugActive?: boolean;
   sampledAt: string;
   devices: BluetoothDeviceInfo[];
   lowCount: number;

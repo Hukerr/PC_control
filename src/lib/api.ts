@@ -430,6 +430,8 @@ export const api = {
   saveBluetoothConfig: (config: BluetoothGuardConfig) =>
     invoke<BluetoothGuardStatus>('save_bluetooth_config', { config }),
   clearBluetoothEvents: () => invoke<void>('clear_bluetooth_events'),
+  setBluetoothPanelActive: (active: boolean) =>
+    invoke<void>('set_bluetooth_panel_active', { active }),
   probeIcmpPing: (host: string, timeoutMs = 1500) =>
     invoke<PingProbeResult>('probe_icmp_ping', { host, timeoutMs }),
   runIcmpTraceroute: (host: string, maxHops = 20, timeoutMs = 1000, probesPerHop = 3) =>

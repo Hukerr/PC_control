@@ -1167,7 +1167,7 @@ async fn get_bluetooth_status(state: State<'_, AppState>) -> AppResult<Bluetooth
     let bt = state.bt_guard.clone();
     tauri::async_runtime::spawn_blocking(move || bt.scan_and_status(false))
         .await
-        .map_err(|e| AppError::System(format!("读取蓝牙设备电量失败: {e}")))
+        .map_err(|e| AppError::System(format!("读取无线外设电量失败: {e}")))
 }
 
 #[tauri::command]
@@ -1179,7 +1179,7 @@ async fn refresh_bluetooth_devices(
     let emit = emit_alerts.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || bt.scan_and_status(emit))
         .await
-        .map_err(|e| AppError::System(format!("刷新蓝牙设备电量失败: {e}")))
+        .map_err(|e| AppError::System(format!("刷新无线外设电量失败: {e}")))
 }
 
 #[tauri::command]
@@ -1191,7 +1191,7 @@ async fn save_bluetooth_config(
     let bt = state.bt_guard.clone();
     let st = tauri::async_runtime::spawn_blocking(move || bt.update_config(config))
         .await
-        .map_err(|e| AppError::System(format!("保存蓝牙提醒配置失败: {e}")))??;
+        .map_err(|e| AppError::System(format!("保存外设低电提醒配置失败: {e}")))??;
     if app.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
         let _ = app.emit("windeck://bt-config", &st.config);
     }
@@ -1201,6 +1201,11 @@ async fn save_bluetooth_config(
 #[tauri::command]
 fn clear_bluetooth_events(state: State<'_, AppState>) -> AppResult<()> {
     state.bt_guard.clear_events()
+}
+
+#[tauri::command]
+fn set_bluetooth_panel_active(state: State<'_, AppState>, active: bool) {
+    state.bt_guard.set_panel_active(active);
 }
 
 #[tauri::command]
@@ -1608,6 +1613,7 @@ pub fn run() {
             refresh_bluetooth_devices,
             save_bluetooth_config,
             clear_bluetooth_events,
+            set_bluetooth_panel_active,
             probe_icmp_ping,
             run_icmp_traceroute,
             cancel_icmp_traceroute,

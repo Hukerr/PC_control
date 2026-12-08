@@ -1,7 +1,8 @@
-//! Pure-Rust Bluetooth peripheral battery reader & optional low-battery alert guard.
+//! Pure-Rust wireless peripheral battery reader & optional low-battery alert guard.
 //!
-//! Uses native `cfgmgr32.dll` (`CM_Get_Device_ID_ListW` + `CM_Get_DevNode_PropertyW` with
-//! `DEVPKEY_Bluetooth_Battery`) and merges multi-profile DevNodes by `DEVPKEY_Device_ContainerId`.
+//! Combines native Windows Bluetooth (`cfgmgr32.dll` `DEVPKEY_Bluetooth_Battery`, merged by
+//! `DEVPKEY_Device_ContainerId`) with read-only 2.4G / USB HID probes (`wireless_hid.rs`:
+//! Logitech HID++ 1.0/2.0, Razer HyperSpeed, XInput, Sony DualSense/DS4, standard HID battery).
 //! Zero Tauri framework imports, zero external crates, zero kernel drivers, zero background wakeups
 //! when disabled (`Condvar` parked).
 
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone, Utc};
 use parking_lot::{Condvar, Mutex};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::error::AppResult;
@@ -20,14 +22,30 @@ use crate::core::types::{
     BluetoothAlertEvent, BluetoothDeviceInfo, BluetoothGuardConfig, BluetoothGuardStatus,
     BluetoothGuardTick,
 };
+use crate::core::wireless_hid;
 
 pub const BT_GUARD_CONFIG_KEY: &str = "bt_guard_config";
 pub const BT_GUARD_EVENTS_KEY: &str = "bt_guard_events";
+const BT_LAST_CACHE_KEY: &str = "bt_last_battery_cache";
 
 const MAX_EVENTS: usize = 25;
 const MAX_IGNORED: usize = 64;
+const MAX_CACHE_ENTRIES: usize = 64;
 const ALERT_COOLDOWN_SECS: u64 = 30 * 60;
 const HYSTERESIS_RECOVERY_PCT: u8 = 10;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedBattery {
+    #[serde(default)]
+    battery_percent: u8,
+    #[serde(default)]
+    seen_at: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    rechargeable: Option<bool>,
+}
 
 pub type BluetoothTickCallback = Arc<dyn Fn(&BluetoothGuardTick) + Send + Sync + 'static>;
 
@@ -88,6 +106,89 @@ fn persist_events(store: &Store, events: &[BluetoothAlertEvent]) {
     }
 }
 
+fn load_battery_cache(store: &Store) -> HashMap<String, CachedBattery> {
+    store
+        .get_kv(BT_LAST_CACHE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<HashMap<String, CachedBattery>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn persist_battery_cache(store: &Store, cache: &HashMap<String, CachedBattery>) {
+    if let Ok(raw) = serde_json::to_string(cache) {
+        let _ = store.set_kv(BT_LAST_CACHE_KEY, &raw);
+    }
+}
+
+fn transport_alert_label(transport: &str) -> &'static str {
+    match transport {
+        "2.4g" => "2.4G 外设",
+        "xinput" => "无线手柄",
+        "usb" => "USB 外设",
+        _ => "蓝牙设备",
+    }
+}
+
+fn apply_battery_cache(
+    devices: &mut [BluetoothDeviceInfo],
+    cache: &mut HashMap<String, CachedBattery>,
+    now_stamp: &str,
+    low_threshold_pct: u8,
+) -> bool {
+    let mut dirty = false;
+    for d in devices.iter_mut() {
+        if d.transport == "bluetooth" || d.transport == "ble" {
+            continue;
+        }
+        let is_charging = d.charging_status == "charging" || d.charging_status == "full";
+        if d.connected {
+            if let Some(pct) = d.battery_percent {
+                let entry = CachedBattery {
+                    battery_percent: pct,
+                    seen_at: now_stamp.to_string(),
+                    name: d.name.clone(),
+                    rechargeable: d.rechargeable,
+                };
+                let changed = cache.get(&d.id).map_or(true, |prev| {
+                    prev.battery_percent != entry.battery_percent
+                        || prev.name != entry.name
+                        || prev.rechargeable != entry.rechargeable
+                });
+                if changed {
+                    if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(&d.id) {
+                        if let Some(old_k) = cache.keys().next().cloned() {
+                            cache.remove(&old_k);
+                        }
+                    }
+                    cache.insert(d.id.clone(), entry);
+                    dirty = true;
+                }
+                d.last_connected = Some(now_stamp.to_string());
+            } else if is_charging {
+                if let Some(prev) = cache.get(&d.id) {
+                    d.battery_percent = Some(prev.battery_percent);
+                    d.last_connected = Some(prev.seen_at.clone());
+                    d.is_low = false;
+                }
+            }
+        } else if d.battery_percent.is_none() {
+            if let Some(prev) = cache.get(&d.id) {
+                d.battery_percent = Some(prev.battery_percent);
+                d.last_connected = Some(prev.seen_at.clone());
+                if d.rechargeable.is_none() {
+                    d.rechargeable = prev.rechargeable;
+                }
+                if !prev.name.is_empty() && prev.name.len() > d.name.len() {
+                    d.name = prev.name.clone();
+                }
+                d.is_low = !is_charging && prev.battery_percent <= low_threshold_pct;
+            }
+        }
+    }
+    dirty
+}
+
 /// Strips redundant Windows Bluetooth profile suffixes from secondary DevNode names.
 pub fn clean_bt_device_name(raw: &str) -> String {
     let mut s = raw.trim().to_string();
@@ -118,9 +219,17 @@ pub fn infer_bt_kind(name: &str, class_hint: &str) -> &'static str {
         || n.contains("鼠标")
         || n.contains("mx master")
         || n.contains("mx anywhere")
+        || n.contains("g304")
+        || n.contains("g305")
+        || n.contains("g502")
+        || n.contains("g703")
+        || n.contains("g903")
         || n.contains("g pro")
+        || n.contains("superlight")
         || n.contains("viper")
         || n.contains("deathadder")
+        || n.contains("basilisk")
+        || n.contains("orochi")
         || c == "mouse"
     {
         "mouse"
@@ -319,6 +428,19 @@ fn merge_nodes(nodes: Vec<RawNode>, cfg: &BluetoothGuardConfig) -> Vec<Bluetooth
                 last_connected: a.last_ft.and_then(format_filetime_local),
                 is_low,
                 ignored: is_ignored,
+                transport: if a.is_ble { "ble" } else { "bluetooth" }.to_string(),
+                protocol: if a.is_ble {
+                    "Win32 BLE GATT"
+                } else {
+                    "Win32 Bluetooth"
+                }
+                .to_string(),
+                charging_status: "unknown".to_string(),
+                rechargeable: None,
+                voltage_mv: None,
+                is_approximate: false,
+                vid_pid: None,
+                battery_note: None,
             }
         })
         .collect();
@@ -659,7 +781,7 @@ mod win_bt {
                 Anonymous: NOTIFYICONDATAW_0 { uTimeout: 8000 },
                 ..Default::default()
             };
-            copy_u16(&mut nid.szTip, "WinDeck 蓝牙电量提醒");
+            copy_u16(&mut nid.szTip, "WinDeck 外设电量提醒");
             copy_u16(&mut nid.szInfoTitle, &title_s);
             copy_u16(&mut nid.szInfo, &body_s);
             unsafe {
@@ -689,6 +811,7 @@ struct GuardState {
     sampled_at: String,
     events: Vec<BluetoothAlertEvent>,
     alerted: HashMap<String, (Instant, u8)>,
+    battery_cache: HashMap<String, CachedBattery>,
 }
 
 struct Inner {
@@ -696,7 +819,243 @@ struct Inner {
     state: Mutex<GuardState>,
     cvar: Condvar,
     stop: AtomicBool,
+    guard_enabled: AtomicBool,
+    panel_active: AtomicBool,
+    hotplug_due: AtomicBool,
+    hotplug_active: AtomicBool,
+    hotplug_hwnd: Mutex<isize>,
     tick_cb: Mutex<Option<BluetoothTickCallback>>,
+}
+
+impl Inner {
+    fn should_handle_hotplug(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+            && (self.panel_active.load(Ordering::Acquire)
+                || self.guard_enabled.load(Ordering::Acquire))
+    }
+}
+
+fn device_fingerprint(list: &[BluetoothDeviceInfo]) -> Vec<(&str, bool, Option<u8>, &str)> {
+    list.iter()
+        .map(|d| (d.id.as_str(), d.connected, d.battery_percent, d.charging_status.as_str()))
+        .collect()
+}
+
+#[cfg(windows)]
+mod win_hotplug {
+    use super::Inner;
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Once};
+
+    use windows::core::{GUID, PCWSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
+        SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE, WM_NCDESTROY, WM_TIMER, WNDCLASSW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+
+    const DBT_DEVICEARRIVAL: usize = 0x8000;
+    const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
+    const DBT_DEVTYP_DEVICEINTERFACE: u32 = 0x0000_0005;
+    const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0x0000_0000;
+    const TIMER_DEBOUNCE_ID: usize = 1;
+    const DEBOUNCE_MS: u32 = 1_200;
+
+    const WATCH_GUIDS: [GUID; 3] = [
+        // GUID_DEVINTERFACE_HID
+        GUID::from_u128(0x4D1E55B2_F16F_11CF_88CB_001111000030),
+        // GUID_DEVINTERFACE_USB_DEVICE
+        GUID::from_u128(0xA5DCBF10_6530_11D2_901F_00C04FB951ED),
+        // GUID_BTHPORT_DEVICE_INTERFACE
+        GUID::from_u128(0x0850302A_B344_4FDA_9BE9_90576B8D46F0),
+    ];
+
+    #[repr(C)]
+    struct DevBroadcastDeviceInterfaceW {
+        dbcc_size: u32,
+        dbcc_devicetype: u32,
+        dbcc_reserved: u32,
+        dbcc_classguid: GUID,
+        dbcc_name: [u16; 1],
+    }
+
+    const _: () = assert!(size_of::<DevBroadcastDeviceInterfaceW>() == 32);
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterDeviceNotificationW(
+            h_recipient: *mut c_void,
+            notification_filter: *const c_void,
+            flags: u32,
+        ) -> *mut c_void;
+        fn UnregisterDeviceNotification(handle: *mut c_void) -> i32;
+    }
+
+    static REG_CLASS: Once = Once::new();
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_DEVICECHANGE => {
+                if wparam.0 == DBT_DEVICEARRIVAL || wparam.0 == DBT_DEVICEREMOVECOMPLETE {
+                    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Inner;
+                    if !ptr.is_null() && (*ptr).should_handle_hotplug() {
+                        let _ = SetTimer(hwnd, TIMER_DEBOUNCE_ID, DEBOUNCE_MS, None);
+                    }
+                }
+                LRESULT(1)
+            }
+            WM_TIMER if wparam.0 == TIMER_DEBOUNCE_ID => {
+                let _ = KillTimer(hwnd, TIMER_DEBOUNCE_ID);
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Inner;
+                if !ptr.is_null() && (*ptr).should_handle_hotplug() {
+                    (*ptr).hotplug_due.store(true, Ordering::Release);
+                    (*ptr).cvar.notify_all();
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                let _ = KillTimer(hwnd, TIMER_DEBOUNCE_ID);
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            WM_NCDESTROY => {
+                let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *const Inner;
+                if !ptr.is_null() {
+                    drop(Arc::from_raw(ptr));
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    /// Event-driven blocking `GetMessageW` loop (zero CPU & zero wakeups while idle).
+    pub fn run_loop(inner: Arc<Inner>) {
+        let cls: Vec<u16> = "WinDeckPeripheralHotplugWnd\0".encode_utf16().collect();
+        let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+        REG_CLASS.call_once(|| {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinst.into(),
+                lpszClassName: PCWSTR(cls.as_ptr()),
+                ..Default::default()
+            };
+            unsafe {
+                let _ = RegisterClassW(&wc);
+            }
+        });
+
+        let Ok(hwnd) = (unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0),
+                PCWSTR(cls.as_ptr()),
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                HWND::default(),
+                None,
+                hinst,
+                None,
+            )
+        }) else {
+            return;
+        };
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_USERDATA,
+                Arc::into_raw(inner.clone()) as isize,
+            );
+        }
+
+        let mut handles: Vec<*mut c_void> = Vec::with_capacity(WATCH_GUIDS.len());
+        for g in WATCH_GUIDS {
+            let filter = DevBroadcastDeviceInterfaceW {
+                dbcc_size: size_of::<DevBroadcastDeviceInterfaceW>() as u32,
+                dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+                dbcc_reserved: 0,
+                dbcc_classguid: g,
+                dbcc_name: [0],
+            };
+            let hnotify = unsafe {
+                RegisterDeviceNotificationW(
+                    hwnd.0,
+                    (&filter as *const DevBroadcastDeviceInterfaceW).cast::<c_void>(),
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                )
+            };
+            if !hnotify.is_null() {
+                handles.push(hnotify);
+            }
+        }
+
+        if inner.stop.load(Ordering::Acquire) {
+            for h in handles {
+                unsafe {
+                    let _ = UnregisterDeviceNotification(h);
+                }
+            }
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
+
+        *inner.hotplug_hwnd.lock() = hwnd.0 as isize;
+        inner
+            .hotplug_active
+            .store(!handles.is_empty(), Ordering::Release);
+
+        let mut msg = MSG::default();
+        while unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0) }.0 > 0 {
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        inner.hotplug_active.store(false, Ordering::Release);
+        *inner.hotplug_hwnd.lock() = 0;
+        for h in handles {
+            unsafe {
+                let _ = UnregisterDeviceNotification(h);
+            }
+        }
+    }
+
+    pub fn close_window(hwnd_raw: isize) {
+        if hwnd_raw != 0 {
+            unsafe {
+                let _ = PostMessageW(HWND(hwnd_raw as *mut c_void), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win_hotplug {
+    use super::Inner;
+    use std::sync::Arc;
+    pub fn run_loop(_inner: Arc<Inner>) {}
+    pub fn close_window(_hwnd_raw: isize) {}
 }
 
 pub struct BluetoothGuard {
@@ -706,7 +1065,9 @@ pub struct BluetoothGuard {
 impl BluetoothGuard {
     pub fn new(store: Arc<Store>) -> Arc<Self> {
         let cfg = load_config(&store);
+        let init_enabled = cfg.enabled;
         let events = load_events(&store);
+        let battery_cache = load_battery_cache(&store);
         let inner = Arc::new(Inner {
             store,
             state: Mutex::new(GuardState {
@@ -715,9 +1076,15 @@ impl BluetoothGuard {
                 sampled_at: String::new(),
                 events,
                 alerted: HashMap::new(),
+                battery_cache,
             }),
             cvar: Condvar::new(),
             stop: AtomicBool::new(false),
+            guard_enabled: AtomicBool::new(init_enabled),
+            panel_active: AtomicBool::new(false),
+            hotplug_due: AtomicBool::new(false),
+            hotplug_active: AtomicBool::new(false),
+            hotplug_hwnd: Mutex::new(0),
             tick_cb: Mutex::new(None),
         });
 
@@ -726,7 +1093,16 @@ impl BluetoothGuard {
             .name("windeck-bt-guard".into())
             .spawn(move || monitor_loop(mon));
 
+        let hp = inner.clone();
+        let _ = std::thread::Builder::new()
+            .name("windeck-usb-hotplug".into())
+            .spawn(move || win_hotplug::run_loop(hp));
+
         Arc::new(Self { inner })
+    }
+
+    pub fn set_panel_active(&self, active: bool) {
+        self.inner.panel_active.store(active, Ordering::Release);
     }
 
     pub fn set_tick_callback(&self, cb: BluetoothTickCallback) {
@@ -738,17 +1114,86 @@ impl BluetoothGuard {
     }
 
     pub fn scan_and_status(&self, emit_alerts: bool) -> BluetoothGuardStatus {
+        self.scan_and_status_inner(emit_alerts, false)
+    }
+
+    fn scan_and_status_inner(
+        &self,
+        emit_alerts: bool,
+        emit_tick_on_change: bool,
+    ) -> BluetoothGuardStatus {
         let cfg = self.config_snapshot();
         let raw = win_bt::scan_raw_nodes();
-        let devices = merge_nodes(raw, &cfg);
-        let sampled_at = Local::now().format("%H:%M:%S").to_string();
-        let now_inst = Instant::now();
+        let mut devices = merge_nodes(raw, &cfg);
         let thresh = cfg.low_threshold_pct as u8;
 
+        if cfg.include_wireless_24g {
+            let bt_with_bat_containers: HashSet<String> = devices
+                .iter()
+                .filter(|d| d.battery_percent.is_some())
+                .map(|d| d.id.to_ascii_lowercase())
+                .collect();
+            let ignored: HashSet<&str> = cfg.ignored_ids.iter().map(String::as_str).collect();
+            let extra =
+                wireless_hid::scan_wireless_peripherals(&bt_with_bat_containers, thresh, &ignored);
+            // If Sony DualSense/DS4 or Nintendo Switch read battery over BT HID, enrich matching BT entry.
+            for dev in extra {
+                if dev.transport == "bluetooth" {
+                    let bt_cid = dev
+                        .id
+                        .strip_prefix("sony:")
+                        .or_else(|| dev.id.strip_prefix("nintendo:"));
+                    if let Some(cid) = bt_cid {
+                        if let Some(existing) = devices.iter_mut().find(|d| d.id == cid) {
+                            if existing.battery_percent.is_none() && dev.battery_percent.is_some() {
+                                existing.battery_percent = dev.battery_percent;
+                                existing.charging_status = dev.charging_status;
+                                existing.rechargeable = dev.rechargeable;
+                                existing.is_approximate = dev.is_approximate;
+                                existing.protocol = dev.protocol;
+                                existing.vid_pid = dev.vid_pid;
+                                existing.battery_note = dev.battery_note;
+                                existing.is_low = dev.is_low;
+                                existing.connected = true;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                devices.push(dev);
+            }
+        }
+
+        let now_local = Local::now();
+        let sampled_at = now_local.format("%H:%M:%S").to_string();
+        let seen_stamp = now_local.format("%m-%d %H:%M").to_string();
+        let now_inst = Instant::now();
+
         let mut new_events = Vec::new();
-        let (low_count, with_bat, events_copy, running) = {
+        let (low_count, with_bat, events_copy, running, changed) = {
             let mut g = self.inner.state.lock();
+            let cache_dirty =
+                apply_battery_cache(&mut devices, &mut g.battery_cache, &seen_stamp, thresh);
+            if cache_dirty {
+                persist_battery_cache(&self.inner.store, &g.battery_cache);
+            }
+            devices.sort_by(|a, b| {
+                b.connected
+                    .cmp(&a.connected)
+                    .then_with(|| b.battery_percent.is_some().cmp(&a.battery_percent.is_some()))
+                    .then_with(|| {
+                        a.battery_percent
+                            .unwrap_or(200)
+                            .cmp(&b.battery_percent.unwrap_or(200))
+                    })
+                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            });
+
             for d in &devices {
+                let is_charging = d.charging_status == "charging" || d.charging_status == "full";
+                if is_charging {
+                    continue;
+                }
                 if let Some(bat) = d.battery_percent {
                     // Reset hysteresis memory once device charges safely above threshold.
                     if bat >= thresh.saturating_add(HYSTERESIS_RECOVERY_PCT) {
@@ -757,6 +1202,7 @@ impl BluetoothGuard {
                         let prev = g.alerted.get(&d.id).copied();
                         if should_fire_low_alert(bat, d.connected, d.ignored, &cfg, prev, now_inst) {
                             g.alerted.insert(d.id.clone(), (now_inst, bat));
+                            let tr_label = transport_alert_label(&d.transport);
                             let ev = BluetoothAlertEvent {
                                 id: Uuid::new_v4().to_string(),
                                 timestamp: Local::now().format("%m-%d %H:%M:%S").to_string(),
@@ -766,7 +1212,7 @@ impl BluetoothGuard {
                                 threshold_pct: cfg.low_threshold_pct,
                                 connected: d.connected,
                                 summary: format!(
-                                    "蓝牙设备「{}」电量仅剩 {}%（≤ {}% 提醒阈值）",
+                                    "{tr_label}「{}」电量仅剩 {}%（≤ {}% 提醒阈值）",
                                     d.name, bat, cfg.low_threshold_pct
                                 ),
                             };
@@ -780,23 +1226,30 @@ impl BluetoothGuard {
             if !new_events.is_empty() {
                 persist_events(&self.inner.store, &g.events);
             }
+            let changed = device_fingerprint(&g.devices) != device_fingerprint(&devices);
             g.devices = devices.clone();
             g.sampled_at = sampled_at.clone();
             let low = devices
                 .iter()
-                .filter(|d| d.is_low && (!cfg.only_connected || d.connected) && !d.ignored)
+                .filter(|d| {
+                    d.is_low
+                        && d.charging_status != "charging"
+                        && d.charging_status != "full"
+                        && (!cfg.only_connected || d.connected)
+                        && !d.ignored
+                })
                 .count();
             let wb = devices.iter().filter(|d| d.battery_percent.is_some()).count();
             let run = g.config.enabled && !self.inner.stop.load(Ordering::Acquire);
-            (low, wb, g.events.clone(), run)
+            (low, wb, g.events.clone(), run, changed)
         };
 
         if emit_alerts && cfg.notify_windows {
             for ev in &new_events {
-                win_bt::send_balloon("WinDeck 蓝牙低电量提醒", &ev.summary);
+                win_bt::send_balloon("WinDeck 外设低电量提醒", &ev.summary);
             }
         }
-        if !new_events.is_empty() {
+        if !new_events.is_empty() || (emit_tick_on_change && changed) {
             let tick = BluetoothGuardTick {
                 running,
                 sampled_at: sampled_at.clone(),
@@ -812,6 +1265,7 @@ impl BluetoothGuard {
         BluetoothGuardStatus {
             config: cfg,
             running,
+            hotplug_active: self.inner.hotplug_active.load(Ordering::Acquire),
             sampled_at,
             devices,
             low_count,
@@ -829,8 +1283,11 @@ impl BluetoothGuard {
             {
                 g.alerted.clear();
             }
-            g.config = saved;
+            g.config = saved.clone();
         }
+        self.inner
+            .guard_enabled
+            .store(saved.enabled, Ordering::Release);
         self.inner.cvar.notify_all();
         Ok(self.scan_and_status(false))
     }
@@ -847,6 +1304,8 @@ impl BluetoothGuard {
     pub fn stop(&self) {
         self.inner.stop.store(true, Ordering::Release);
         self.inner.cvar.notify_all();
+        let hwnd = *self.inner.hotplug_hwnd.lock();
+        win_hotplug::close_window(hwnd);
     }
 }
 
@@ -855,21 +1314,28 @@ fn monitor_loop(inner: Arc<Inner>) {
         inner: inner.clone(),
     };
     loop {
-        let interval_secs = {
+        let (emit_alerts, interval_secs) = {
             let mut g = inner.state.lock();
-            while !g.config.enabled && !inner.stop.load(Ordering::Acquire) {
+            while !g.config.enabled
+                && !inner.hotplug_due.load(Ordering::Acquire)
+                && !inner.stop.load(Ordering::Acquire)
+            {
                 inner.cvar.wait(&mut g);
             }
             if inner.stop.load(Ordering::Acquire) {
                 break;
             }
-            g.config.interval_secs
+            inner.hotplug_due.store(false, Ordering::Release);
+            (g.config.enabled, g.config.interval_secs)
         };
 
-        let _ = helper.scan_and_status(true);
+        let _ = helper.scan_and_status_inner(emit_alerts, true);
 
         let mut g = inner.state.lock();
-        if !inner.stop.load(Ordering::Acquire) && g.config.enabled {
+        if !inner.stop.load(Ordering::Acquire)
+            && g.config.enabled
+            && !inner.hotplug_due.load(Ordering::Acquire)
+        {
             let _ = inner
                 .cvar
                 .wait_for(&mut g, Duration::from_secs(interval_secs as u64));
@@ -963,10 +1429,52 @@ mod tests {
             only_connected: false,
             notify_windows: true,
             notify_toast: true,
+            include_wireless_24g: true,
             ignored_ids: vec![" ABC ".into(), "abc".into(), "".into()],
         });
         assert_eq!(c.interval_secs, 60);
         assert_eq!(c.low_threshold_pct, 50);
+        assert!(c.include_wireless_24g);
         assert_eq!(c.ignored_ids, vec!["abc".to_string()]);
+    }
+
+    #[test]
+    fn battery_cache_restores_sleeping_24g_device() {
+        let mut cache = HashMap::new();
+        let mut online = vec![BluetoothDeviceInfo {
+            id: "hidpp:demo:s01".into(),
+            name: "G304 Lightspeed Wireless Gaming Mouse".into(),
+            kind: "mouse".into(),
+            connected: true,
+            battery_percent: Some(90),
+            is_ble: false,
+            last_connected: None,
+            is_low: false,
+            ignored: false,
+            transport: "2.4g".into(),
+            protocol: "Logitech HID++ 4.2".into(),
+            charging_status: "discharging".into(),
+            rechargeable: Some(false),
+            voltage_mv: None,
+            is_approximate: true,
+            vid_pid: Some("046D:C53F".into()),
+            battery_note: None,
+        }];
+        assert!(apply_battery_cache(&mut online, &mut cache, "12-08 23:20", 20));
+        assert!(!apply_battery_cache(&mut online, &mut cache, "12-08 23:25", 20));
+
+        let mut sleeping = vec![BluetoothDeviceInfo {
+            name: "G304".into(),
+            connected: false,
+            battery_percent: None,
+            rechargeable: None,
+            last_connected: None,
+            ..online[0].clone()
+        }];
+        assert!(!apply_battery_cache(&mut sleeping, &mut cache, "12-08 23:30", 20));
+        assert_eq!(sleeping[0].battery_percent, Some(90));
+        assert_eq!(sleeping[0].name, "G304 Lightspeed Wireless Gaming Mouse");
+        assert_eq!(sleeping[0].rechargeable, Some(false));
+        assert_eq!(sleeping[0].last_connected.as_deref(), Some("12-08 23:20"));
     }
 }

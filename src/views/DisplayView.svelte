@@ -473,7 +473,7 @@
   <section class="flex flex-wrap gap-2">
     {#each [
       { id: 'main', label: isSimple ? '屏幕与声音控制' : '显示 / DDC / WASAPI' },
-      { id: 'bluetooth', label: isSimple ? '蓝牙外设电量' : '蓝牙电量与低电提醒' },
+      { id: 'bluetooth', label: isSimple ? '外设电量（蓝牙/2.4G）' : '外设电量 · 蓝牙/2.4G' },
       { id: 'screentest', label: isSimple ? '屏幕坏点 / 漏光检测' : '显示器纯色自检' },
       { id: 'keyboard', label: isSimple ? '键盘按键测试' : '键盘触发与无冲测试' },
     ] as t}

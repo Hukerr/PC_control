@@ -37,3 +37,5 @@ pub mod tweaks_extra;
 pub mod types;
 pub mod updater;
 pub mod win_util;
+pub mod wireless_hid;
+pub mod wireless_vendors;

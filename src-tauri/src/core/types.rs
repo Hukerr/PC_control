@@ -3282,7 +3282,7 @@ pub struct CursorUnlockResult {
     pub event: Option<CursorLockEvent>,
 }
 
-// ==================== Bluetooth Battery & Low-Battery Guard ====================
+// ==================== Wireless Peripheral Battery & Low-Battery Guard (BT + 2.4G/USB) ====================
 
 fn default_bt_interval_secs() -> u32 {
     180
@@ -3290,6 +3290,14 @@ fn default_bt_interval_secs() -> u32 {
 
 fn default_bt_threshold() -> u32 {
     20
+}
+
+fn default_transport_bt() -> String {
+    "bluetooth".into()
+}
+
+fn default_charging_unknown() -> String {
+    "unknown".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3305,6 +3313,30 @@ pub struct BluetoothDeviceInfo {
     pub last_connected: Option<String>,
     pub is_low: bool,
     pub ignored: bool,
+    /// "bluetooth" | "ble" | "2.4g" | "usb" | "xinput"
+    #[serde(default = "default_transport_bt")]
+    pub transport: String,
+    /// Human-readable protocol source, e.g. "Logitech HID++ 2.0", "Win32 Bluetooth".
+    #[serde(default)]
+    pub protocol: String,
+    /// "unknown" | "discharging" | "charging" | "full" | "error"
+    #[serde(default = "default_charging_unknown")]
+    pub charging_status: String,
+    /// `Some(false)` for replaceable AA/AAA batteries, `Some(true)` for rechargeable.
+    #[serde(default)]
+    pub rechargeable: Option<bool>,
+    /// Raw battery voltage in mV when available (e.g. HID++ 0x1001).
+    #[serde(default)]
+    pub voltage_mv: Option<u32>,
+    /// True when percentage is mapped from coarse bars or a voltage curve.
+    #[serde(default)]
+    pub is_approximate: bool,
+    /// USB VID:PID string (e.g. "046D:C53F") for 2.4G/USB peripherals.
+    #[serde(default)]
+    pub vid_pid: Option<String>,
+    /// Extra detail or honest explanation when battery cannot be read.
+    #[serde(default)]
+    pub battery_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3322,6 +3354,8 @@ pub struct BluetoothGuardConfig {
     pub notify_windows: bool,
     #[serde(default = "default_true")]
     pub notify_toast: bool,
+    #[serde(default = "default_true")]
+    pub include_wireless_24g: bool,
     #[serde(default)]
     pub ignored_ids: Vec<String>,
 }
@@ -3335,6 +3369,7 @@ impl Default for BluetoothGuardConfig {
             only_connected: true,
             notify_windows: true,
             notify_toast: true,
+            include_wireless_24g: true,
             ignored_ids: Vec::new(),
         }
     }
@@ -3366,6 +3401,8 @@ pub struct BluetoothAlertEvent {
 pub struct BluetoothGuardStatus {
     pub config: BluetoothGuardConfig,
     pub running: bool,
+    #[serde(default)]
+    pub hotplug_active: bool,
     pub sampled_at: String,
     pub devices: Vec<BluetoothDeviceInfo>,
     pub low_count: usize,
