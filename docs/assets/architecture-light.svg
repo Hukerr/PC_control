@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="270" viewBox="0 0 1200 270" fill="none" role="img" aria-label="WinDeck Security and Rollback Architecture">
+  <defs>
+    <linearGradient id="al-bg" x1="0" y1="0" x2="1200" y2="270" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fafd"/>
+      <stop offset="100%" stop-color="#f1f5fb"/>
+    </linearGradient>
+    <marker id="al-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#0071e3"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="268" rx="20" fill="url(#al-bg)" stroke="#0f172a" stroke-opacity="0.10" stroke-width="1.2"/>
+
+  <text x="36" y="38" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="15.5" font-weight="600" fill="#0f172a">四层安全隔离与可回滚执行管线</text>
+  <text x="1164" y="38" text-anchor="end" font-family="'Cascadia Code', Consolas, monospace" font-size="11" fill="#64748b">CLEAN-ROOM · ZERO ARBITRARY SHELL · ZERO WinRing0</text>
+  <line x1="36" y1="54" x2="1164" y2="54" stroke="#0f172a" stroke-opacity="0.08"/>
+
+  <g transform="translate(36 78)">
+    <rect width="232" height="122" rx="14" fill="#ffffff" stroke="#0071e3" stroke-opacity="0.32" stroke-width="1.2"/>
+    <text x="18" y="28" font-family="'Cascadia Code', Consolas, monospace" font-size="10.5" font-weight="700" fill="#0071e3">01 · PRESENTATION</text>
+    <text x="18" y="53" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="15" font-weight="700" fill="#0f172a">Svelte 5 + WebView2</text>
+    <text x="18" y="76" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#475569">• 14 路由按需懒加载 + 预取</text>
+    <text x="18" y="95" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#475569">• Liquid Glass / Bebop 双主题</text>
+    <text x="18" y="112" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#005ec4">• 关窗彻底销毁，仅留 Rust 托盘</text>
+  </g>
+
+  <line x1="274" y1="139" x2="310" y2="139" stroke="#0071e3" stroke-width="1.8" marker-end="url(#al-arr)"/>
+
+  <g transform="translate(318 78)">
+    <rect width="212" height="122" rx="14" fill="#ffffff" stroke="#6d5dfc" stroke-opacity="0.32" stroke-width="1.2"/>
+    <text x="18" y="28" font-family="'Cascadia Code', Consolas, monospace" font-size="10.5" font-weight="700" fill="#5b46e8">02 · TAURI IPC GATE</text>
+    <text x="18" y="53" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="15" font-weight="700" fill="#0f172a">强类型白名单边界</text>
+    <text x="18" y="76" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#475569">• 100 项声明式 IPC 命令</text>
+    <text x="18" y="95" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#475569">• 8 个实时推送事件流</text>
+    <text x="18" y="112" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#5b46e8">• 零监听端口 · 零任意 Shell</text>
+  </g>
+
+  <line x1="536" y1="139" x2="572" y2="139" stroke="#0071e3" stroke-width="1.8" marker-end="url(#al-arr)"/>
+
+  <g transform="translate(580 78)">
+    <rect width="276" height="122" rx="14" fill="#ffffff" stroke="#16a34a" stroke-opacity="0.35" stroke-width="1.2"/>
+    <text x="18" y="28" font-family="'Cascadia Code', Consolas, monospace" font-size="10.5" font-weight="700" fill="#15803d">03 · PURE RUST CORE</text>
+    <text x="18" y="53" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="15" font-weight="700" fill="#0f172a">ActionEngine · 零 tauri::</text>
+    <text x="18" y="76" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#475569">• 89 项白名单 ActionHandler</text>
+    <text x="18" y="95" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#475569">• CPU / 内存 / IP / 悬浮球守护</text>
+    <text x="18" y="112" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="11.5" fill="#15803d">• Condvar 休眠 · 单飞健康体检</text>
+  </g>
+
+  <line x1="862" y1="104" x2="898" y2="104" stroke="#0071e3" stroke-width="1.6" marker-end="url(#al-arr)"/>
+  <line x1="862" y1="139" x2="898" y2="139" stroke="#0071e3" stroke-width="1.6" marker-end="url(#al-arr)"/>
+  <line x1="862" y1="174" x2="898" y2="174" stroke="#0071e3" stroke-width="1.6" marker-end="url(#al-arr)"/>
+
+  <g transform="translate(906 78)">
+    <rect y="0" width="258" height="36" rx="9" fill="#ffffff" stroke="#0f172a" stroke-opacity="0.12"/>
+    <text x="14" y="22" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" font-weight="600" fill="#0f172a">SQLite WAL 快照 / 审计日志</text>
+
+    <rect y="43" width="258" height="36" rx="9" fill="#fff7ed" stroke="#ea580c" stroke-opacity="0.32"/>
+    <text x="14" y="65" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" font-weight="600" fill="#b45309">按需 UAC 命名管道 (39 指令)</text>
+
+    <rect y="86" width="258" height="36" rx="9" fill="#ffffff" stroke="#0f172a" stroke-opacity="0.12"/>
+    <text x="14" y="108" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" font-weight="600" fill="#0f172a">原生 Win32 / COM / NT API</text>
+  </g>
+
+  <g transform="translate(36 220)">
+    <rect width="1128" height="30" rx="8" fill="#ffffff" stroke="#0f172a" stroke-opacity="0.09"/>
+    <text x="564" y="19" text-anchor="middle" font-family="'Cascadia Code', Consolas, monospace" font-size="12" fill="#334155" letter-spacing="0.8">
+      PIPELINE:  read()  →  diff()  →  snapshot(SQLite WAL)  →  apply()  →  audit()  ⇄  one-click rollback()
+    </text>
+  </g>
+</svg>

@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="390" viewBox="0 0 1200 390" fill="none" role="img" aria-label="WinDeck — The Native Command Deck for Windows 11">
+  <defs>
+    <clipPath id="hl-clip">
+      <rect x="2" y="2" width="1196" height="386" rx="26"/>
+    </clipPath>
+    <linearGradient id="hl-bg" x1="0" y1="0" x2="1200" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f7f9fc"/>
+      <stop offset="52%" stop-color="#eff4fb"/>
+      <stop offset="100%" stop-color="#f5f7fb"/>
+    </linearGradient>
+    <radialGradient id="hl-orb1" cx="0.20" cy="0.10" r="0.56">
+      <stop offset="0%" stop-color="#0071e3" stop-opacity="0.14"/>
+      <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#f7f9fc" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="hl-orb2" cx="0.82" cy="0.18" r="0.50">
+      <stop offset="0%" stop-color="#6d5dfc" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#f7f9fc" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="hl-orb3" cx="0.50" cy="0.96" r="0.46">
+      <stop offset="0%" stop-color="#22a055" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#f7f9fc" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hl-border" x1="0" y1="0" x2="1200" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" stop-opacity="0.11"/>
+      <stop offset="50%" stop-color="#0071e3" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0.09"/>
+    </linearGradient>
+    <linearGradient id="hl-sq-bg" x1="0" y1="0" x2="104" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e2636"/>
+      <stop offset="100%" stop-color="#0b0f17"/>
+    </linearGradient>
+    <linearGradient id="hl-mark" x1="0" y1="2" x2="0" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#dde8f7"/>
+    </linearGradient>
+    <pattern id="hl-grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#0f172a" stroke-opacity="0.04" stroke-width="1"/>
+    </pattern>
+    <filter id="hl-shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#0f172a" flood-opacity="0.18"/>
+    </filter>
+    <filter id="hl-card-sh" x="-10%" y="-15%" width="120%" height="145%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.05"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#hl-clip)">
+    <rect width="1200" height="390" fill="url(#hl-bg)"/>
+    <rect width="1200" height="390" fill="url(#hl-grid)"/>
+    <rect width="1200" height="390" fill="url(#hl-orb1)"/>
+    <rect width="1200" height="390" fill="url(#hl-orb2)"/>
+    <rect width="1200" height="390" fill="url(#hl-orb3)"/>
+    <ellipse cx="600" cy="-120" rx="680" ry="260" fill="#ffffff" fill-opacity="0.55"/>
+
+    <!-- Corner micro metadata -->
+    <g font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" fill="#5b6b82" letter-spacing="1.2">
+      <circle cx="42" cy="34" r="3.5" fill="#16a34a"/>
+      <text x="54" y="38">NATIVE WIN32 · ZERO TELEMETRY</text>
+      <text x="1158" y="38" text-anchor="end">WINDOWS 11 x64 · TAURI v2 / RUST</text>
+    </g>
+
+    <!-- Center Hero Lockup -->
+    <g transform="translate(362 66)">
+      <g filter="url(#hl-shadow)">
+        <rect x="0" y="0" width="104" height="104" rx="26" fill="url(#hl-sq-bg)"/>
+        <path d="M 26 2 H 78 C 91 2 102 13 102 26 V 45 C 80 54 44 56 2 45 V 26 C 2 13 13 2 26 2 Z" fill="#ffffff" fill-opacity="0.08"/>
+        <rect x="0.75" y="0.75" width="102.5" height="102.5" rx="25.25" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1.5"/>
+        <g transform="translate(20 20) scale(2)">
+          <rect x="5.6" y="3.6" width="9.8" height="9.8" rx="0.6" fill="url(#hl-mark)"/>
+          <rect x="16.6" y="3.6" width="9.8" height="9.8" rx="0.6" fill="url(#hl-mark)"/>
+          <rect x="5.6" y="14.6" width="9.8" height="9.8" rx="0.6" fill="url(#hl-mark)"/>
+          <path fill="url(#hl-mark)" fill-rule="evenodd" d="M 17.2 14.6 H 25.8 A 0.6 0.6 0 0 1 26.4 15.2 V 23.8 A 0.6 0.6 0 0 1 25.8 24.4 H 17.2 A 0.6 0.6 0 0 1 16.6 23.8 V 15.2 A 0.6 0.6 0 0 1 17.2 14.6 Z M 19.85 17.7 H 23.25 A 1.75 1.75 0 0 1 23.25 21.2 H 19.85 A 1.75 1.75 0 0 1 19.85 17.7 Z M 23.25 18.23 A 1.22 1.22 0 1 0 23.25 20.67 A 1.22 1.22 0 1 0 23.25 18.23 Z"/>
+          <rect x="2.6" y="26.5" width="26.8" height="2.3" rx="0.5" fill="url(#hl-mark)"/>
+        </g>
+      </g>
+
+      <text x="132" y="61" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="58" font-weight="700" letter-spacing="8" fill="#0f172a">WINDECK</text>
+      <g transform="translate(134 73)">
+        <rect x="0" y="0" width="74" height="22" rx="11" fill="#0071e3" fill-opacity="0.10" stroke="#0071e3" stroke-opacity="0.32" stroke-width="1"/>
+        <text x="37" y="15" text-anchor="middle" font-family="'Cascadia Code', Consolas, monospace" font-size="11.5" font-weight="600" fill="#005ec4">v0.1.10</text>
+        <text x="86" y="15" font-family="'Segoe UI', -apple-system, sans-serif" font-size="12.5" font-weight="600" letter-spacing="2.4" fill="#475569">LIQUID GLASS EDITION</text>
+      </g>
+    </g>
+
+    <!-- Tagline -->
+    <text x="600" y="216" text-anchor="middle" font-family="'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#0f172a" letter-spacing="0.8">
+      Windows 11 一体化本地系统控制中心
+    </text>
+    <text x="600" y="246" text-anchor="middle" font-family="'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif" font-size="14" fill="#475569" letter-spacing="0.5">
+      原生 Win32 / COM / NT 热路径 · 液态玻璃透底 · CPU / 内存 / 双通道 IP 实时守护 · SQLite WAL 全量可回滚审计
+    </text>
+
+    <!-- 4 Frosted Telemetry Capsules -->
+    <g transform="translate(84 282)" filter="url(#hl-card-sh)">
+      <rect x="0" y="0" width="242" height="68" rx="15" fill="#ffffff" fill-opacity="0.78" stroke="#0f172a" stroke-opacity="0.09" stroke-width="1"/>
+      <text x="20" y="30" font-family="'Cascadia Code', Consolas, monospace" font-size="20" font-weight="700" fill="#0071e3">~0.95 MB</text>
+      <text x="20" y="51" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" fill="#475569">纯 Rust 托盘常驻 · 关窗销毁 WebView2</text>
+
+      <rect x="264" y="0" width="242" height="68" rx="15" fill="#ffffff" fill-opacity="0.78" stroke="#0f172a" stroke-opacity="0.09" stroke-width="1"/>
+      <text x="284" y="30" font-family="'Cascadia Code', Consolas, monospace" font-size="20" font-weight="700" fill="#15803d">-99.6%</text>
+      <text x="284" y="51" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" fill="#475569">体检子进程内存 · 零 PowerShell</text>
+
+      <rect x="528" y="0" width="242" height="68" rx="15" fill="#ffffff" fill-opacity="0.78" stroke="#0f172a" stroke-opacity="0.09" stroke-width="1"/>
+      <text x="548" y="30" font-family="'Cascadia Code', Consolas, monospace" font-size="20" font-weight="700" fill="#c25e00">ProBalance</text>
+      <text x="548" y="51" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" fill="#475569">智能 CPU 防卡顿 · 自动降权留核</text>
+
+      <rect x="792" y="0" width="242" height="68" rx="15" fill="#ffffff" fill-opacity="0.78" stroke="#0f172a" stroke-opacity="0.09" stroke-width="1"/>
+      <text x="812" y="30" font-family="'Cascadia Code', Consolas, monospace" font-size="20" font-weight="700" fill="#5b46e8">14 · 65+</text>
+      <text x="812" y="51" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" fill="#475569">懒加载模块 · 89 项可撤销白名单动作</text>
+    </g>
+  </g>
+
+  <rect x="2" y="2" width="1196" height="386" rx="26" stroke="url(#hl-border)" stroke-width="1.5"/>
+</svg>

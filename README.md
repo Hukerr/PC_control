@@ -1,102 +1,272 @@
-# WinDeck — Windows 11 轻量级系统控制中心
+<div align="center">
 
-将分散在 Windows 11 设置、旧版控制面板、注册表、任务管理器、计划任务、服务管理器、设备管理器与命令行中的常用系统控制与维护工具，聚合到一个统一、轻量、安全、可审计回滚的本地桌面应用中。
+<a href="https://github.com/Hukerr/windeck/releases/latest">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.svg" />
+    <img src="./docs/assets/hero-dark.svg" alt="WinDeck — The Native Command Deck for Windows 11" width="100%" />
+  </picture>
+</a>
 
-全页面内置 **「简单模式（默认，大白话说明 + 隐藏 GUID/注册表/底层参数）| 专业模式」** 双视图切换。
+<br /><br />
 
-## 核心亮点
+<p>
+  <a href="https://github.com/Hukerr/windeck/releases/latest"><img src="https://img.shields.io/github/v/release/Hukerr/windeck?style=flat-square&label=RELEASE&color=0071e3&labelColor=0f1624" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/PLATFORM-WINDOWS%2011%20x64-16a34a?style=flat-square&labelColor=0f1624" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/TAURI%20v2-RUST%201.93-d97706?style=flat-square&labelColor=0f1624" alt="Tauri v2 + Rust" />
+  <img src="https://img.shields.io/badge/UI-SVELTE%205%20%C2%B7%20TS-6d5dfc?style=flat-square&labelColor=0f1624" alt="Svelte 5 + TypeScript" />
+  <img src="https://img.shields.io/badge/TRAY-~0.95%20MB%20WS-0ea5e9?style=flat-square&labelColor=0f1624" alt="Tray ~0.95 MB" />
+  <img src="https://img.shields.io/badge/TESTS-88%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="88 Unit Tests Passed" />
+  <a href="https://github.com/Hukerr/windeck/releases"><img src="https://img.shields.io/github/downloads/Hukerr/windeck/total?style=flat-square&label=DOWNLOADS&color=475569&labelColor=0f1624" alt="Total Downloads" /></a>
+</p>
 
-- **极低常驻占用**：关闭主窗口默认**彻底销毁 WebView2**，并自动回收 SQLite 页缓存与进程工作集；纯 Rust 托盘常驻约 **0.95 MB 物理工作集（`WorkingSet`）/ 2.41 MB 私有提交内存**、`0` 子进程、`0` 后台空转轮询。
-- **原生 Win32 热路径**：活跃网卡摘要（`GetIfTable2` + `GetIpAddrTable`）、电源方案名（`PowerGetActiveScheme`）、进程表（`ToolHelp32`）、服务枚举（SCM `EnumServicesStatusExW`）、多屏拓扑与屏幕标识浮层（CCD `QueryDisplayConfig` / `SetDisplayConfig` + 分层 GDI 窗口）、WASAPI 音频与 DDC/CI 亮度调节均直接走原生 Win32 API，高频查询多线程并行。
-- **安全与可回滚**：
-  - 零监听端口（`lan_api_enabled` 强制关闭），所有外网请求（公网 IP、宽带测速、NTP、WinGet、DISM 修复）**仅在用户手动点击时触发**。
-  - 严格白名单架构（88 项 `ActionHandler`、39 项 `ElevatedCommand`、71 个 IPC 命令），**禁止任意 Shell / PowerShell / SSRF 透传**。
-  - 每次变更走统一 `read -> diff -> snapshot(SQLite WAL) -> apply -> audit` 管线，支持一键回滚。
-  - 按需 UAC 提权通过无头 `--elevated-worker` + 受 SDDL / 父 PID / 一次性焚毁令牌 / 常量时间校验保护的本地命名管道执行（支持 60–1800 秒滑动授权窗或严格单次授权）。
-  - 核心系统服务、关键进程、微软官方证书、系统核心 UWP、活动驱动、聊天记录 / AI 模型权重 / `.vhdx` 虚拟磁盘均有只读或硬锁保护。
-- **流畅现代 UI**：路由级动态 `import()` 按需拆分（主入口 JS `145 kB` / gzip `51.6 kB`）+ 侧栏悬停预取、有界 LRU + 并发去重快照缓存、深/浅双色 Fluent 质感主题、骨架屏与 GPU 合成微动效。
+<p>
+  <strong>
+    <a href="#下载与快速上手">立即下载</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#核心特性">核心特性</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#实测性能">实测性能</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#功能矩阵">功能矩阵</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#安全架构与边界">安全架构</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#从源码构建">从源码构建</a>
+  </strong>
+</p>
 
-## 功能模块（A–M + 设置，共 14 路由）
+</div>
 
-- **总览与场景模式（I）**：本机实时状态、我的常用收藏、最近访问、一键场景方案（日常办公 / 游戏全力 / 远程无人值守 / 夜间挂机下载）、**一键综合体检**（无焦虑跑分）、快捷宽带测速入口。
-- **开机自启动（A）**：聚合注册表 / 启动文件夹 / 计划任务 / UWP 7 大来源，`StartupApproved` 同步、延迟/管理员自启、中文说明与建议标签、快照回滚。
-- **电源、睡眠与效率模式（B）**：电源方案切换与卓越性能解锁、AC 超时/休眠/快速启动/唤醒设备防误触、`powercfg` 诊断、Win11 后台进程 **EcoQoS** 效率模式节流。
-- **定时任务与网络唤醒（C）**：定时关机/重启/睡眠/休眠/熄屏/S3-S4 定时唤醒、倒计时顺延、一键进 BIOS/恢复环境、WOL 就绪体检、NTP 时间同步与测速修复。
-- **服务与计划任务（D）**：第三方/微软服务隔离管理（原生 SCM 枚举 + 核心服务保护）、预过滤计划任务管理。
-- **网络、测速与远程连接（E）**：网卡/DNS/代理/Hosts 分组编辑、端口占用与进程查杀、RDP/防火墙快捷规则、WOL 唤醒、已存 Wi-Fi 密码查看、DNS 测速、公网 IP、实时流量、网络一键修复，以及 **Opt-In 4 路并发 HTTPS 一键宽带测速**（白名单预设节点 + 穿透 TUN 代理识别底层网线/Wi-Fi 与代理徽章）。
-- **显示与音频（F）**：
-  - **等比例 2D 多屏分布图 + 原生「标识」浮层**（全部屏幕左下角 / 单屏中央大号编号 + EDID 型号 + 同型号接口自动区分）；
-  - **多屏布局存档 · 一键切换**（基于 Windows CCD 硬件路径精准开关屏、保留跨双显卡相对坐标 / 刷新率 / 硬件时序 / 旋转角度 / 复制组，支持一键存当前与**不闪屏勾选建档**、SVG 缩略图、**15 秒防黑屏自动还原**）；
-  - 单屏开关（记住原位置）、分辨率/刷新率/主屏切换、并行 DDC/CI 硬件亮度与对比度、夜间护眼模式、WASAPI 音频设备与单软件音量混音器、纯色坏点/漏光自检、键盘按键与无冲测试。
-- **软件、驱动与组件（K）**：已装软件列表、WinGet 搜索/更新/卸载/清单导出与迁移预览、DriverStore 驱动查看/旧驱动清理/**第三方驱动一键备份（`pnputil /export-driver`）**、Windows 可选功能与运行库检测、**Win11 预装 UWP 应用精简**（系统核心硬锁）。
-- **硬件、磁盘与清理（L）**：**完整硬件配置单**（含 64 位显存读取 + TXT/Markdown 导出）、硬盘 SMART 健康度与 SSD TRIM、磁盘空间分析、应用/国产软件/AI 缓存并行清理（聊天记录/Ollama/LM Studio/WSL `.vhdx` 严格只读保护）、按需内存与 Standby 列表优化。
-- **实用工具箱（M）**：文件占用解锁（Restart Manager）、窗口置顶/透明度/尺寸管理、外部绿色工具注册与快捷启动、桌面 `--open` 深链快捷方式生成、配置 JSON 备份与导入。
-- **系统偏好、修复与 WSL2（H）**：环境变量全量管理、`PATH` 去重、右键菜单管理、Explorer/外观/游戏性能调优（HAGS、MPO、游戏模式、VBS/HVCI 只读检测）、存储清理、`.wslconfig` 原子读写与 WSL 关闭、**系统健康与修复**（DISM / SFC UTF-16LE 中文解码 / WinSxS / 图标缓存重建 / Windows Update 重置）。
-- **安全、隐私与更新策略（G）**：UAC 级别、Windows Update 暂停与策略、Defender 排除项管理、锁屏策略、Win11 AI/广告/遥测隐私开关、不可信证书拦截管理。
-- **审计回滚与崩溃日志（J）**：全量操作审计日志与快照一键回滚、系统还原点创建、**BSOD 蓝屏 Minidump 与事件日志分析**（含中文停机码词典）。
-- **设置**：外观主题（跟随系统/浅色/深色）、全局简单/专业模式、托盘销毁 WebView2 策略、按需 UAC 授权模式与时长、配置导出导入。
+<br />
 
-## 技术栈
+> **把秩序还给 Windows 11。**  
+> 将分散在「设置、旧版控制面板、注册表、任务管理器、服务、计划任务、设备管理器与命令行」中的高频控制与维护能力，收束进一块 **原生 Win32 驱动、液态玻璃质感、极低托盘占用、全量可审计回滚** 的本地控制台。
 
-- **桌面壳 & 后端**：Tauri v2 (`Rust`, Edition 2021) + 系统内置 WebView2 + `windows = "0.58"`（原生 Win32 API）
-- **前端**：Svelte 5 (`Runes`) + TypeScript + Vite 8 + Tailwind CSS v4 + `lucide-svelte`
-- **本地存储**：嵌入式 SQLite（`rusqlite = "0.32"` bundled，WAL 模式，位于 `%LOCALAPPDATA%\WinDeck\windeck.db`（首次启动自动无损迁移旧版 `%LOCALAPPDATA%\PCControl\pc_control.db`））
+---
 
-## 常用命令
+## 核心特性
 
-```bash
-# 安装前端依赖
-pnpm install
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🪟 液态玻璃 & 双模式体验</h3>
+      <p>原生 Windows 11 DWM <code>Acrylic / Mica</code> 透底渲染，提供深色 / 浅色 / 跟随系统与 3 套暗色氛围调性（<code>Dusk</code> · <code>Titanium</code> · <code>Warm</code>），并保留 <strong>Cowboy Bebop</strong> Hi-Fi 主题。全站一键切换 <strong>简单模式（大白话，隐藏 GUID/注册表）</strong> 与 <strong>专业模式</strong>。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚡ 智能 CPU 防卡顿守护（ProBalance）</h3>
+      <p>纯 Rust 后台常驻（低载时仅做微秒级 <code>GetSystemTimes</code> 采样）。按<strong>进程名分组</strong>精准拦截 <code>24× rustc.exe</code> 等高并发编译集群，自动降权并<strong>预留前 N 个高速核心</strong>给桌面与鼠标；退出或回落自动全量还原（含 <code>create_time</code> 防 PID 复用校验）。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🔍 一键卡顿真凶诊断</h3>
+      <p>单次系统调用 <code>NtQuerySystemInformation(5)</code> 透视全系统进程，<strong>免 PowerShell、免提权</strong>即可直接读取受 PPL 保护的 <code>MsMpEng.exe</code> 与 <code>Memory Compression</code> 压缩内存；支持 CPU / 提交内存 / 物理内存 / 磁盘 I/O 四维分组排行与常见鼠标钩子进程提示。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🧠 连续内存守护 & 原生悬浮球</h3>
+      <p>实时 SVG 内存曲线、防抖 + 冷却阈值自动释放、高提交/低阈值防换页提醒。内置<strong>纯 Rust Win32 分层毛玻璃桌面悬浮球</strong>，支持 <code>PER_MONITOR_AWARE_V2</code> 跨屏 4K 自适应缩放，关闭主窗口后仍可轻量常驻桌面。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🌐 双通道隔离公网 IP 监控</h3>
+      <p>国内直连（CN）与海外/代理出口（Global）严格分通道探测、<strong>零跨区回退</strong>；原生 Win32 <code>GetIfTable2</code> 优先识别物理有线 / Wi-Fi 网卡并标注 <code>TUN</code> 覆盖层徽章。另内置 4 路并发 HTTPS 一键宽带测速。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🖥️ CCD 多屏拓扑 & 15s 防黑屏</h3>
+      <p>等比例 2D 多屏分布图 + 原生 Win32 大号屏幕标识浮层；基于硬件路径精准保存/切换多屏布局（支持不闪屏勾选建档、跨双显卡相对坐标、<strong>15 秒防黑屏自动还原</strong>），外加并行 DDC/CI 硬件亮度与 WASAPI 单应用混音。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🩺 零 PowerShell 体检 & 跨页任务中心</h3>
+      <p>综合体检 5 路 <code>powershell.exe</code> 全面迁移至原生 Win32/COM（<code>wevtapi</code> · <code>ITaskService</code> · <code>IWbemLocator</code> · <code>IOCTL</code> · <code>FindFirstFileExW</code>），支持单飞去重、流式步骤耗时与 45s 预热快照；8 类长任务切页或进托盘不中断。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🛡️ 轻量驻留 & 应用内安全更新</h3>
+      <p>关闭窗口默认<strong>彻底销毁 WebView2</strong> 并回收 SQLite 页缓存与工作集，托盘常驻仅 <code>~0.95 MB</code> 工作集。内置更新器采用固定 WinHTTP 白名单 + 常量时间 SHA-256 + PE <code>MZ</code> 校验，便携版一键无缝替换重启。</p>
+    </td>
+  </tr>
+</table>
 
-# 启动桌面端热重载开发模式
-pnpm tauri dev
+---
 
-# 前端类型检查与构建
-pnpm check
-pnpm build
+## 实测性能
 
-# Rust 单元测试
-cargo test --manifest-path src-tauri/Cargo.toml
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/benchmark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/benchmark-light.svg" />
+    <img src="./docs/assets/benchmark-dark.svg" alt="WinDeck Native Win32/COM Measured Benchmark" width="100%" />
+  </picture>
+</div>
 
-# 仅构建 Release 单文件可执行程序（不打 NSIS 安装包）
-pnpm tauri build --no-bundle
+<details>
+<summary><strong>查看分项实测明细（Win11 Pro 26300 · Core Ultra 9 285K）</strong></summary>
 
-# 构建 Release 与 NSIS 安装包
-pnpm tauri build
+| 指标 | 旧版 PowerShell 并发 | WinDeck 原生 Win32 / COM | 变化幅度 |
+| --- | ---: | ---: | ---: |
+| 体检并发子进程数 | `6`（5× `powershell.exe` + `pnputil`） | **`1`**（仅 `pnputil.exe`） | `-83.3%` |
+| 子进程峰值工作集 (`WorkingSet`) | `364.8 MB` | **`5.4 MB`** | **`-98.5%`** |
+| 子进程峰值私有内存 (`PrivateRAM`) | `306.4 MB` | **`1.2 MB`** | **`-99.6%`** |
+| 含宿主进程总峰值内存 | `364.8 MB WS / 306.4 MB Priv` | **`27.3 MB WS / 6.3 MB Priv`** | **`-92.5% / -97.9%`** |
+| 前 5 项非缓存体检耗时 | `2,519 ms` | **`223 ms`** | **`~11.3×`** |
+| 完整 6 项热缓存体检耗时 | — | **`282–293 ms`** | 还原点 `0ms` · 磁盘 `1ms` · 驱动 `75ms` · 崩溃 `75ms` |
+| 活跃驱动注册表枚举校验 | `44` 项 (`1,625–1,986 ms`) | **`45` 项 (`~1–2 ms`)** | `OnlyWmi(0)` 零漏判，更保守 |
+| 关闭窗口后纯 Rust 托盘常驻 | — | **`~0.95 MB WS / ~2.46 MB Priv`** | 零子进程 · 默认 `0 Hz` 轮询 |
 
-# 启动时直接进入纯托盘（不创建 WebView2 窗口）
+> 注：以上基于 Debug 未优化构建实测；冷 NTFS 页面缓存下的首次全量应用缓存遍历受物理磁盘 I/O 制约（约 `5.2–6.8 s`），前 5 项仍会在 `0–263 ms` 内流式呈现。
+
+</details>
+
+---
+
+## 功能矩阵
+
+全应用划分为 **14 个按需懒加载路由（A–M + 设置）、65+ 真实可用子功能**，按 `Ctrl + K` 可随时全局模糊搜索直达。
+
+| 分组 | 模块 | 代号 | 核心能力摘要 |
+| --- | --- | :---: | --- |
+| **核心控制** | **总览与场景** | `I` | 12 列 Bento 实时仪表盘、4 大守护快捷开关（IP / 内存 / CPU / 悬浮球）、场景方案一键切换、一键综合体检、常用收藏 |
+| | **开机自启动** | `A` | 7 大来源聚合（注册表 / 启动目录 / 计划任务 / MSIX & UWP）、`StartupApproved` 同步、软禁用回滚、延迟/管理员自启 |
+| | **电源与休眠唤醒** | `B` | 电源方案与卓越性能解锁、AC 超时 / 休眠 / 快速启动、单设备唤醒防误触、临时防休眠（咖啡因）、Win11 **EcoQoS** 效率模式 |
+| | **定时开关机与唤醒** | `C` | 倒计时电源动作、一键直进 UEFI BIOS、周期托管任务（进程白名单顺延）、S3/S4 定时唤醒、**NTP 校时与延迟探测** |
+| **系统管理** | **服务与计划任务** | `D` | 原生 SCM 服务枚举、微软核心服务硬锁隔离、启动类型切换快照回滚、第三方驻留更新任务集中管理 |
+| | **网络与远程连接** | `E` | **双通道 IP 变更监控**、**4 路并发一键宽带测速**、DNS 测速与切换、Hosts 分组、Wi-Fi 密码查看、实时流量/端口查杀、RDP & WOL |
+| | **显示、声音与自检** | `F` | 2D 多屏分布图、原生屏幕标识浮层、**CCD 多屏布局存档（15s 防黑屏）**、DDC/CI 硬件亮度、WASAPI 应用混音、坏点/键盘测试 |
+| | **软件、驱动与组件** | `K` | WinGet 批量升级 / 搜索安装 / JSON 装机迁移、**Win11 预装 UWP 分级精简**、DriverStore 旧驱动清理与一键备份、运行库检测 |
+| **进阶调优** | **硬件、磁盘与清理** | `L` | **CPU 防卡顿守护 & 卡顿真凶诊断**、**Cargo 并发核数**、**连续内存守护**、免管理员 NVMe SMART IOCTL & TRIM、大文件分析、缓存清理 |
+| | **实用工具箱** | `M` | 文件占用解锁（File Locksmith / Restart Manager）、窗口置顶/透明/无边框/穿透、外部绿色工具收录、桌面深链快捷方式 |
+| | **系统偏好与修复** | `H` | **DISM / SFC / WinSxS 一键修复**、图标缓存与更新重置、全量环境变量 & PATH 去重、右键菜单软禁用、HAGS/MPO/WSL2 `.wslconfig` |
+| | **安全与更新策略** | `G` | UAC 等级、暂停更新与防重启、**Defender 编译白名单（一键发现开发目录）**、AI / Copilot / Recall / 广告去噪、流氓证书拦截 |
+| **安全底座** | **审计、回滚与蓝屏** | `J` | SQLite WAL 全量操作审计与**一键回滚**、系统还原点创建、**BSOD Minidump 与事件日志中文停机码解读** |
+| | **软件设置** | `⚙` | Liquid Glass / Bebop 主题与透底材质、关窗销毁 WebView2 策略、UAC 短时授权窗（60–1800s）、应用内安全更新、配置备份导入 |
+
+---
+
+## 安全架构与边界
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
+    <img src="./docs/assets/architecture-dark.svg" alt="WinDeck 4-Layer Security and Rollback Architecture" width="100%" />
+  </picture>
+</div>
+
+<br />
+
+- **零监听端口 & 零静默外联**：无内嵌后台 HTTP 监听；`auto_check_updates` 与 `ip_guard` 默认关闭，所有外网动作（公网 IP、测速、NTP、更新检查）严格 Opt-In，固定 HTTPS-443 域名白名单防 SSRF。
+- **零任意 Shell 透传**：全部变更经由 `100` 个强类型 IPC、`89` 个 `ActionHandler`、`39` 个 `ElevatedCommand` 白名单分发，按 `read → diff → snapshot → apply → audit` 管线落盘 SQLite WAL。
+- **按需 UAC 短时提权通道**：无头 `--elevated-worker` + 受 SDDL / 父 PID 校验 / 一次性焚毁令牌 / 常量时间比较（`subtle`）保护的本地命名管道，后台守护线程**绝不静默弹出 UAC**。
+- **多层只读与硬锁保护**：关键内核进程、微软核心服务、活动驱动、系统核心 UWP、微信/QQ 聊天记录、Ollama / LM Studio 模型权重、WSL `.vhdx` 虚拟磁盘、整盘根目录 Defender 排除均设防误删硬锁。
+
+<details>
+<summary><strong>克制清单 — WinDeck 明确不做的事</strong></summary>
+
+- ❌ 不集成存在内核漏洞风险的 `WinRing0` 驱动
+- ❌ 不做“自动清理注册表垃圾”与制造焦虑的虚假体检跑分
+- ❌ 不注入 Explorer 外壳 Hook、不捆绑推广或遥测埋点
+- ❌ 不堆砌与系统控制无关的本地 AI 游乐场、音视频转码、FPS 浮层、云端跑分、虚拟局域网、硬件伪造或 ISO 制作器
+
+</details>
+
+---
+
+## 下载与快速上手
+
+前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.10`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
+
+| 分发包 | 说明 | 体积 (`v0.1.10`) | 推荐人群 |
+| --- | --- | ---: | --- |
+| **`WinDeck-0.1.10-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `8.53 MB` | 首次安装 / 常规桌面用户 |
+| **`WinDeck-0.1.10-x64-portable.exe`** | 单文件便携版（支持应用内 SHA-256 校验自更新） | `14.96 MB` | 便携绿软 / 固定任务栏用户 |
+| **`SHA256SUMS.txt`** | 上述构建产物的 SHA-256 校验清单 | `193 B` | 完整性校验 |
+
+### 命令行快捷启动与深链
+
+```powershell
+# 启动后直接驻留纯 Rust 托盘（不创建 WebView2 窗口）
 windeck.exe --minimized
 
-# 深链直达指定模块/子页（如显示页或宽带测速）
-windeck.exe --open display
-windeck.exe --open network:speed
+# 深链直达任意模块或子标签（支持在「实用工具箱」一键生成桌面快捷方式）
+windeck.exe --open hardware:cpu      # 直达 CPU 防卡顿与卡顿诊断
+windeck.exe --open hardware:memory   # 直达连续内存守护
+windeck.exe --open display           # 直达多屏布局存档
+windeck.exe --open network:speed     # 直达一键宽带测速
+windeck.exe --open security:defender # 直达 Defender 编译白名单
 ```
 
-## 目录结构
+> 数据目录位于 `%LOCALAPPDATA%\WinDeck\windeck.db`（SQLite WAL 模式；首次启动自动无损兼容迁移旧版 `%LOCALAPPDATA%\PCControl\pc_control.db`）。
+
+---
+
+## 从源码构建
+
+**环境要求**：Windows 11 x64 · Node.js 20+ & `pnpm` · Rust `1.82+`（MSVC 工具链，当前使用 `1.93.1`）· WebView2 Runtime（Win11 自带）
+
+```bash
+# 1. 安装前端依赖
+pnpm install
+
+# 2. 启动热重载桌面开发模式
+pnpm tauri dev
+
+# 3. 质量门禁（类型检查 + 前端构建 + 88 项 Rust 单元测试）
+pnpm check
+pnpm build
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# 4. 打包 Release 单文件可执行程序 / NSIS 安装包
+pnpm tauri build --no-bundle
+pnpm tauri build --bundles nsis
+```
+
+> 💡 **多核开发小贴士**：可在 `%USERPROFILE%\.cargo\config.toml`（或在 WinDeck 的 `CPU 防卡顿` 页一键配置）设置 `[build] jobs = <核心数-4>`，编译期间预留核心给桌面与鼠标。
+
+<details>
+<summary><strong>技术栈与项目目录总览</strong></summary>
+
+- **桌面壳 & 原生后端**：Tauri v2 · Rust (Edition 2021) · `windows = "0.58"` · `rusqlite = "0.32"` (bundled WAL) · `parking_lot` · `subtle`
+- **前端界面**：Svelte 5 (`Runes`) · TypeScript `5.8` · Vite 8 · Tailwind CSS v4 · `lucide-svelte`
 
 ```text
-src/                          # Svelte 5 前端
-  App.svelte                  # 懒加载路由壳层 + GPU 过渡动效 + Ctrl+K 监听
-  app.css                     # 深/浅 Fluent 质感色板、阴影、滚动条与微动效
-  components/                 # Sidebar / Topbar / CommandPalette / ToastHost / ModeToggle / SkeletonPanel
-    panels/                   # 各模块拆分面板（2D 屏幕分布图、布局存档、测速、体检、修复、崩溃日志等）
-  lib/                        # types.ts / api.ts / cache.ts / routes.ts / catalog.ts / format.ts / stores/
-  views/                      # 14 个按需代码拆分的主视图
+src/                              # Svelte 5 前端（按路由动态 import() 拆分）
+├── App.svelte                    # 懒加载壳层、顶部跨页实时任务条、Ctrl+K 监听
+├── app.css                       # Liquid Glass (Dark/Light/3 暗色调) & Cowboy Bebop 样式系统
+├── components/                   # WinDeckLogo / Topbar / Sidebar / CommandPalette / ToastHost
+│   └── panels/                   # CpuGuard / MemoryMonitor / IpMonitor / FloatBall / HealthCheck / SpeedTest …
+├── lib/                          # types.ts / api.ts / cache.ts / catalog.ts / stores/{app,tasks}.svelte.ts
+└── views/                        # 14 个按需拆分主视图
 src-tauri/src/
-  main.rs                     # 最先拦截 `--elevated-worker`，无头模式不初始化 Tauri/WebView2
-  lib.rs                      # Tauri 启动入口、单实例深链转发、71 个 IPC 命令
-  tray.rs                     # 托盘菜单、精简 WebView2 参数、关窗销毁与工作集回收
-  core/                       # 零 `tauri::*` 依赖的纯 Rust 核心层
-    engine.rs                 # 统一 ActionEngine: read -> diff -> backup -> apply -> audit -> rollback
-    store.rs                  # SQLite WAL 存储与低内存 PRAGMA / shrink_memory
-    types.rs                  # 共享 DTO、RiskLevel、39 项 ElevatedCommand 白名单
-    win_util.rs               # 隐藏进程运行、OEM/UTF-8 解码、原子写盘、原生网卡/进程/注册表/内存回收
-    actions/                  # 88 项强类型白名单 Action 处理器注册表
-    display.rs / display_ccd.rs # CCD 多屏拓扑引擎、Win32 屏幕标识浮层、DDC/CI 与 WASAPI
-    startup.rs / power.rs / ecoqos.rs / schedule.rs / timesync.rs
-    services.rs / network.rs / network_extra.rs / speedtest.rs
-    software.rs / software_extra.rs / hardware.rs / specs.rs
-    tweaks.rs / tweaks_extra.rs / sys_repair.rs / security.rs / security_extra.rs
-    toolbox.rs / profiles.rs / system_info.rs
-  elevation/                  # 按需 UAC 提权通道（SDDL + 父 PID + 焚毁令牌 + 常量时间校验）
+├── main.rs                       # 最先拦截 --elevated-worker，无头模式零 WebView2 初始化
+├── lib.rs                        # Tauri 入口、单实例深链转发、100 个 IPC 命令与事件桥接
+├── tray.rs                       # 纯 Rust 托盘菜单、精简 WebView2 参数、关窗销毁与退出还原
+├── elevation/                    # 按需 UAC 提权通道（SDDL + 父 PID + 焚毁令牌 + 常量时间校验）
+└── core/                         # 零 tauri::* 依赖的纯 Rust 核心层
+    ├── engine.rs / store.rs      # 统一 ActionEngine 与 SQLite WAL 快照/审计存储
+    ├── actions/                  # 89 项白名单 ActionHandler 注册表
+    ├── cpu_guard.rs              # ProBalance CPU 防卡顿守护、NtQuerySystemInformation 诊断、Cargo 核数
+    ├── mem_guard.rs              # 连续内存守护（抗抖动 + 冷却 + 静默深度释放策略）
+    ├── ip_guard.rs               # 双通道隔离公网 IP 监控（零跨区回退 + GBK 解码）
+    ├── float_ball.rs             # 纯 Rust Win32 分层毛玻璃桌面悬浮球（PER_MONITOR_AWARE_V2）
+    ├── display_ccd.rs            # CCD 多屏拓扑引擎与 15s 防黑屏自动还原
+    ├── specs.rs                  # 单飞 HealthCheckRunner + 45s 预热快照 + WMI COM 还原点
+    └── hardware.rs / software.rs / startup.rs / power.rs / ecoqos.rs / sys_repair.rs / security.rs …
+docs/assets/                      # 深/浅色自适应 SVG Logo、Hero 横幅、性能图与架构图
 ```
+
+</details>
+
+---
+
+<div align="center">
+
+<br />
+
+<img src="./docs/assets/logo.svg" alt="WinDeck" width="42" height="42" />
+
+<p><sub><strong>WINDECK</strong> — Engineered with Rust, native Win32 &amp; restraint.<br />如果这个工具帮你的 Windows 11 更干净、更顺手，欢迎点一颗 ⭐ Star 支持。</sub></p>
+
+</div>

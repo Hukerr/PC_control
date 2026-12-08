@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="390" viewBox="0 0 1200 390" fill="none" role="img" aria-label="WinDeck — The Native Command Deck for Windows 11">
+  <defs>
+    <clipPath id="hd-clip">
+      <rect x="2" y="2" width="1196" height="386" rx="26"/>
+    </clipPath>
+    <linearGradient id="hd-bg" x1="0" y1="0" x2="1200" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b0f18"/>
+      <stop offset="50%" stop-color="#0e1422"/>
+      <stop offset="100%" stop-color="#090c14"/>
+    </linearGradient>
+    <radialGradient id="hd-orb1" cx="0.22" cy="0.12" r="0.58">
+      <stop offset="0%" stop-color="#3898ff" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#2563eb" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#0b0f18" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="hd-orb2" cx="0.82" cy="0.18" r="0.52">
+      <stop offset="0%" stop-color="#7c5cff" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#4f46e5" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0b0f18" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="hd-orb3" cx="0.52" cy="0.96" r="0.46">
+      <stop offset="0%" stop-color="#30d158" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0b0f18" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hd-border" x1="0" y1="0" x2="1200" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="32%" stop-color="#8cc4ff" stop-opacity="0.16"/>
+      <stop offset="70%" stop-color="#a78bfa" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="hd-topline" x1="160" y1="0" x2="1040" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="hd-sq-bg" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222b3e"/>
+      <stop offset="55%" stop-color="#131927"/>
+      <stop offset="100%" stop-color="#0a0e17"/>
+    </linearGradient>
+    <linearGradient id="hd-sq-rim" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.62"/>
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#60b0ff" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="hd-mark" x1="0" y1="2" x2="0" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cfe2fa"/>
+    </linearGradient>
+    <linearGradient id="hd-title" x1="0" y1="0" x2="0" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#c9d7ea"/>
+    </linearGradient>
+    <linearGradient id="hd-pill" x1="0" y1="0" x2="0" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.025"/>
+    </linearGradient>
+    <pattern id="hd-grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#ffffff" stroke-opacity="0.032" stroke-width="1"/>
+    </pattern>
+    <filter id="hd-shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.58"/>
+    </filter>
+    <filter id="hd-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#hd-clip)">
+    <rect width="1200" height="390" fill="url(#hd-bg)"/>
+    <rect width="1200" height="390" fill="url(#hd-grid)"/>
+    <rect width="1200" height="390" fill="url(#hd-orb1)"/>
+    <rect width="1200" height="390" fill="url(#hd-orb2)"/>
+    <rect width="1200" height="390" fill="url(#hd-orb3)"/>
+
+    <!-- Subtle decorative arc reflection -->
+    <ellipse cx="600" cy="-120" rx="680" ry="260" fill="#ffffff" fill-opacity="0.028"/>
+    <ellipse cx="600" cy="128" rx="220" ry="60" fill="#3898ff" fill-opacity="0.16" filter="url(#hd-glow)"/>
+
+    <!-- Top specular rim line -->
+    <rect x="160" y="2" width="880" height="1.5" fill="url(#hd-topline)"/>
+
+    <!-- Corner micro metadata -->
+    <g font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="11" fill="#8b9ab2" letter-spacing="1.2">
+      <circle cx="42" cy="34" r="3.5" fill="#30d158"/>
+      <text x="54" y="38">NATIVE WIN32 · ZERO TELEMETRY</text>
+      <text x="1158" y="38" text-anchor="end">WINDOWS 11 x64 · TAURI v2 / RUST</text>
+    </g>
+
+    <!-- Center Hero Lockup: Logo Squircle + WINDECK Wordmark -->
+    <g transform="translate(362 66)">
+      <!-- Squircle Icon -->
+      <g filter="url(#hd-shadow)">
+        <rect x="0" y="0" width="104" height="104" rx="26" fill="url(#hd-sq-bg)"/>
+        <path d="M 26 2 H 78 C 91 2 102 13 102 26 V 45 C 80 54 44 56 2 45 V 26 C 2 13 13 2 26 2 Z" fill="#ffffff" fill-opacity="0.075"/>
+        <rect x="0.75" y="0.75" width="102.5" height="102.5" rx="25.25" stroke="url(#hd-sq-rim)" stroke-width="1.5"/>
+        <!-- Exact User Logo Mark -->
+        <g transform="translate(20 20) scale(2)">
+          <rect x="5.6" y="3.6" width="9.8" height="9.8" rx="0.6" fill="url(#hd-mark)"/>
+          <rect x="16.6" y="3.6" width="9.8" height="9.8" rx="0.6" fill="url(#hd-mark)"/>
+          <rect x="5.6" y="14.6" width="9.8" height="9.8" rx="0.6" fill="url(#hd-mark)"/>
+          <path fill="url(#hd-mark)" fill-rule="evenodd" d="M 17.2 14.6 H 25.8 A 0.6 0.6 0 0 1 26.4 15.2 V 23.8 A 0.6 0.6 0 0 1 25.8 24.4 H 17.2 A 0.6 0.6 0 0 1 16.6 23.8 V 15.2 A 0.6 0.6 0 0 1 17.2 14.6 Z M 19.85 17.7 H 23.25 A 1.75 1.75 0 0 1 23.25 21.2 H 19.85 A 1.75 1.75 0 0 1 19.85 17.7 Z M 23.25 18.23 A 1.22 1.22 0 1 0 23.25 20.67 A 1.22 1.22 0 1 0 23.25 18.23 Z"/>
+          <rect x="2.6" y="26.5" width="26.8" height="2.3" rx="0.5" fill="url(#hd-mark)"/>
+        </g>
+      </g>
+
+      <!-- Wordmark -->
+      <text x="132" y="61" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="58" font-weight="700" letter-spacing="8" fill="url(#hd-title)">WINDECK</text>
+      <!-- Edition Pill + Eyebrow -->
+      <g transform="translate(134 73)">
+        <rect x="0" y="0" width="74" height="22" rx="11" fill="#3898ff" fill-opacity="0.16" stroke="#3898ff" stroke-opacity="0.45" stroke-width="1"/>
+        <text x="37" y="15" text-anchor="middle" font-family="'Cascadia Code', Consolas, monospace" font-size="11.5" font-weight="600" fill="#7ec0ff">v0.1.10</text>
+        <text x="86" y="15" font-family="'Segoe UI', -apple-system, sans-serif" font-size="12.5" font-weight="500" letter-spacing="2.4" fill="#9fb0c9">LIQUID GLASS EDITION</text>
+      </g>
+    </g>
+
+    <!-- Tagline -->
+    <text x="600" y="216" text-anchor="middle" font-family="'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#f1f5fb" letter-spacing="0.8">
+      Windows 11 一体化本地系统控制中心
+    </text>
+    <text x="600" y="246" text-anchor="middle" font-family="'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif" font-size="14" fill="#93a4be" letter-spacing="0.5">
+      原生 Win32 / COM / NT 热路径 · 液态玻璃透底 · CPU / 内存 / 双通道 IP 实时守护 · SQLite WAL 全量可回滚审计
+    </text>
+
+    <!-- 4 Frosted Telemetry Capsules -->
+    <g transform="translate(84 282)">
+      <!-- Card 1 -->
+      <rect x="0" y="0" width="242" height="68" rx="15" fill="url(#hd-pill)" stroke="#ffffff" stroke-opacity="0.13" stroke-width="1"/>
+      <text x="20" y="30" font-family="'Cascadia Code', Consolas, monospace" font-size="20" font-weight="700" fill="#64d2ff">~0.95 MB</text>
+      <text x="20" y="51" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" fill="#93a4be">纯 Rust 托盘常驻 · 关窗销毁 WebView2</text>
+
+      <!-- Card 2 -->
+      <rect x="264" y="0" width="242" height="68" rx="15" fill="url(#hd-pill)" stroke="#ffffff" stroke-opacity="0.13" stroke-width="1"/>
+      <text x="284" y="30" font-family="'Cascadia Code', Consolas, monospace" font-size="20" font-weight="700" fill="#30d158">-99.6%</text>
+      <text x="284" y="51" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" fill="#93a4be">体检子进程内存 · 零 PowerShell</text>
+
+      <!-- Card 3 -->
+      <rect x="528" y="0" width="242" height="68" rx="15" fill="url(#hd-pill)" stroke="#ffffff" stroke-opacity="0.13" stroke-width="1"/>
+      <text x="548" y="30" font-family="'Cascadia Code', Consolas, monospace" font-size="20" font-weight="700" fill="#ffb340">ProBalance</text>
+      <text x="548" y="51" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" fill="#93a4be">智能 CPU 防卡顿 · 自动降权留核</text>
+
+      <!-- Card 4 -->
+      <rect x="792" y="0" width="242" height="68" rx="15" fill="url(#hd-pill)" stroke="#ffffff" stroke-opacity="0.13" stroke-width="1"/>
+      <text x="812" y="30" font-family="'Cascadia Code', Consolas, monospace" font-size="20" font-weight="700" fill="#c4b5fd">14 · 65+</text>
+      <text x="812" y="51" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" fill="#93a4be">懒加载模块 · 89 项可撤销白名单动作</text>
+    </g>
+  </g>
+
+  <rect x="2" y="2" width="1196" height="386" rx="26" stroke="url(#hd-border)" stroke-width="1.5"/>
+</svg>
