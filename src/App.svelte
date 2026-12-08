@@ -49,7 +49,11 @@
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onSystemTheme = () => {
       if (appStore.settings.theme === 'system') {
-        appStore.applyTheme('system');
+        appStore.applyTheme(
+          'system',
+          appStore.settings.glassTint,
+          appStore.settings.windowBackdrop,
+        );
       }
     };
     mq.addEventListener('change', onSystemTheme);
@@ -70,21 +74,29 @@
   });
 </script>
 
-<div class="flex h-screen w-screen flex-col overflow-hidden bg-surface text-ink">
+<div class="wd-shell flex h-screen w-screen flex-col overflow-hidden text-ink">
   {#if isBebop}
     <div class="bebop-tricolor-strip" aria-hidden="true"></div>
   {/if}
 
-  <div class="flex min-h-0 flex-1 overflow-hidden">
+  <div
+    class="flex min-h-0 flex-1 overflow-hidden {isBebop
+      ? ''
+      : 'gap-2.5 p-2.5'}"
+  >
     <Sidebar />
 
-    <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+    <div
+      class="flex min-w-0 flex-1 flex-col overflow-hidden {isBebop
+        ? ''
+        : 'wd-main-glass rounded-[15px]'}"
+    >
       <Topbar />
 
       {#if !appStore.inTauri}
-        <div class="flex items-center gap-2 border-b border-warn/30 bg-warn/10 px-5 py-2 text-[12px] text-warn">
-          <TriangleAlert size={14} class="shrink-0" />
-          <span>当前处于普通浏览器预览模式（未连接 Tauri Rust 后端），请通过 <code class="font-mono">pnpm tauri dev</code> 或打包后的桌面端运行系统控制功能。</span>
+        <div class="flex items-center gap-2 border-b border-warn/25 bg-warn/10 px-5 py-1.5 text-[11.5px] text-warn">
+          <TriangleAlert size={13.5} class="shrink-0" />
+          <span>当前处于浏览器预览模式（未连接 Tauri Rust 后端），请通过 <code class="font-mono">pnpm tauri dev</code> 或打包后的桌面端运行系统控制功能。</span>
         </div>
       {/if}
 
@@ -100,9 +112,12 @@
         </div>
       {/if}
 
-      <main bind:this={mainEl} class="app-canvas flex-1 overflow-y-auto {isBebop ? 'px-5 py-4' : 'px-6 py-5'}">
+      <main
+        bind:this={mainEl}
+        class="app-canvas flex-1 overflow-y-auto {isBebop ? 'px-5 py-4' : 'px-6 py-5'}"
+      >
         {#if loadError}
-          <div class="mx-auto max-w-xl rounded-xl border border-danger/40 bg-panel p-6 text-center space-y-2">
+          <div class="mx-auto max-w-xl rounded-2xl border border-danger/40 bg-panel p-6 text-center space-y-2">
             <div class="text-[14px] font-semibold text-danger">模块加载失败</div>
             <div class="text-[12px] text-ink-subtle font-mono">{loadError}</div>
           </div>

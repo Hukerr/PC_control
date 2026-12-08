@@ -23,6 +23,7 @@
     X,
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
+  import WinDeckLogo from '../components/WinDeckLogo.svelte';
   import FloatBallCard from '../components/panels/FloatBallCard.svelte';
   import { api, formatApiError } from '../lib/api';
   import { formatBytes, formatCountdown } from '../lib/format';
@@ -30,8 +31,10 @@
   import type {
     AppSettings,
     ElevationMode,
+    GlassTint,
     ReleaseAssetInfo,
     UpdateDownloadStatus,
+    WindowBackdrop,
   } from '../lib/types';
 
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
@@ -52,7 +55,7 @@
   let lastNotifiedPhase = '';
 
   let currentVersion = $derived(
-    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.7',
+    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.8',
   );
   let installMode = $derived(
     appStore.lastUpdateCheck?.installMode ?? appStore.overview?.appInstallMode ?? 'portable',
@@ -375,6 +378,7 @@
       <div class="space-y-1">
         <div class="flex flex-wrap items-center gap-2">
           <ArrowUpCircle size={16} class="text-accent" />
+          <WinDeckLogo size={14} variant="badge" />
           <h3 class="text-[14.5px] font-semibold text-ink">版本与一键更新</h3>
           <span class="rounded-full bg-surface px-2 py-0.5 font-mono text-[11px] font-medium text-ink ring-1 ring-border">
             v{currentVersion}
@@ -801,9 +805,9 @@
     </div>
     <div class="grid grid-cols-2 gap-2.5 border-t border-border pt-4 lg:grid-cols-4">
       {#each [
-        { id: 'system', label: '跟随系统', desc: '自动匹配 Win11 深浅色', swatches: ['#e9eef5', '#0067c0', '#151b24'] },
-        { id: 'light', label: '浅色模式', desc: '白天明亮清爽', swatches: ['#f2f5fa', '#ffffff', '#0067c0'] },
-        { id: 'dark', label: '深色模式', desc: '夜间柔和护眼', swatches: ['#0c1016', '#151b24', '#38bdf8'] },
+        { id: 'system', label: '跟随系统', desc: '自动匹配 Win11 深浅液态玻璃', swatches: ['#dce6f2', '#3898ff', '#121622'] },
+        { id: 'light', label: '浅色液态玻璃', desc: '通透霜白 · 悬浮毛玻璃', swatches: ['#e5ebf3', '#ffffff', '#0071e3'] },
+        { id: 'dark', label: '暗色液态玻璃', desc: '深邃护眼 · 可选三色底光', swatches: ['#0d121d', '#1d2230', '#3898ff'] },
         { id: 'bebop', label: '星际牛仔', desc: '黑胶 Hi-Fi 暗房 · 三原色跳切', swatches: ['#0e0f12', '#f2c12e', '#1a9e96', '#d92b5a'] },
       ] as t}
         <button
@@ -815,7 +819,7 @@
         >
           <div class="flex items-center justify-between gap-2">
             <span class="text-[12.5px] font-semibold text-ink">{t.label}</span>
-            <span class="flex items-center overflow-hidden rounded-[2px] ring-1 ring-black/20" aria-hidden="true">
+            <span class="flex items-center overflow-hidden rounded-[3px] ring-1 ring-black/20" aria-hidden="true">
               {#each t.swatches as hex}
                 <span class="h-2.5 w-2.5" style="background-color: {hex}"></span>
               {/each}
@@ -825,6 +829,73 @@
         </button>
       {/each}
     </div>
+
+    {#if appStore.settings.theme !== 'bebop'}
+      <div class="grid grid-cols-1 gap-4 border-t border-border pt-4 lg:grid-cols-2">
+        <!-- Dark Liquid Glass Ambient Tint (all 3 preserved) -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[12.5px] font-medium text-ink">暗色液态玻璃底光</span>
+            <span class="text-[11px] text-ink-subtle">深色模式下顶栏圆点也可快切</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            {#each [
+              { id: 'dusk', label: '深空暮蓝', note: '冷峻蓝灰', bg: 'linear-gradient(135deg, #3e78c8 0%, #1b2c48 100%)' },
+              { id: 'titanium', label: '烟熏钛金', note: '纯中性零偏色', bg: 'linear-gradient(135deg, #8d94a3 0%, #2d3038 100%)' },
+              { id: 'warm', label: '暖夜曜石', note: '暖珀护眼', bg: 'linear-gradient(135deg, #e08b63 0%, #422b22 100%)' },
+            ] as g}
+              {@const active = appStore.settings.glassTint === g.id}
+              <button
+                type="button"
+                onclick={() => patch({ glassTint: g.id as GlassTint })}
+                class="flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors cursor-pointer {active
+                  ? 'border-accent bg-accent-soft ring-1 ring-accent/25'
+                  : 'border-border bg-panel-alt hover:border-border-strong'}"
+              >
+                <span
+                  class="h-4 w-4 shrink-0 rounded-full ring-1 ring-white/30"
+                  style="background: {g.bg};"
+                  aria-hidden="true"
+                ></span>
+                <div class="min-w-0">
+                  <div class="truncate text-[12px] font-semibold text-ink">{g.label}</div>
+                  <div class="truncate text-[10.5px] text-ink-subtle">{g.note}</div>
+                </div>
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <!-- Windows 11 Native DWM Window Backdrop -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[12.5px] font-medium text-ink">Windows 11 原生窗口透底</span>
+            <span class="font-mono text-[10.5px] {appStore.nativeBackdropActive ? 'text-ok' : 'text-ink-subtle'}">
+              {appStore.nativeBackdropActive ? 'DWM 已生效' : appStore.settings.windowBackdrop === 'solid' ? '纯色模式' : '兼容回退'}
+            </span>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            {#each [
+              { id: 'acrylic', label: 'Acrylic', note: '液态玻璃透底' },
+              { id: 'mica', label: 'Mica', note: '桌面壁纸云母' },
+              { id: 'solid', label: '纯色渐变', note: '关闭系统透底' },
+            ] as b}
+              {@const active = appStore.settings.windowBackdrop === b.id}
+              <button
+                type="button"
+                onclick={() => patch({ windowBackdrop: b.id as WindowBackdrop })}
+                class="rounded-xl border px-2.5 py-2 text-left transition-colors cursor-pointer {active
+                  ? 'border-accent bg-accent-soft ring-1 ring-accent/25'
+                  : 'border-border bg-panel-alt hover:border-border-strong'}"
+              >
+                <div class="truncate text-[12px] font-semibold text-ink">{b.label}</div>
+                <div class="truncate text-[10.5px] text-ink-subtle">{b.note}</div>
+              </button>
+            {/each}
+          </div>
+        </div>
+      </div>
+    {/if}
   </section>
 
   <!-- Floating Desktop Status Ball -->

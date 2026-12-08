@@ -165,6 +165,12 @@ impl Store {
         if !matches!(settings.theme.as_str(), "system" | "light" | "dark" | "bebop") {
             settings.theme = "system".to_string();
         }
+        if !matches!(settings.glass_tint.as_str(), "dusk" | "titanium" | "warm") {
+            settings.glass_tint = "dusk".to_string();
+        }
+        if !matches!(settings.window_backdrop.as_str(), "acrylic" | "mica" | "solid") {
+            settings.window_backdrop = "acrylic".to_string();
+        }
         if !matches!(settings.ui_mode.as_str(), "simple" | "expert") {
             settings.ui_mode = "simple".to_string();
         }
@@ -503,11 +509,22 @@ mod tests {
         s.elevation_mode = ElevationMode::Single;
         s.lan_api_enabled = true; // must stay forced off in Phase 0
         s.theme = "dark".to_string();
+        s.glass_tint = "invalid".to_string();
+        s.window_backdrop = "bogus".to_string();
         let saved = store.save_settings(s).unwrap();
         assert_eq!(saved.elevation_ttl_secs, 1800);
         assert_eq!(saved.elevation_mode, ElevationMode::Single);
         assert!(!saved.lan_api_enabled);
         assert_eq!(saved.theme, "dark");
+        assert_eq!(saved.glass_tint, "dusk");
+        assert_eq!(saved.window_backdrop, "acrylic");
+
+        // Legacy v0.1.7 JSON without glassTint / windowBackdrop must deserialize cleanly.
+        let legacy = r#"{"theme":"dark","uiMode":"expert","closeToTray":true,"destroyWebviewOnClose":true,"elevationMode":"window","elevationTtlSecs":300,"lanApiEnabled":false,"lanApiPort":17390,"autoCheckUpdates":false}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.glass_tint, "dusk");
+        assert_eq!(parsed.window_backdrop, "acrylic");
+        assert_eq!(parsed.ui_mode, "expert");
     }
 
     #[test]

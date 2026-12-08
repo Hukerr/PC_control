@@ -1,9 +1,13 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import {
     Coffee,
+    Copy,
     Disc3,
     Lock,
     MemoryStick,
+    Minus,
     Monitor,
     Moon,
     Pin,
@@ -11,16 +15,22 @@
     Search,
     Shield,
     ShieldCheck,
+    Square,
     Star,
     Sun,
+    X,
   } from 'lucide-svelte';
   import { api } from '../lib/api';
   import { getModuleMeta, MODULES } from '../lib/catalog';
   import { formatBytes, formatCountdown } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
+  import type { GlassTint } from '../lib/types';
 
   let refreshing = $state(false);
+  let isMaximized = $state(false);
+
   let isBebop = $derived(appStore.settings.theme === 'bebop');
+  let isGlassDark = $derived(!isBebop && appStore.resolvedTheme === 'dark');
   let sessionCode = $derived(
     String(Math.max(1, MODULES.findIndex((m) => m.id === appStore.activeRoute) + 1)).padStart(
       2,
@@ -38,17 +48,71 @@
       : null,
   );
   let liveMemTone = $derived.by(() => {
-    if (!liveMem) return 'text-ink-muted border-border bg-surface';
+    if (!liveMem) return 'text-ink-muted border-border bg-panel-alt';
     const pct = liveMem.current.loadPercent;
     const thr = liveMem.thresholdPercent;
     if (liveMem.autoReleaseEnabled && pct >= thr) {
-      return 'text-danger border-danger/45 bg-danger/10';
+      return 'text-danger border-danger/35 bg-danger/12';
     }
     if (pct >= Math.max(70, thr - 8)) {
-      return 'text-warn border-warn/45 bg-warn/10';
+      return 'text-warn border-warn/35 bg-warn/12';
     }
-    return 'text-ink border-border bg-surface hover:border-accent/55';
+    return 'text-ink-muted border-border bg-panel-alt hover:text-ink';
   });
+
+  const TINT_OPTIONS: { id: GlassTint; label: string; bg: string }[] = [
+    { id: 'dusk', label: '深空暮蓝', bg: 'linear-gradient(135deg, #3e78c8 0%, #1b2c48 100%)' },
+    { id: 'titanium', label: '烟熏钛金（纯中性）', bg: 'linear-gradient(135deg, #8d94a3 0%, #2d3038 100%)' },
+    { id: 'warm', label: '暖夜曜石（暖珀）', bg: 'linear-gradient(135deg, #e08b63 0%, #422b22 100%)' },
+  ];
+
+  onMount(() => {
+    if (!appStore.inTauri) return;
+    const win = getCurrentWindow();
+    let unlisten: (() => void) | null = null;
+    void win
+      .isMaximized()
+      .then((v) => (isMaximized = v))
+      .catch(() => {});
+    void win
+      .onResized(() => {
+        void win
+          .isMaximized()
+          .then((v) => (isMaximized = v))
+          .catch(() => {});
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  });
+
+  async function winMinimize() {
+    if (!appStore.inTauri) return;
+    await getCurrentWindow().minimize();
+  }
+
+  async function winToggleMaximize() {
+    if (!appStore.inTauri) return;
+    const win = getCurrentWindow();
+    await win.toggleMaximize();
+    isMaximized = await win.isMaximized().catch(() => !isMaximized);
+  }
+
+  async function winClose() {
+    if (!appStore.inTauri) return;
+    await getCurrentWindow().close();
+  }
+
+  function onHeaderDblClick(e: MouseEvent) {
+    if (!appStore.inTauri) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, select, a, [role="group"]')) return;
+    void winToggleMaximize();
+  }
 
   async function forceRefreshGlobal() {
     if (!appStore.inTauri || refreshing) return;
@@ -64,19 +128,31 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <header
-  class="flex shrink-0 items-center justify-between gap-3 border-b bg-panel px-5 {isBebop
-    ? 'h-10 border-accent/25'
-    : 'h-13.5 border-border shadow-[0_1px_0_0_var(--line-border)]'}"
+  data-tauri-drag-region
+  ondblclick={onHeaderDblClick}
+  class="flex shrink-0 items-center justify-between gap-2 border-b select-none {isBebop
+    ? 'h-10 border-accent/25 bg-panel pl-4 pr-0'
+    : 'h-12 border-border pl-5 pr-1.5'}"
 >
-  <!-- Current page title + star & desktop shortcut -->
-  <div class="min-w-0 flex items-center gap-1.5">
+  <!-- Left: Breadcrumb + favorite/pin + dark Liquid Glass 3-tint quick dots -->
+  <div data-tauri-drag-region class="flex min-w-0 items-center gap-1.5">
     {#if isBebop}
-      <span class="rounded-[3px] border border-accent/45 bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent tabular-nums">
+      <span class="pointer-events-none rounded-[3px] border border-accent/45 bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent tabular-nums">
         #{sessionCode}
       </span>
+      <h1 class="pointer-events-none truncate text-[13px] font-semibold tracking-tight text-ink">
+        {currentMod.label}
+      </h1>
+    {:else}
+      <div class="pointer-events-none flex min-w-0 items-center gap-1.5 text-[12.5px]">
+        <span class="hidden text-ink-subtle sm:inline">WinDeck</span>
+        <span class="hidden text-ink-subtle/40 sm:inline">/</span>
+        <h1 class="truncate font-semibold tracking-tight text-ink">{currentMod.label}</h1>
+      </div>
     {/if}
-    <h1 class="truncate font-semibold tracking-tight text-ink {isBebop ? 'text-[13.5px]' : 'text-[14.5px]'}">{currentMod.label}</h1>
+
     {#if appStore.activeRoute !== 'overview'}
       <button
         type="button"
@@ -87,44 +163,68 @@
             desc: currentMod.shortDesc,
           })}
         title={isFav ? '取消收藏该页面' : '收藏到首页「我的常用」'}
-        class="rounded-md p-1 hover:bg-surface cursor-pointer {isFav
+        class="rounded-md p-1 hover:bg-panel-alt cursor-pointer {isFav
           ? 'text-warn bebop-fav-active'
           : 'text-ink-subtle hover:text-ink'}"
       >
-        <Star size={14} fill={isFav ? 'currentColor' : 'none'} />
+        <Star size={13.5} fill={isFav ? 'currentColor' : 'none'} />
       </button>
       <button
         type="button"
         onclick={() => void appStore.createDesktopShortcut(currentMod.id)}
         disabled={!appStore.inTauri}
         title="在桌面创建直达此页面的快捷方式（--open）"
-        class="rounded-md p-1 text-ink-subtle hover:bg-surface hover:text-ink disabled:opacity-40 cursor-pointer"
+        class="rounded-md p-1 text-ink-subtle hover:bg-panel-alt hover:text-ink disabled:opacity-40 cursor-pointer"
       >
-        <Pin size={13.5} />
+        <Pin size={13} />
       </button>
+    {/if}
+
+    {#if isGlassDark}
+      <div
+        class="ml-1.5 hidden items-center gap-1.5 border-l border-border pl-2.5 lg:flex"
+        role="group"
+        aria-label="暗玻璃底光"
+        title="切换暗色液态玻璃底光"
+      >
+        {#each TINT_OPTIONS as opt}
+          {@const selected = appStore.settings.glassTint === opt.id}
+          <button
+            type="button"
+            onclick={() => void appStore.setGlassTint(opt.id)}
+            title={`底光：${opt.label}`}
+            aria-label={`底光：${opt.label}`}
+            aria-pressed={selected}
+            class="h-3.5 w-3.5 rounded-full transition-transform hover:scale-115 cursor-pointer {selected
+              ? 'ring-2 ring-white/85 ring-offset-1 ring-offset-black/40'
+              : 'ring-1 ring-white/28 opacity-80 hover:opacity-100'}"
+            style="background: {opt.bg};"
+          ></button>
+        {/each}
+      </div>
     {/if}
   </div>
 
-  <!-- Global Search Trigger (Ctrl+K) -->
+  <!-- Center: Global Search Trigger (Ctrl+K) -->
   <button
     type="button"
     onclick={() => (appStore.paletteOpen = true)}
-    class="group flex w-76 max-w-[38vw] items-center justify-between gap-2 rounded-xl border border-border bg-surface/90 px-3 py-1.5 text-[12.5px] text-ink-subtle hover:border-accent/55 hover:bg-panel-alt hover:text-ink cursor-pointer"
+    class="group flex h-[30px] w-68 max-w-[34vw] items-center justify-between gap-2 rounded-[9px] border border-border bg-panel-alt px-2.5 text-[12px] text-ink-subtle hover:border-border-strong hover:text-ink-muted cursor-pointer"
   >
     <span class="flex items-center gap-2 truncate">
-      <Search size={13.5} class="shrink-0 group-hover:text-accent" />
-      <span class="truncate">搜索设置、标识屏幕、测速、自启动…</span>
+      <Search size={13} class="shrink-0 group-hover:text-ink" />
+      <span class="truncate">搜索设置、标识屏幕、测速…</span>
     </span>
-    <kbd class="shrink-0 rounded-md border border-border bg-panel px-1.5 py-0.5 font-mono text-[10px] text-ink-subtle">
+    <kbd class="hidden shrink-0 rounded-[5px] border border-border bg-panel/70 px-1.5 py-0.5 font-mono text-[10px] text-ink-subtle sm:inline">
       Ctrl K
     </kbd>
   </button>
 
-  <!-- Right Status & Controls -->
-  <div class="flex items-center gap-2 shrink-0">
-    <!-- Global Simple / Expert Mode Segmented Switch -->
+  <!-- Right: Single global controls + Windows-style frameless window buttons -->
+  <div class="flex shrink-0 items-center gap-1.5">
+    <!-- Single Global Simple / Expert Switch -->
     <div
-      class="flex items-center rounded-lg border border-border bg-surface p-0.5 text-[11.5px]"
+      class="wd-seg flex items-center rounded-[8px] p-0.5 text-[11.5px]"
       role="group"
       aria-label="界面复杂度模式"
       title="全局切换「简单模式 / 专业模式」"
@@ -132,8 +232,8 @@
       <button
         type="button"
         onclick={() => void appStore.setUiMode('simple')}
-        class="rounded-md px-2.5 py-0.5 font-medium cursor-pointer {appStore.settings.uiMode === 'simple'
-          ? 'bg-panel text-ink shadow-xs ring-1 ring-border'
+        class="rounded-[6px] px-2.5 py-[3px] font-medium cursor-pointer {appStore.settings.uiMode === 'simple'
+          ? 'wd-seg-active text-ink'
           : 'text-ink-subtle hover:text-ink'}"
       >
         简单
@@ -141,8 +241,8 @@
       <button
         type="button"
         onclick={() => void appStore.setUiMode('expert')}
-        class="rounded-md px-2.5 py-0.5 font-medium cursor-pointer {appStore.settings.uiMode === 'expert'
-          ? 'bg-accent text-accent-ink shadow-xs'
+        class="rounded-[6px] px-2.5 py-[3px] font-medium cursor-pointer {appStore.settings.uiMode === 'expert'
+          ? 'wd-seg-active text-ink'
           : 'text-ink-subtle hover:text-ink'}"
       >
         专业
@@ -154,9 +254,9 @@
         type="button"
         onclick={() => appStore.navigate('hardware', 'memory')}
         title={`实时内存：${formatBytes(liveMem.current.usedBytes)} / ${formatBytes(liveMem.current.totalBytes)} (${liveMem.current.loadPercent}%)${liveMem.autoReleaseEnabled ? ` · 自动释放阈值 ≥${liveMem.thresholdPercent}%` : ''} · 点击打开监控`}
-        class="hidden items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] font-medium tabular-nums transition-colors cursor-pointer md:inline-flex {liveMemTone}"
+        class="hidden items-center gap-1 rounded-[8px] border px-2 py-1 font-mono text-[11px] font-medium tabular-nums cursor-pointer xl:inline-flex {liveMemTone}"
       >
-        <MemoryStick size={12.5} />
+        <MemoryStick size={12} />
         <span>{liveMem.current.loadPercent}%</span>
       </button>
     {/if}
@@ -166,38 +266,37 @@
         type="button"
         onclick={() => appStore.setKeepAwake('off')}
         title="点击关闭临时防休眠"
-        class="flex items-center gap-1.5 rounded-lg border border-warn/35 bg-warn/12 px-2.5 py-1 text-[11.5px] font-medium text-warn hover:opacity-85 cursor-pointer"
+        class="flex items-center gap-1 rounded-full border border-warn/30 bg-warn/12 px-2 py-1 text-[11px] font-medium text-warn hover:opacity-85 cursor-pointer"
       >
-        <Coffee size={13} />
-        <span>
-          {appStore.overview?.keepAwakeMode === 'system_and_display' ? '屏幕常亮中' : '防休眠中'}
+        <Coffee size={12} />
+        <span class="hidden xl:inline">
+          {appStore.overview?.keepAwakeMode === 'system_and_display' ? '常亮' : '防休眠'}
         </span>
       </button>
     {/if}
 
-    <!-- On-demand UAC status pill -->
+    <!-- Quiet Elevation Status (replaces loud green bordered pill) -->
     {#if appStore.elevation.isSelfElevated}
-      <div
-        class="flex items-center gap-1.5 rounded-lg border border-ok/35 bg-ok/12 px-2.5 py-1 text-[11.5px] font-medium text-ok"
+      <span
+        class="hidden items-center gap-1 rounded-full bg-ok/12 px-2 py-1 text-[11px] font-medium text-ok md:inline-flex"
         title="主进程当前已以管理员身份运行"
       >
-        <ShieldCheck size={13.5} />
-        <span>管理员运行中</span>
-      </div>
+        <ShieldCheck size={12.5} />
+        <span class="hidden 2xl:inline">管理员</span>
+      </span>
     {:else if appStore.elevation.active}
-      <div class="flex items-center overflow-hidden rounded-lg border border-ok/35 bg-ok/12 text-[11.5px]">
-        <span class="flex items-center gap-1.5 px-2.5 py-1 font-medium text-ok font-mono tabular-nums">
+      <div class="flex items-center overflow-hidden rounded-full border border-ok/30 bg-ok/12 text-[11px]">
+        <span class="flex items-center gap-1 px-2 py-0.5 font-mono font-medium text-ok tabular-nums">
           <span class="h-1.5 w-1.5 rounded-full bg-ok animate-pulse"></span>
-          <span>已授权 {formatCountdown(appStore.elevation.remainingSecs)}</span>
+          <span>{formatCountdown(appStore.elevation.remainingSecs)}</span>
         </span>
         <button
           type="button"
           onclick={() => appStore.lockElevation()}
           title="立即锁定并销毁提权 Worker"
-          class="flex items-center gap-1 border-l border-ok/25 px-2 py-1 text-ok hover:bg-ok/20 cursor-pointer"
+          class="flex items-center border-l border-ok/25 px-1.5 py-0.5 text-ok hover:bg-ok/20 cursor-pointer"
         >
-          <Lock size={12} />
-          <span>锁定</span>
+          <Lock size={11} />
         </button>
       </div>
     {:else}
@@ -205,11 +304,11 @@
         type="button"
         onclick={() => appStore.unlockElevation()}
         disabled={!appStore.inTauri || !!appStore.busyLabel}
-        title="点击提前开启按需管理员授权窗（将弹一次 UAC）"
-        class="flex items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-2.5 py-1 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink disabled:opacity-50 cursor-pointer"
+        title="标准权限 — 点击开启按需管理员授权窗（将弹一次 UAC）"
+        class="hidden h-7 items-center gap-1 rounded-[8px] border border-border bg-panel-alt px-2 text-[11px] font-medium text-ink-muted hover:border-border-strong hover:text-ink disabled:opacity-50 cursor-pointer md:inline-flex"
       >
-        <Shield size={13.5} />
-        <span>标准权限</span>
+        <Shield size={12.5} />
+        <span class="hidden xl:inline">提权</span>
       </button>
     {/if}
 
@@ -218,17 +317,17 @@
       onclick={() => void forceRefreshGlobal()}
       disabled={!appStore.inTauri || refreshing}
       title="清空快照缓存并立即刷新本机状态"
-      class="flex h-7.5 w-7.5 items-center justify-center rounded-lg border border-border bg-panel-alt text-ink-muted hover:border-accent/50 hover:text-ink disabled:opacity-50 cursor-pointer"
+      class="flex h-7 w-7 items-center justify-center rounded-[7px] text-ink-muted hover:bg-panel-alt hover:text-ink disabled:opacity-40 cursor-pointer"
     >
-      <RefreshCw size={13.5} class={refreshing ? 'animate-spin text-accent' : ''} />
+      <RefreshCw size={13} class={refreshing ? 'animate-spin text-accent' : ''} />
     </button>
 
     <button
       type="button"
       onclick={() => appStore.cycleTheme()}
-      title="切换主题（跟随系统 / 浅色 / 深色 / 星际牛仔）"
-      class="flex h-7.5 w-7.5 items-center justify-center rounded-lg border border-border bg-panel-alt hover:border-accent/50 hover:text-ink cursor-pointer {isBebop
-        ? 'text-accent border-accent/45'
+      title="切换外观（跟随系统 / 浅色玻璃 / 深色玻璃 / 星际牛仔）"
+      class="flex h-7 w-7 items-center justify-center rounded-[7px] hover:bg-panel-alt hover:text-ink cursor-pointer {isBebop
+        ? 'text-accent'
         : 'text-ink-muted'}"
     >
       {#if appStore.settings.theme === 'bebop'}
@@ -241,5 +340,52 @@
         <Monitor size={13.5} />
       {/if}
     </button>
+
+    <!-- Windows-style integrated window controls (─ ▢ ×) -->
+    <div
+      class="ml-1 flex items-center border-l border-border pl-1 {isBebop ? 'h-10' : 'gap-0.5'}"
+      aria-label="窗口控制"
+    >
+      <button
+        type="button"
+        onclick={() => void winMinimize()}
+        disabled={!appStore.inTauri}
+        title="最小化"
+        aria-label="最小化"
+        class="flex items-center justify-center text-ink-muted hover:bg-panel-alt hover:text-ink disabled:opacity-45 cursor-pointer {isBebop
+          ? 'h-full w-10 rounded-none'
+          : 'h-8 w-8 rounded-[7px]'}"
+      >
+        <Minus size={13} />
+      </button>
+      <button
+        type="button"
+        onclick={() => void winToggleMaximize()}
+        disabled={!appStore.inTauri}
+        title={isMaximized ? '向下还原' : '最大化'}
+        aria-label={isMaximized ? '向下还原' : '最大化'}
+        class="flex items-center justify-center text-ink-muted hover:bg-panel-alt hover:text-ink disabled:opacity-45 cursor-pointer {isBebop
+          ? 'h-full w-10 rounded-none'
+          : 'h-8 w-8 rounded-[7px]'}"
+      >
+        {#if isMaximized}
+          <Copy size={11} class="rotate-180" />
+        {:else}
+          <Square size={11} />
+        {/if}
+      </button>
+      <button
+        type="button"
+        onclick={() => void winClose()}
+        disabled={!appStore.inTauri}
+        title={appStore.settings.closeToTray ? '关闭窗口并收到右下角托盘' : '关闭并退出 WinDeck'}
+        aria-label="关闭"
+        class="flex items-center justify-center text-ink-muted hover:bg-[#e81123] hover:text-white disabled:opacity-45 cursor-pointer {isBebop
+          ? 'h-full w-10 rounded-none'
+          : 'h-8 w-8 rounded-[7px]'}"
+      >
+        <X size={13.5} />
+      </button>
+    </div>
   </div>
 </header>

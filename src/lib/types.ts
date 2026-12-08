@@ -22,8 +22,14 @@ export interface ElevationStatus {
 
 export type UiMode = 'simple' | 'expert';
 
+export type GlassTint = 'dusk' | 'titanium' | 'warm';
+
+export type WindowBackdrop = 'acrylic' | 'mica' | 'solid';
+
 export interface AppSettings {
   theme: 'system' | 'light' | 'dark' | 'bebop';
+  glassTint: GlassTint;
+  windowBackdrop: WindowBackdrop;
   uiMode: UiMode;
   closeToTray: boolean;
   destroyWebviewOnClose: boolean;

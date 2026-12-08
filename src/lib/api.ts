@@ -122,6 +122,7 @@ export const api = {
     }),
   getSettings: () => invoke<AppSettings>('get_settings'),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>('save_settings', { settings }),
+  getNativeBackdropActive: () => invoke<boolean>('get_native_backdrop_active'),
   getElevationStatus: () => invoke<ElevationStatus>('get_elevation_status'),
   unlockElevation: () => invoke<ElevationStatus>('unlock_elevation'),
   lockElevation: () => invoke<ElevationStatus>('lock_elevation'),

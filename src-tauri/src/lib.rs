@@ -36,6 +36,7 @@ pub struct AppState {
     pub ip_guard: Arc<IpGuard>,
     pub float_ball: Arc<FloatBallManager>,
     pub quitting: AtomicBool,
+    pub native_backdrop_active: AtomicBool,
     pub tray: Mutex<Option<TrayHandles>>,
     pub pending_open_route: Mutex<Option<String>>,
 }
@@ -203,10 +204,20 @@ fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettings> {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> AppResult<AppSettings> {
+fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> AppResult<AppSettings> {
     let saved = state.engine.save_settings(settings)?;
     state.float_ball.sync_app_theme(&saved.theme);
+    tray::sync_main_window_backdrop(&app, &saved.theme, &saved.window_backdrop);
     Ok(saved)
+}
+
+#[tauri::command]
+fn get_native_backdrop_active(state: State<'_, AppState>) -> bool {
+    state.native_backdrop_active.load(Ordering::SeqCst)
 }
 
 #[tauri::command]
@@ -1074,6 +1085,7 @@ pub fn run() {
         ip_guard,
         float_ball,
         quitting: AtomicBool::new(false),
+        native_backdrop_active: AtomicBool::new(false),
         tray: Mutex::new(None),
         pending_open_route: Mutex::new(initial_open),
     };
@@ -1175,6 +1187,7 @@ pub fn run() {
             list_audits,
             get_settings,
             save_settings,
+            get_native_backdrop_active,
             get_elevation_status,
             unlock_elevation,
             lock_elevation,

@@ -8,13 +8,14 @@
     {#each appStore.toasts as t (t.id)}
       <div
         role="status"
-        class="toast-in pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-xl border bg-panel/96 py-2.5 pr-3 pl-4 text-[12.5px] text-ink shadow-xl ring-1 ring-black/10 {t.kind === 'ok'
+        class="toast-in pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-xl border py-2.5 pr-3 pl-4 text-[12.5px] text-ink shadow-xl ring-1 ring-black/15 backdrop-blur-2xl {t.kind === 'ok'
           ? 'border-ok/40'
           : t.kind === 'warn'
             ? 'border-warn/45'
             : t.kind === 'error'
               ? 'border-danger/45'
               : 'border-border-strong'}"
+        style="background-color: color-mix(in srgb, var(--bg-solid) 92%, transparent);"
       >
         <span
           class="absolute top-0 bottom-0 left-0 w-1 {t.kind === 'ok'

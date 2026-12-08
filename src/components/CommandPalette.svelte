@@ -118,7 +118,8 @@
     onkeydown={onKeydown}
   >
     <div
-      class="dialog-in flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border-strong bg-panel shadow-2xl ring-1 ring-white/5"
+      class="dialog-in flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border-strong shadow-2xl ring-1 ring-white/10 backdrop-blur-2xl"
+      style="background-color: color-mix(in srgb, var(--bg-solid) 92%, transparent);"
       role="dialog"
       aria-modal="true"
       aria-label="全局命令搜索"

@@ -38,7 +38,7 @@ fn prefers_light_window(theme: &str) -> bool {
     if theme == "light" {
         return true;
     }
-    if theme == "dark" {
+    if matches!(theme, "dark" | "bebop") {
         return false;
     }
     #[cfg(windows)]
@@ -400,6 +400,91 @@ fn apply_tray_awake(app: &AppHandle, mode: KeepAwakeMode) {
     }
 }
 
+/// Applies Windows 11 native DWM rounded corners, immersive dark mode, and Acrylic/Mica
+/// system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`). Gracefully returns `false` on Windows 10
+/// or whenever `backdrop == "solid"` / `theme == "bebop"`.
+#[cfg(windows)]
+fn apply_native_backdrop(win: &tauri::WebviewWindow<Wry>, theme: &str, backdrop: &str) -> bool {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return false;
+    };
+    let hwnd = HWND(raw_hwnd.0 as *mut c_void);
+    let is_dark = !prefers_light_window(theme);
+
+    unsafe {
+        // Native Windows 11 rounded corners + drop shadow on frameless window.
+        let corner = DWMWCP_ROUND.0 as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const u32).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        );
+
+        // Sync dark/light DWM frame tint so Acrylic/Mica matches app polarity.
+        let dark_flag = BOOL::from(is_dark);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_flag as *const BOOL).cast::<c_void>(),
+            size_of::<BOOL>() as u32,
+        );
+
+        // Extend glass sheet across entire client area so WebView2 transparency composites cleanly.
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+        let want_native = theme != "bebop" && matches!(backdrop, "acrylic" | "mica");
+        let sbt: i32 = if !want_native {
+            DWMSBT_NONE.0
+        } else if backdrop == "mica" {
+            DWMSBT_MAINWINDOW.0
+        } else {
+            DWMSBT_TRANSIENTWINDOW.0
+        };
+        let res = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&sbt as *const i32).cast::<c_void>(),
+            size_of::<i32>() as u32,
+        );
+        want_native && res.is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_native_backdrop(_win: &tauri::WebviewWindow<Wry>, _theme: &str, _backdrop: &str) -> bool {
+    false
+}
+
+/// Live-updates the existing main window's Windows 11 DWM backdrop & dark polarity.
+pub fn sync_main_window_backdrop(app: &AppHandle, theme: &str, backdrop: &str) -> bool {
+    let active = if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        apply_native_backdrop(&win, theme, backdrop)
+    } else {
+        false
+    };
+    app.state::<AppState>()
+        .native_backdrop_active
+        .store(active, Ordering::SeqCst);
+    active
+}
+
 /// Shows the existing main window or creates a brand-new WebView2 instance on demand.
 pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<()> {
     if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
@@ -409,19 +494,11 @@ pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<()> {
         return Ok(());
     }
 
-    let theme = app
+    let settings = app
         .state::<AppState>()
         .engine
         .get_settings()
-        .map(|s| s.theme)
-        .unwrap_or_else(|_| "system".into());
-    let bg_color = if theme == "bebop" {
-        Color(14, 15, 18, 255)
-    } else if prefers_light_window(&theme) {
-        Color(242, 245, 250, 255)
-    } else {
-        Color(12, 16, 22, 255)
-    };
+        .unwrap_or_default();
 
     let win = WebviewWindowBuilder::new(
         app,
@@ -429,14 +506,22 @@ pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<()> {
         WebviewUrl::App("index.html".into()),
     )
     .title("WinDeck — 系统控制中心")
-    .inner_size(1220.0, 790.0)
-    .min_inner_size(900.0, 600.0)
-    .background_color(bg_color)
+    .inner_size(1260.0, 810.0)
+    .min_inner_size(920.0, 620.0)
+    .decorations(false)
+    .transparent(true)
+    .shadow(true)
+    .background_color(Color(0, 0, 0, 0))
     .additional_browser_args(LEAN_WEBVIEW2_ARGS)
     .center()
     .resizable(true)
     .visible(true)
     .build()?;
+
+    let native_ok = apply_native_backdrop(&win, &settings.theme, &settings.window_backdrop);
+    app.state::<AppState>()
+        .native_backdrop_active
+        .store(native_ok, Ordering::SeqCst);
 
     let handle_for_event = app.clone();
     win.on_window_event(move |event| match event {

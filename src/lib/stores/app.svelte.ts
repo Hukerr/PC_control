@@ -8,6 +8,7 @@ import type {
   ElevationStatus,
   ExternalToolEntry,
   FavoriteItem,
+  GlassTint,
   HistoryItem,
   IpGuardConfig,
   IpGuardTick,
@@ -18,6 +19,7 @@ import type {
   SystemOverview,
   UiMode,
   UpdateCheckResult,
+  WindowBackdrop,
 } from '../types';
 
 export interface ToastItem {
@@ -28,6 +30,8 @@ export interface ToastItem {
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
+  glassTint: 'dusk',
+  windowBackdrop: 'acrylic',
   uiMode: 'simple',
   closeToTray: true,
   destroyWebviewOnClose: true,
@@ -71,6 +75,8 @@ class AppStore {
   updateAutoApply = $state(false);
   memTick = $state<MemoryGuardTick | null>(null);
   ipTick = $state<IpGuardTick | null>(null);
+  nativeBackdropActive = $state(false);
+  resolvedTheme = $state<'light' | 'dark' | 'bebop'>('dark');
 
   private toastSeq = 0;
   private autoUpdateCheckedOnce = false;
@@ -210,31 +216,46 @@ class AppStore {
     }, 3800);
   }
 
-  applyTheme(theme: AppSettings['theme']) {
+  applyTheme(
+    theme: AppSettings['theme'],
+    glassTint: GlassTint = this.settings.glassTint ?? 'dusk',
+    windowBackdrop: WindowBackdrop = this.settings.windowBackdrop ?? 'acrylic',
+  ) {
     if (typeof document === 'undefined') return;
     const prefersDark =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const resolved = theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme;
-    document.documentElement.setAttribute('data-theme', resolved);
+    const resolved: 'light' | 'dark' | 'bebop' =
+      theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme;
+    this.resolvedTheme = resolved;
+    const el = document.documentElement;
+    el.setAttribute('data-theme', resolved);
+    el.setAttribute('data-glass-tint', glassTint);
+    el.setAttribute('data-backdrop', resolved === 'bebop' ? 'solid' : windowBackdrop);
+    el.setAttribute(
+      'data-backdrop-native',
+      this.nativeBackdropActive && resolved !== 'bebop' && windowBackdrop !== 'solid' ? '1' : '0',
+    );
     try {
       if (theme === 'system') {
         window.localStorage.removeItem('windeck_theme');
       } else {
         window.localStorage.setItem('windeck_theme', theme);
       }
+      window.localStorage.setItem('windeck_glass_tint', glassTint);
+      window.localStorage.setItem('windeck_backdrop', windowBackdrop);
     } catch {
       // Ignore storage failures
     }
   }
 
   async init() {
-    this.applyTheme(this.settings.theme);
+    this.applyTheme(this.settings.theme, this.settings.glassTint, this.settings.windowBackdrop);
     if (!this.inTauri) return;
     this.loading = true;
     try {
       // Lean startup: skip eager 80-row audit JSON & unused action catalog until needed.
-      const [settings, overview, elevation, favorites, history, externalTools, pending] =
+      const [settings, overview, elevation, favorites, history, externalTools, pending, nativeBg] =
         await Promise.all([
           api.getSettings(),
           api.getOverview(),
@@ -243,9 +264,18 @@ class AppStore {
           api.listHistory(),
           api.listExternalTools(),
           api.takePendingOpenRoute(),
+          api.getNativeBackdropActive().catch(() => false),
         ]);
-      this.settings = settings;
-      this.applyTheme(settings.theme);
+      this.settings = {
+        ...DEFAULT_SETTINGS,
+        ...settings,
+      };
+      this.nativeBackdropActive = Boolean(nativeBg);
+      this.applyTheme(
+        this.settings.theme,
+        this.settings.glassTint,
+        this.settings.windowBackdrop,
+      );
       this.overview = overview;
       this.elevation = elevation;
       this.favorites = favorites;
@@ -423,18 +453,47 @@ class AppStore {
   }
 
   async saveSettings(next: AppSettings, silent = false) {
-    this.settings = next;
-    this.applyTheme(next.theme);
+    const normalized: AppSettings = { ...DEFAULT_SETTINGS, ...next };
+    this.settings = normalized;
+    this.applyTheme(normalized.theme, normalized.glassTint, normalized.windowBackdrop);
     if (!this.inTauri) return;
     try {
-      const saved = await api.saveSettings(next);
-      this.settings = saved;
-      this.applyTheme(saved.theme);
+      const saved = await api.saveSettings(normalized);
+      const nativeBg = await api.getNativeBackdropActive().catch(() => this.nativeBackdropActive);
+      this.settings = { ...DEFAULT_SETTINGS, ...saved };
+      this.nativeBackdropActive = Boolean(nativeBg);
+      this.applyTheme(
+        this.settings.theme,
+        this.settings.glassTint,
+        this.settings.windowBackdrop,
+      );
       await this.refreshElevation();
       if (!silent) this.pushToast('ok', '设置已保存');
     } catch (err) {
       this.pushToast('error', `保存设置失败：${formatApiError(err)}`);
     }
+  }
+
+  async setGlassTint(glassTint: GlassTint) {
+    if (this.settings.glassTint === glassTint) return;
+    const labels: Record<GlassTint, string> = {
+      dusk: '深空暮蓝',
+      titanium: '烟熏钛金',
+      warm: '暖夜曜石',
+    };
+    await this.saveSettings({ ...this.settings, glassTint }, true);
+    this.pushToast('info', `暗玻璃底光已切换为：${labels[glassTint]}`);
+  }
+
+  async setWindowBackdrop(windowBackdrop: WindowBackdrop) {
+    if (this.settings.windowBackdrop === windowBackdrop) return;
+    const labels: Record<WindowBackdrop, string> = {
+      acrylic: 'Win11 原生 Acrylic 液态玻璃',
+      mica: 'Win11 原生 Mica 云母',
+      solid: '纯色氛围渐变（不透底）',
+    };
+    await this.saveSettings({ ...this.settings, windowBackdrop }, true);
+    this.pushToast('info', `窗口透底已切换为：${labels[windowBackdrop]}`);
   }
 
   async setUiMode(mode: UiMode) {

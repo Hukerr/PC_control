@@ -1,8 +1,10 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC", "HarmonyOS Sans SC", "MiSans",
+    "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
 
   --color-surface: var(--bg-surface);
   --color-panel: var(--bg-panel);
@@ -21,71 +23,217 @@
   --color-danger: var(--status-danger);
 }
 
-/* ==================== Refined Fluent / Mica-Inspired Tokens ==================== */
+/* ==================== Liquid Glass · Light (Default :root) ==================== */
 
 :root {
-  --bg-surface: #f2f5fa;
-  --bg-sidebar: #e9eef5;
-  --bg-panel: #ffffff;
-  --bg-panel-alt: #f6f8fc;
-  --line-border: rgba(15, 23, 42, 0.09);
-  --line-border-strong: rgba(15, 23, 42, 0.16);
-  --text-ink: #0f172a;
-  --text-muted: #425066;
-  --text-subtle: #64748b;
-  --accent-main: #0067c0;
-  --accent-soft: rgba(0, 103, 192, 0.10);
-  --accent-glow: rgba(0, 103, 192, 0.22);
+  --bg-solid: #f4f6fa;
+  --bg-surface: #eff2f7;
+  --bg-sidebar: rgba(255, 255, 255, 0.62);
+  --bg-panel: rgba(255, 255, 255, 0.90);
+  --bg-panel-alt: #f3f5f9;
+  --bg-sub-tile: #f4f6fa;
+  --bg-track: #e4e7ee;
+  --line-border: rgba(15, 23, 42, 0.075);
+  --line-border-strong: rgba(15, 23, 42, 0.14);
+  --text-ink: #1d1d1f;
+  --text-muted: #555861;
+  --text-subtle: #7f838e;
+  --accent-main: #0071e3;
+  --accent-soft: rgba(0, 113, 227, 0.10);
+  --accent-glow: rgba(0, 113, 227, 0.28);
   --accent-ink: #ffffff;
-  --status-ok: #0d8a4e;
-  --status-warn: #b45309;
-  --status-danger: #c82829;
-  --panel-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px -4px rgba(15, 23, 42, 0.04);
-  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  --canvas-glow: radial-gradient(ellipse 75% 42% at 50% -10%, rgba(0, 103, 192, 0.07), transparent 70%);
-  --skeleton-a: #e6ecf5;
-  --skeleton-b: #f1f5fb;
-  --scroll-thumb: rgba(100, 116, 139, 0.28);
-  --scroll-thumb-hover: rgba(100, 116, 139, 0.48);
+  --status-ok: #248a3d;
+  --status-warn: #c46a06;
+  --status-danger: #d1242f;
+  --panel-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --glass-card-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 100%);
+  --glass-btn-pri: linear-gradient(180deg, #1b88ff 0%, #0071e3 100%);
+  --glass-btn-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    0 4px 14px -5px rgba(0, 113, 227, 0.45);
+  --shell-bg-opaque:
+    radial-gradient(ellipse 68% 58% at 12% 14%, rgba(168, 206, 245, 0.72) 0%, transparent 62%),
+    radial-gradient(ellipse 56% 52% at 88% 18%, rgba(212, 224, 248, 0.68) 0%, transparent 60%),
+    radial-gradient(ellipse 62% 54% at 80% 88%, rgba(246, 214, 198, 0.58) 0%, transparent 60%),
+    radial-gradient(ellipse 58% 58% at 16% 86%, rgba(188, 228, 222, 0.56) 0%, transparent 60%),
+    linear-gradient(145deg, #dce6f2 0%, #e8ecf3 52%, #efeae6 100%);
+  --shell-bg-acrylic:
+    radial-gradient(ellipse 64% 52% at 10% 10%, rgba(176, 210, 248, 0.28) 0%, transparent 60%),
+    radial-gradient(ellipse 56% 50% at 88% 88%, rgba(244, 216, 200, 0.22) 0%, transparent 58%),
+    rgba(236, 241, 248, 0.56);
+  --shell-bg-mica:
+    radial-gradient(ellipse 60% 48% at 12% 10%, rgba(176, 210, 248, 0.16) 0%, transparent 60%),
+    rgba(238, 242, 249, 0.42);
+  --shell-rim: inset 0 1px 0 rgba(255, 255, 255, 0.90), inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --sidebar-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0.50) 100%);
+  --sidebar-glass-border: rgba(255, 255, 255, 0.86);
+  --sidebar-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 6px 20px -10px rgba(15, 23, 42, 0.10);
+  --sidebar-hover-bg: rgba(15, 23, 42, 0.048);
+  --sidebar-active-bg: rgba(255, 255, 255, 0.96);
+  --sidebar-active-shadow:
+    0 1px 4px rgba(15, 23, 42, 0.08),
+    0 0 0 0.5px rgba(15, 23, 42, 0.05);
+  --main-glass-bg: rgba(247, 248, 251, 0.88);
+  --main-glass-border: rgba(255, 255, 255, 0.86);
+  --main-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --seg-bg: rgba(118, 118, 128, 0.11);
+  --seg-active-bg: #ffffff;
+  --seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --logo-badge-bg: linear-gradient(180deg, #ffffff 0%, #eaebe7 100%);
+  --logo-badge-ink: #151619;
+  --logo-badge-ring: rgba(15, 23, 42, 0.12);
+  --toggle-off: rgba(120, 120, 128, 0.25);
+  --toggle-on: #34c759;
+  --canvas-glow: none;
+  --skeleton-a: #e5eaf2;
+  --skeleton-b: #f2f5fa;
+  --scroll-thumb: rgba(100, 110, 130, 0.25);
+  --scroll-thumb-hover: rgba(100, 110, 130, 0.45);
   color-scheme: light;
 }
 
+/* ==================== Liquid Glass · Dark (3 Preserved Ambient Tints) ==================== */
+
 :root[data-theme="dark"] {
-  --bg-surface: #0c1016;
-  --bg-sidebar: #10151d;
-  --bg-panel: #151b24;
-  --bg-panel-alt: #1b2330;
-  --line-border: rgba(203, 213, 225, 0.09);
-  --line-border-strong: rgba(203, 213, 225, 0.17);
-  --text-ink: #f1f5f9;
-  --text-muted: #b6c2d2;
-  --text-subtle: #7f8fa4;
-  --accent-main: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.13);
-  --accent-glow: rgba(56, 189, 248, 0.28);
-  --accent-ink: #04131d;
-  --status-ok: #34d399;
-  --status-warn: #fbbf24;
-  --status-danger: #f87171;
-  --panel-shadow: 0 2px 6px rgba(0, 0, 0, 0.28), 0 10px 24px -14px rgba(0, 0, 0, 0.55);
-  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.045);
-  --canvas-glow: radial-gradient(ellipse 80% 44% at 50% -12%, rgba(56, 189, 248, 0.085), transparent 68%);
-  --skeleton-a: #1d2634;
-  --skeleton-b: #263244;
-  --scroll-thumb: rgba(148, 163, 184, 0.22);
-  --scroll-thumb-hover: rgba(148, 163, 184, 0.42);
+  --bg-solid: #16181f;
+  --bg-surface: #12141a;
+  --bg-sidebar: rgba(34, 38, 48, 0.54);
+  --bg-panel: rgba(30, 33, 42, 0.72);
+  --bg-panel-alt: rgba(255, 255, 255, 0.048);
+  --bg-sub-tile: rgba(0, 0, 0, 0.28);
+  --bg-track: rgba(255, 255, 255, 0.11);
+  --line-border: rgba(255, 255, 255, 0.09);
+  --line-border-strong: rgba(255, 255, 255, 0.17);
+  --text-ink: #f5f5f7;
+  --text-muted: #b0b3be;
+  --text-subtle: #787c89;
+  --accent-main: #3898ff;
+  --accent-soft: rgba(10, 132, 255, 0.18);
+  --accent-glow: rgba(10, 132, 255, 0.40);
+  --accent-ink: #ffffff;
+  --status-ok: #30d158;
+  --status-warn: #f5b938;
+  --status-danger: #ff564e;
+  --panel-shadow:
+    inset 0 -0.5px 0 rgba(0, 0, 0, 0.36),
+    0 10px 28px -14px rgba(0, 0, 0, 0.62);
+  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --glass-card-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.0) 100%);
+  --glass-btn-pri: linear-gradient(180deg, #2e9bff 0%, #0a7aff 100%);
+  --glass-btn-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 6px 18px -6px rgba(10, 132, 255, 0.58);
+  /* Default dark tint: dusk (深空暮蓝) */
+  --shell-bg-opaque:
+    radial-gradient(ellipse 62% 54% at 12% 16%, rgba(72, 128, 206, 0.36) 0%, transparent 58%),
+    radial-gradient(ellipse 52% 48% at 86% 18%, rgba(108, 118, 192, 0.25) 0%, transparent 58%),
+    radial-gradient(ellipse 58% 52% at 16% 88%, rgba(56, 138, 148, 0.24) 0%, transparent 58%),
+    radial-gradient(ellipse 52% 48% at 84% 84%, rgba(138, 102, 134, 0.16) 0%, transparent 58%),
+    linear-gradient(155deg, #0d121d 0%, #0a0d15 56%, #080a10 100%);
+  --shell-bg-acrylic:
+    radial-gradient(ellipse 62% 54% at 12% 14%, rgba(72, 128, 206, 0.26) 0%, transparent 58%),
+    radial-gradient(ellipse 56% 50% at 18% 88%, rgba(56, 138, 148, 0.18) 0%, transparent 58%),
+    rgba(13, 16, 24, 0.58);
+  --shell-bg-mica:
+    radial-gradient(ellipse 58% 50% at 12% 14%, rgba(72, 128, 206, 0.16) 0%, transparent 58%),
+    rgba(13, 16, 24, 0.44);
+  --shell-rim:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 1px 0 0 rgba(255, 255, 255, 0.07),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --sidebar-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.042) 100%);
+  --sidebar-glass-border: rgba(255, 255, 255, 0.15);
+  --sidebar-glass-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 1px 0 0 rgba(255, 255, 255, 0.08),
+    0 12px 32px -12px rgba(0, 0, 0, 0.45);
+  --sidebar-hover-bg: rgba(255, 255, 255, 0.078);
+  --sidebar-active-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.17) 0%, rgba(255, 255, 255, 0.11) 100%);
+  --sidebar-active-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 2px 10px -2px rgba(0, 0, 0, 0.36);
+  --main-glass-bg: rgba(18, 20, 26, 0.78);
+  --main-glass-border: rgba(255, 255, 255, 0.11);
+  --main-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+  --seg-bg: rgba(255, 255, 255, 0.075);
+  --seg-active-bg: rgba(255, 255, 255, 0.18);
+  --seg-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(0, 0, 0, 0.30);
+  --logo-badge-bg: linear-gradient(180deg, #fafaf7 0%, #e4e5e0 100%);
+  --logo-badge-ink: #141518;
+  --logo-badge-ring: rgba(255, 255, 255, 0.36);
+  --toggle-off: rgba(120, 120, 128, 0.36);
+  --toggle-on: #30d158;
+  --canvas-glow: none;
+  --skeleton-a: rgba(255, 255, 255, 0.06);
+  --skeleton-b: rgba(255, 255, 255, 0.12);
+  --scroll-thumb: rgba(200, 206, 220, 0.18);
+  --scroll-thumb-hover: rgba(200, 206, 220, 0.34);
   color-scheme: dark;
 }
 
-/* ==================== Cowboy Bebop · Hi-Fi Jukebox Deck Theme ====================
-   Eye-safe 8h proportions:
-   #0E0F12 Dark Room Canvas (50%) | #191B22 Slate Sidebar (22%)
-   #F2C12E Cadmium Yellow (12%)   | #1A9E96 Sampling Teal (8%) | #D92B5A Jazz Magenta (8%) */
+/* Tint 2: titanium (烟熏钛金 · 纯中性零色偏) */
+:root[data-theme="dark"][data-glass-tint="titanium"] {
+  --bg-solid: #17181b;
+  --bg-surface: #131417;
+  --bg-panel: rgba(34, 35, 39, 0.74);
+  --shell-bg-opaque:
+    radial-gradient(ellipse 60% 52% at 14% 16%, rgba(168, 176, 192, 0.24) 0%, transparent 56%),
+    radial-gradient(ellipse 50% 48% at 84% 20%, rgba(132, 140, 154, 0.16) 0%, transparent 56%),
+    radial-gradient(ellipse 56% 50% at 20% 88%, rgba(146, 138, 128, 0.14) 0%, transparent 56%),
+    linear-gradient(155deg, #111215 0%, #0b0c0e 58%, #08080a 100%);
+  --shell-bg-acrylic:
+    radial-gradient(ellipse 58% 50% at 14% 14%, rgba(176, 182, 194, 0.16) 0%, transparent 58%),
+    rgba(16, 17, 20, 0.60);
+  --shell-bg-mica:
+    radial-gradient(ellipse 56% 48% at 14% 14%, rgba(176, 182, 194, 0.10) 0%, transparent 58%),
+    rgba(16, 17, 20, 0.45);
+  --main-glass-bg: rgba(20, 21, 24, 0.80);
+}
+
+/* Tint 3: warm (暖夜曜石 · Claude 暖珀暗玻璃) */
+:root[data-theme="dark"][data-glass-tint="warm"] {
+  --bg-solid: #1b1817;
+  --bg-surface: #161413;
+  --bg-panel: rgba(41, 36, 34, 0.74);
+  --text-muted: #b8aea7;
+  --text-subtle: #827871;
+  --accent-main: #e8926a;
+  --accent-soft: rgba(232, 146, 106, 0.20);
+  --accent-glow: rgba(218, 124, 82, 0.42);
+  --glass-btn-pri: linear-gradient(180deg, #ef9f79 0%, #d4764c 100%);
+  --glass-btn-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 6px 18px -6px rgba(212, 118, 76, 0.54);
+  --shell-bg-opaque:
+    radial-gradient(ellipse 62% 54% at 14% 16%, rgba(196, 134, 96, 0.28) 0%, transparent 56%),
+    radial-gradient(ellipse 52% 48% at 84% 22%, rgba(132, 108, 140, 0.18) 0%, transparent 56%),
+    radial-gradient(ellipse 54% 48% at 22% 88%, rgba(92, 118, 112, 0.16) 0%, transparent 56%),
+    linear-gradient(155deg, #151110 0%, #0e0c0c 58%, #0a0909 100%);
+  --shell-bg-acrylic:
+    radial-gradient(ellipse 60% 52% at 14% 14%, rgba(196, 134, 96, 0.22) 0%, transparent 58%),
+    rgba(20, 17, 16, 0.60);
+  --shell-bg-mica:
+    radial-gradient(ellipse 56% 48% at 14% 14%, rgba(196, 134, 96, 0.13) 0%, transparent 58%),
+    rgba(20, 17, 16, 0.45);
+  --sidebar-glass-bg: linear-gradient(180deg, rgba(255, 244, 236, 0.095) 0%, rgba(255, 244, 236, 0.04) 100%);
+  --main-glass-bg: rgba(23, 20, 19, 0.80);
+}
+
+/* ==================== Cowboy Bebop · Hi-Fi Jukebox Deck Theme (Preserved) ==================== */
+
 :root[data-theme="bebop"] {
+  --bg-solid: #0e0f12;
   --bg-surface: #0e0f12;
   --bg-sidebar: #191b22;
   --bg-panel: #14161c;
   --bg-panel-alt: #1d2029;
+  --bg-sub-tile: #0e0f12;
+  --bg-track: #252833;
   --line-border: rgba(242, 239, 233, 0.11);
   --line-border-strong: rgba(242, 193, 46, 0.36);
   --text-ink: #f2efe9;
@@ -103,7 +251,18 @@
   --bebop-magenta: #d92b5a;
   --panel-shadow: 0 2px 0 rgba(0, 0, 0, 0.55);
   --panel-highlight: inset 0 1px 0 rgba(242, 239, 233, 0.04);
-  /* Subtle studio halftone dot matrix (zero image assets, zero blur overhead). */
+  --glass-card-sheen: none;
+  --glass-btn-pri: #f2c12e;
+  --glass-btn-shadow: none;
+  --shell-bg-opaque: #0e0f12;
+  --shell-bg-acrylic: #0e0f12;
+  --shell-bg-mica: #0e0f12;
+  --shell-rim: inset 0 0 0 1px rgba(242, 239, 233, 0.10);
+  --seg-bg: #0e0f12;
+  --seg-active-bg: #232632;
+  --seg-active-shadow: none;
+  --toggle-off: #2c303e;
+  --toggle-on: #f2c12e;
   --canvas-glow: radial-gradient(rgba(242, 239, 233, 0.042) 1px, transparent 1px);
   --skeleton-a: #1a1d24;
   --skeleton-b: #242833;
@@ -112,19 +271,159 @@
   color-scheme: dark;
 }
 
+/* ==================== Shell & Floating Liquid Glass Layers ==================== */
+
+html,
+body,
+#app {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.48;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+.wd-shell {
+  background: var(--shell-bg-opaque);
+  box-shadow: var(--shell-rim);
+  transition: background 240ms ease;
+}
+
+/* When Win11 native DWM Acrylic/Mica is active, drop shell opacity so desktop shows through */
+:root[data-backdrop-native="1"][data-backdrop="acrylic"] .wd-shell {
+  background: var(--shell-bg-acrylic);
+}
+
+:root[data-backdrop-native="1"][data-backdrop="mica"] .wd-shell {
+  background: var(--shell-bg-mica);
+}
+
+.wd-sidebar-glass {
+  background: var(--sidebar-glass-bg);
+  border: 1px solid var(--sidebar-glass-border);
+  box-shadow: var(--sidebar-glass-shadow);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+}
+
+.wd-sidebar-item:hover {
+  background: var(--sidebar-hover-bg);
+}
+
+.wd-sidebar-item-active {
+  background: var(--sidebar-active-bg);
+  box-shadow: var(--sidebar-active-shadow);
+}
+
+.wd-main-glass {
+  background: var(--main-glass-bg);
+  border: 1px solid var(--main-glass-border);
+  box-shadow: var(--main-glass-shadow);
+}
+
+.wd-logo-badge {
+  background: var(--logo-badge-bg);
+  color: var(--logo-badge-ink);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 2px 6px rgba(0, 0, 0, 0.16),
+    0 0 0 1px var(--logo-badge-ring);
+}
+
+.wd-seg {
+  background: var(--seg-bg);
+}
+
+.wd-seg-active {
+  background: var(--seg-active-bg);
+  box-shadow: var(--seg-active-shadow);
+}
+
+.wd-glass-card {
+  background-color: var(--bg-panel);
+  background-image: var(--glass-card-sheen);
+  border: 1px solid var(--line-border);
+  box-shadow: var(--panel-highlight), var(--panel-shadow);
+}
+
+.wd-sub-tile {
+  background-color: var(--bg-sub-tile);
+  border: 1px solid var(--line-border);
+}
+
+.wd-btn-glass-pri {
+  background: var(--glass-btn-pri);
+  color: var(--accent-ink);
+  box-shadow: var(--glass-btn-shadow);
+}
+
+.wd-switch {
+  background-color: var(--toggle-off);
+}
+
+.wd-switch[aria-checked="true"] {
+  background-color: var(--toggle-on);
+}
+
+.wd-mac-badge {
+  box-shadow:
+    0 1.5px 4px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+/* Native <select> option legibility across translucent themes */
+select option {
+  background-color: var(--bg-solid);
+  color: var(--text-ink);
+}
+
+/* ==================== Global Sub-View Liquid Glass Elevation ==================== */
+
+:root:not([data-theme="bebop"]) main section.rounded-xl.bg-panel,
+:root:not([data-theme="bebop"]) main div.rounded-xl.bg-panel {
+  border-radius: 16px;
+  background-image: var(--glass-card-sheen);
+  box-shadow: var(--panel-highlight), var(--panel-shadow);
+}
+
+:root[data-theme="light"] main section.rounded-xl.bg-panel,
+:root:not([data-theme]) main section.rounded-xl.bg-panel {
+  border-color: rgba(255, 255, 255, 0.85);
+}
+
+:root[data-theme="dark"] main section.rounded-xl.bg-panel {
+  border-color: rgba(255, 255, 255, 0.105);
+}
+
+main section.rounded-xl.bg-panel {
+  box-shadow: var(--panel-highlight), var(--panel-shadow);
+  contain: layout style;
+}
+
+/* Subtle ambient canvas depth */
+.app-canvas {
+  background-color: transparent;
+  background-image: var(--canvas-glow);
+  background-attachment: local;
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}
+
 :root[data-theme="bebop"] .app-canvas {
+  background-color: var(--bg-surface);
   background-size: 16px 16px;
 }
 
-/* Hard-cut architectural deck geometry (sharper corners, crisp structural borders) */
+/* ==================== Bebop Architectural Deck Overrides ==================== */
+
 :root[data-theme="bebop"] main section.rounded-xl,
 :root[data-theme="bebop"] main div.rounded-xl.bg-panel {
   border-radius: 6px;
   border-color: rgba(242, 239, 233, 0.12);
-}
-
-:root[data-theme="bebop"] main section.rounded-xl.bg-panel {
-  box-shadow: var(--panel-highlight), var(--panel-shadow);
 }
 
 :root[data-theme="bebop"] main .rounded-lg,
@@ -134,19 +433,16 @@
   border-radius: 4px;
 }
 
-/* Guarantee AAA dark-ink contrast (#0E0F12 on #F2C12E cadmium yellow) on every primary button/tab */
 :root[data-theme="bebop"] .bg-accent.text-white,
 :root[data-theme="bebop"] .hover\:bg-accent.hover\:text-white:hover {
   color: #0e0f12 !important;
   font-weight: 600;
 }
 
-/* Favorite stars & hearts take signature Jazz Magenta (#D92B5A) accent */
 :root[data-theme="bebop"] .bebop-fav-active {
   color: #d92b5a !important;
 }
 
-/* Medium-density crisp Hi-Fi tables (~32px rows, tabular numbers, hard-cut yellow hover rail) */
 :root[data-theme="bebop"] main table {
   font-variant-numeric: tabular-nums;
 }
@@ -173,7 +469,6 @@
   background-color: rgba(242, 193, 46, 0.065) !important;
 }
 
-/* Tri-color hard-cut top film strip */
 .bebop-tricolor-strip {
   height: 3px;
   width: 100%;
@@ -189,14 +484,12 @@
   );
 }
 
-/* Halftone dot overlay for brand vinyl tile & deck accents */
 .bebop-halftone {
   background-color: #f2c12e;
   background-image: radial-gradient(rgba(14, 15, 18, 0.24) 1px, transparent 1px);
   background-size: 4px 4px;
 }
 
-/* Micro EQ bouncing bars (sidebar active item & live deck indicator) */
 @keyframes bebop-eq {
   0%, 100% {
     transform: scaleY(0.32);
@@ -229,47 +522,19 @@
   animation: none !important;
 }
 
-html,
-body,
-#app {
-  height: 100%;
-  width: 100%;
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: 13.5px;
-  line-height: 1.5;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-}
+/* ==================== Tables, Controls & Scrollbars ==================== */
 
-/* Subtle ambient canvas depth — static gradient (zero continuous GPU blur cost). */
-.app-canvas {
-  background-color: var(--bg-surface);
-  background-image: var(--canvas-glow);
-  background-attachment: local;
-  scroll-behavior: smooth;
-  overscroll-behavior: contain;
-}
-
-/* Unified crisp depth & subtle top sheen across every module panel */
-main section.rounded-xl.bg-panel {
-  box-shadow: var(--panel-highlight), var(--panel-shadow);
-  contain: layout style;
-}
-
-/* Fast table/list virtualization hint for long inventories (Startup, Services, Software, Audit) */
 main table tbody tr,
 .perf-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 48px;
 }
 
-/* Numeric stability across counters, Mbps, Hz, RAM & timers */
-.font-mono {
+.font-mono,
+.tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Tactile controls & accessible focus rings */
 button:not(:disabled) {
   transition-property: color, background-color, border-color, box-shadow, opacity, transform, filter;
   transition-duration: 140ms;
@@ -308,22 +573,21 @@ textarea:focus {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-/* Sleek native range sliders (DDC brightness, WASAPI volume, mixer) */
 input[type="range"] {
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
+  accent-color: var(--accent-main);
   cursor: pointer;
 }
 
-/* Custom sleek thin scrollbars for WebView2 (Chromium) */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--scroll-thumb) transparent;
 }
 
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -333,7 +597,7 @@ input[type="range"] {
 ::-webkit-scrollbar-thumb {
   background: var(--scroll-thumb);
   border-radius: 999px;
-  border: 1.5px solid transparent;
+  border: 1px solid transparent;
   background-clip: padding-box;
 }
 
@@ -348,7 +612,7 @@ input[type="range"] {
 @keyframes view-enter {
   from {
     opacity: 0;
-    transform: translate3d(0, 7px, 0);
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;

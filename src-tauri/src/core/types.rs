@@ -115,11 +115,25 @@ fn default_ui_mode() -> String {
     "simple".to_string()
 }
 
+fn default_glass_tint() -> String {
+    "dusk".to_string()
+}
+
+fn default_window_backdrop() -> String {
+    "acrylic".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    /// "system" | "light" | "dark"
+    /// "system" | "light" | "dark" | "bebop"
     pub theme: String,
+    /// "dusk" | "titanium" | "warm" — dark Liquid Glass ambient tint flavor.
+    #[serde(default = "default_glass_tint")]
+    pub glass_tint: String,
+    /// "acrylic" | "mica" | "solid" — Windows 11 native DWM window backdrop mode.
+    #[serde(default = "default_window_backdrop")]
+    pub window_backdrop: String,
     /// "simple" | "expert" — controls beginner-friendly vs full technical UI across modules.
     #[serde(default = "default_ui_mode")]
     pub ui_mode: String,
@@ -143,6 +157,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "system".to_string(),
+            glass_tint: "dusk".to_string(),
+            window_backdrop: "acrylic".to_string(),
             ui_mode: "simple".to_string(),
             close_to_tray: true,
             destroy_webview_on_close: true,
