@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 
 use crate::core::error::{AppError, AppResult};
 use crate::core::store::Store;
-use crate::core::types::{FloatBallConfig, FloatBallStatus, FloatBallTelemetry};
+use crate::core::types::{FloatBallConfig, FloatBallStatus, FloatBallTelemetry, IpGuardSnapshot};
 
 pub const FLOAT_BALL_CONFIG_KEY: &str = "float_ball_config";
 
@@ -27,6 +27,7 @@ pub const CPU_TEMP_HONEST_NOTE: &str =
 pub enum FloatBallEvent {
     OpenRoute(String),
     TrimMemoryNow,
+    CheckIpNow,
     ConfigChanged(FloatBallConfig),
 }
 
@@ -48,9 +49,15 @@ pub fn sanitize_config(mut cfg: FloatBallConfig) -> FloatBallConfig {
         "ssd" => "ssd".into(),
         _ => "auto".into(),
     };
+    cfg.ip_display = match cfg.ip_display.trim().to_ascii_lowercase().as_str() {
+        "public" => "public".into(),
+        "lan" => "lan".into(),
+        _ => "auto".into(),
+    };
     cfg.double_click_action = match cfg.double_click_action.trim().to_ascii_lowercase().as_str() {
         "trim_memory" => "trim_memory".into(),
         "open_overview" => "open_overview".into(),
+        "open_ip" => "open_ip".into(),
         _ => "open_memory".into(),
     };
     cfg.interval_secs = cfg.interval_secs.clamp(1, 5);
@@ -98,24 +105,94 @@ pub fn pick_display_temp(
     }
 }
 
+pub fn pick_display_ip(
+    mode: &str,
+    public_ip: Option<&str>,
+    public_country: Option<&str>,
+    lan_ip: Option<&str>,
+    lan_is_tun: bool,
+    mask: bool,
+) -> (Option<String>, String) {
+    let pub_lbl = || match public_country.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(cc) => format!("PUB · {cc}"),
+        None => "PUB".to_string(),
+    };
+    let lan_lbl = || {
+        if lan_is_tun {
+            "TUN".to_string()
+        } else {
+            "LAN".to_string()
+        }
+    };
+    let (raw, label) = match mode {
+        "public" => (public_ip.map(ToString::to_string), pub_lbl()),
+        "lan" => (lan_ip.map(ToString::to_string), lan_lbl()),
+        _ => {
+            if let Some(pip) = public_ip {
+                (Some(pip.to_string()), pub_lbl())
+            } else if let Some(lip) = lan_ip {
+                (Some(lip.to_string()), lan_lbl())
+            } else {
+                (None, "IP".to_string())
+            }
+        }
+    };
+    let formatted = raw.map(|s| {
+        if mask {
+            crate::core::ip_guard::mask_ip_addr(&s)
+        } else {
+            s
+        }
+    });
+    (formatted, label)
+}
+
 /// Computes logical DIP canvas `(width, height)` including generous drop-shadow margin.
-pub fn canvas_dip_size(style: &str) -> (f32, f32) {
+pub fn canvas_dip_size(style: &str, show_ip: bool) -> (f32, f32) {
     if style == "orb" {
-        (104.0, 106.0)
+        if show_ip {
+            (154.0, 132.0)
+        } else {
+            (104.0, 106.0)
+        }
+    } else if show_ip {
+        (354.0, 78.0)
     } else {
         (258.0, 78.0)
     }
 }
 
-/// Body rect `(left, top, right, bottom)` in logical DIP inside the canvas.
-fn body_dip_rect(style: &str) -> (f32, f32, f32, f32) {
+/// Primary body rect `(left, top, right, bottom)` in logical DIP inside the canvas.
+fn body_dip_rect(style: &str, show_ip: bool) -> (f32, f32, f32, f32) {
     if style == "orb" {
-        // 72 x 72 circle centered at (52, 48) -> top pad 12, bottom pad 22 for soft drop shadow.
-        (16.0, 12.0, 88.0, 84.0)
+        if show_ip {
+            // 72 x 72 circle centered horizontally at x=77 with docked mini IP pill below.
+            (41.0, 12.0, 113.0, 84.0)
+        } else {
+            // 72 x 72 circle centered at (52, 48) -> top pad 12, bottom pad 22 for soft drop shadow.
+            (16.0, 12.0, 88.0, 84.0)
+        }
+    } else if show_ip {
+        // 326 x 50 4-slot pill (RAM | CPU | TEMP | IP) with balanced left/right arc margins.
+        (14.0, 10.0, 340.0, 60.0)
     } else {
-        // 230 x 50 pill -> left/right pad 14, top pad 10, bottom pad 18 for soft drop shadow.
+        // 230 x 50 3-slot pill -> left/right pad 14, top pad 10, bottom pad 18 for soft drop shadow.
         (14.0, 10.0, 244.0, 60.0)
     }
+}
+
+/// Outer visible bounds `(left, top, right, bottom)` used for work-area clamping & magnetic snap.
+fn outer_visible_dip_rect(style: &str, show_ip: bool) -> (f32, f32, f32, f32) {
+    if style == "orb" && show_ip {
+        (14.0, 12.0, 140.0, 112.0)
+    } else {
+        body_dip_rect(style, show_ip)
+    }
+}
+
+/// Docked mini glass IP pill rect below the orb when `style == "orb" && show_ip`.
+fn orb_ip_pill_rect() -> (f32, f32, f32, f32) {
+    (14.0, 90.0, 140.0, 112.0)
 }
 
 /// Pure magnetic clamp/snap helper (multi-monitor virtual desktop safe, supports negative coordinates).
@@ -736,11 +813,14 @@ fn blend_thermometer(
 
 pub struct RenderOptions<'a> {
     pub style: &'a str,
+    pub show_ip: bool,
     pub light: bool,
     pub bebop: bool,
     pub hovered: bool,
     /// `0.0..=1.0` emerald/teal pulse after manual/quick memory trim.
     pub trim_flash: f32,
+    /// `0.0..=1.0` amber/magenta pulse when IP just changed.
+    pub ip_flash: f32,
     pub dpi_scale: f32,
     pub telemetry: &'a FloatBallTelemetry,
 }
@@ -749,7 +829,7 @@ pub struct RenderOptions<'a> {
 /// (`width * height * 4` bytes, matching both `CreateDIBSection` and GDI+ `PixelFormat32bppPARGB`).
 pub fn render_widget_bgra(opts: &RenderOptions<'_>) -> (i32, i32, Vec<u8>) {
     let scale = opts.dpi_scale.clamp(0.75, 3.5);
-    let (cw_dip, ch_dip) = canvas_dip_size(opts.style);
+    let (cw_dip, ch_dip) = canvas_dip_size(opts.style, opts.show_ip);
     let width = (cw_dip * scale).round().max(16.0) as i32;
     let height = (ch_dip * scale).round().max(16.0) as i32;
     let mut buf = vec![0u8; (width as usize) * (height as usize) * 4];
@@ -757,16 +837,60 @@ pub fn render_widget_bgra(opts: &RenderOptions<'_>) -> (i32, i32, Vec<u8>) {
     (width, height, buf)
 }
 
+fn ip_status_dot_color(
+    online: bool,
+    mismatch: bool,
+    ip_flash: f32,
+    has_ip: bool,
+    light: bool,
+    bebop: bool,
+) -> Rgba {
+    if !online || mismatch {
+        return if bebop {
+            Rgba::from_hex(0xD92B5A, 1.0)
+        } else if light {
+            Rgba::from_hex(0xDC2626, 1.0)
+        } else {
+            Rgba::from_hex(0xFB7185, 1.0)
+        };
+    }
+    if ip_flash > 0.05 {
+        return if bebop {
+            Rgba::from_hex(0xD92B5A, 1.0)
+        } else if light {
+            Rgba::from_hex(0xD97706, 1.0)
+        } else {
+            Rgba::from_hex(0xFBBF24, 1.0)
+        };
+    }
+    if !has_ip {
+        return if light {
+            Rgba::from_hex(0x94A3B8, 1.0)
+        } else {
+            Rgba::from_hex(0x64748B, 1.0)
+        };
+    }
+    if bebop {
+        Rgba::from_hex(0x1A9E96, 1.0)
+    } else if light {
+        Rgba::from_hex(0x0284C7, 1.0)
+    } else {
+        Rgba::from_hex(0x38BDF8, 1.0)
+    }
+}
+
 fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOptions<'_>) {
     let scale = opts.dpi_scale.clamp(0.75, 3.5);
     let inv_scale = 1.0 / scale;
     let aa = 0.65 * inv_scale;
     let is_orb = opts.style == "orb";
+    let show_ip = opts.show_ip;
     let bebop = opts.bebop;
     let light = opts.light && !bebop;
     let flash = opts.trim_flash.clamp(0.0, 1.0);
+    let ip_flash = opts.ip_flash.clamp(0.0, 1.0);
 
-    let (bl, bt, br, bb) = body_dip_rect(opts.style);
+    let (bl, bt, br, bb) = body_dip_rect(opts.style, show_ip);
     let bw = br - bl;
     let bh = bb - bt;
     let bcx = (bl + br) * 0.5;
@@ -775,10 +899,26 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
     let hy = bh * 0.5;
     let corner_r = if is_orb { hx } else { hy };
 
+    let (pl, pt_y, pr, pb_y) = orb_ip_pill_rect();
+    let pcx = (pl + pr) * 0.5;
+    let pcy = (pt_y + pb_y) * 0.5;
+    let phx = (pr - pl) * 0.5;
+    let phy = (pb_y - pt_y) * 0.5;
+
     let tel = opts.telemetry;
     let (ram_c0, ram_c1) = ram_gradient(tel.ram_percent, light, bebop, flash);
     let (cpu_c0, cpu_c1) = cpu_gradient(tel.cpu_percent, light, bebop);
     let (tmp_c0, tmp_c1) = temp_colors(tel.display_temp_c, light, bebop);
+    let ip_dot = ip_status_dot_color(
+        tel.ip_online,
+        tel.ip_mismatch,
+        ip_flash,
+        tel.display_ip.is_some(),
+        light,
+        bebop,
+    );
+    let ip_alert_hex = if bebop { 0xD92B5A } else { 0xF59E0B };
+    let ip_alert_rim = if bebop { 0xF04B78 } else { 0xFBBF24 };
 
     let ram_frac = tel.ram_percent.min(100) as f32 / 100.0;
     let cpu_frac = tel.cpu_percent.min(100) as f32 / 100.0;
@@ -831,7 +971,15 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
             if flash > 0.01 && d_body > -0.5 && d_body < 8.5 {
                 let g = d_body.max(0.0);
                 let fa = 0.42 * flash * (-g * g / (2.0 * 3.2 * 3.2)).exp();
-                over_premul(&mut acc, Rgba::from_hex(0x10B981, fa));
+                let fc = if bebop { 0x1A9E96 } else { 0x10B981 };
+                over_premul(&mut acc, Rgba::from_hex(fc, fa));
+            }
+            // Amber/magenta IP-change alert halo outside capsule/orb edge.
+            let alert_glow = ip_flash.max(if tel.ip_mismatch && show_ip { 0.35 } else { 0.0 });
+            if alert_glow > 0.01 && d_body > -0.5 && d_body < 8.5 {
+                let g = d_body.max(0.0);
+                let fa = 0.42 * alert_glow * (-g * g / (2.0 * 3.3 * 3.3)).exp();
+                over_premul(&mut acc, Rgba::from_hex(ip_alert_hex, fa));
             }
 
             // 2. Frosted glass body fill + subtle directional sheen + ambient accent tint.
@@ -963,7 +1111,12 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                     if py >= bt + 12.0 && py <= bb - 12.0 {
                         let dt = ((py - (bt + 12.0)) / (bh - 24.0)).clamp(0.0, 1.0);
                         let taper = (dt * std::f32::consts::PI).sin();
-                        for div_x in [bl + 84.5, bl + 162.5] {
+                        let divs: &[f32] = if show_ip {
+                            &[bl + 84.5, bl + 162.5, bl + 228.5]
+                        } else {
+                            &[bl + 84.5, bl + 162.5]
+                        };
+                        for &div_x in divs {
                             let dd = (px - div_x).abs();
                             if dd < 1.2 {
                                 let da = smoothstep(0.55 + aa * 0.4, 0.0, dd)
@@ -975,6 +1128,25 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                                     Rgba::from_hex(0xE2E8F0, da)
                                 };
                                 over_premul(&mut acc, dc);
+                            }
+                        }
+                    }
+
+                    // Glowing status indicator dot in the 4th IP slot.
+                    if show_ip {
+                        let dcx = bl + 240.0;
+                        let dcy = bt + 33.4;
+                        let dd = (px - dcx).hypot(py - dcy) - 2.35;
+                        if dd < 6.0 {
+                            if dd > -0.2 {
+                                let g = dd.max(0.0);
+                                let ga = (if light { 0.16 } else { 0.36 })
+                                    * (-g * g / (2.0 * 2.1 * 2.1)).exp();
+                                over_premul(&mut acc, Rgba { a: ga, ..ip_dot });
+                            }
+                            let da = smoothstep(aa, -aa, dd);
+                            if da > 0.0 {
+                                over_premul(&mut acc, Rgba { a: da, ..ip_dot });
                             }
                         }
                     }
@@ -1005,6 +1177,11 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                     let rim = if flash > 0.01 {
                         let fc = if bebop { 0x1A9E96 } else { 0x34D399 };
                         base_rim.lerp(Rgba::from_hex(fc, (0.78 * rim_cov).min(0.88)), flash)
+                    } else if alert_glow > 0.01 {
+                        base_rim.lerp(
+                            Rgba::from_hex(ip_alert_rim, (0.82 * rim_cov).min(0.90)),
+                            alert_glow,
+                        )
                     } else {
                         base_rim
                     };
@@ -1017,6 +1194,94 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                     let out_cov = smoothstep(0.45 + aa * 0.5, 0.0, out_d);
                     if out_cov > 0.0 {
                         over_premul(&mut acc, Rgba::from_hex(0x0F172A, 0.14 * out_cov));
+                    }
+                }
+            }
+
+            // 5. Docked mini frosted glass IP pill directly beneath the dual-ring orb.
+            if is_orb && show_ip && py >= pt_y - 10.0 {
+                let d_pill = sd_rounded_box(px, py, pcx, pcy, phx, phy, phy);
+                if d_pill > -1.0 && d_pill < 15.0 {
+                    let dc = sd_rounded_box(px, py - 1.2, pcx, pcy, phx, phy, phy).max(0.0);
+                    let da = sd_rounded_box(px, py - 3.2, pcx, pcy, phx - 0.3, phy - 0.3, phy - 0.3)
+                        .max(0.0);
+                    let sh_c =
+                        (if light { 0.12 } else { 0.26 }) * (-dc * dc / (2.0 * 1.8 * 1.8)).exp();
+                    let sh_a =
+                        (if light { 0.14 } else { 0.28 }) * (-da * da / (2.0 * 4.6 * 4.6)).exp();
+                    let sc = if light {
+                        Rgba::from_hex(0x0F172A, (sh_c + sh_a).min(0.36))
+                    } else {
+                        Rgba::from_hex(0x020617, (sh_c + sh_a).min(0.55))
+                    };
+                    over_premul(&mut acc, sc);
+                }
+                if alert_glow > 0.01 && d_pill > -0.5 && d_pill < 7.0 {
+                    let g = d_pill.max(0.0);
+                    let fa = 0.45 * alert_glow * (-g * g / (2.0 * 2.6 * 2.6)).exp();
+                    over_premul(&mut acc, Rgba::from_hex(ip_alert_hex, fa));
+                }
+                let pill_cov = smoothstep(aa, -aa, d_pill);
+                if pill_cov > 0.0 {
+                    let p_vt = ((py - pt_y) / (pb_y - pt_y)).clamp(0.0, 1.0);
+                    let mut pfill = bg_top.lerp(bg_bot, p_vt);
+                    pfill.a *= pill_cov;
+                    over_premul(&mut acc, pfill);
+
+                    if bebop {
+                        let gx = (px % 6.0) - 3.0;
+                        let gy = (py % 6.0) - 3.0;
+                        let hd = gx.hypot(gy);
+                        if hd < 1.0 {
+                            let ha = smoothstep(0.9, 0.25, hd) * 0.04 * pill_cov;
+                            over_premul(&mut acc, Rgba::from_hex(0xF2EFE9, ha));
+                        }
+                    }
+
+                    // Glowing live IP dot at left end of docked pill.
+                    let pdx = pl + 11.5;
+                    let pdd = (px - pdx).hypot(py - pcy) - 2.3;
+                    if pdd < 5.5 {
+                        if pdd > -0.2 {
+                            let g = pdd.max(0.0);
+                            let ga = (if light { 0.16 } else { 0.36 })
+                                * (-g * g / (2.0 * 1.9 * 1.9)).exp();
+                            over_premul(&mut acc, Rgba { a: ga, ..ip_dot });
+                        }
+                        let da = smoothstep(aa, -aa, pdd);
+                        if da > 0.0 {
+                            over_premul(&mut acc, Rgba { a: da, ..ip_dot });
+                        }
+                    }
+
+                    let prim_d = (d_pill + 0.55).abs();
+                    let prim_c = smoothstep(0.55 + aa * 0.45, 0.0, prim_d) * pill_cov;
+                    if prim_c > 0.0 {
+                        let tw = (1.0 - p_vt).powf(1.4);
+                        let base_pr = if bebop {
+                            Rgba::from_hex(0xF2C12E, (0.34 + 0.30 * tw) * prim_c)
+                        } else if light {
+                            Rgba::from_hex(0xFFFFFF, (0.25 + 0.60 * tw) * prim_c)
+                        } else {
+                            let hb = if opts.hovered { 0.12 } else { 0.0 };
+                            Rgba::from_hex(0xDBEAFE, (0.10 + 0.22 * tw + hb) * prim_c)
+                        };
+                        let pr_col = if alert_glow > 0.01 {
+                            base_pr.lerp(
+                                Rgba::from_hex(ip_alert_rim, (0.85 * prim_c).min(0.92)),
+                                alert_glow,
+                            )
+                        } else {
+                            base_pr
+                        };
+                        over_premul(&mut acc, pr_col);
+                    }
+                    if light {
+                        let od = (d_pill + 0.1).abs();
+                        let oc = smoothstep(0.45 + aa * 0.5, 0.0, od);
+                        if oc > 0.0 {
+                            over_premul(&mut acc, Rgba::from_hex(0x0F172A, 0.14 * oc));
+                        }
                     }
                 }
             }
@@ -1304,6 +1569,83 @@ fn paint_gdiplus_text(
                     11.0,
                     true,
                 );
+
+                // Docked mini IP pill text beneath the orb.
+                if opts.show_ip {
+                    let (pl, pt_y, pr, pb_y) = orb_ip_pill_rect();
+                    let ip_alert_col: u32 = if bebop {
+                        0xFFF04B78
+                    } else if light {
+                        0xFFD97706
+                    } else {
+                        0xFFFBBF24
+                    };
+                    let ip_err_col: u32 = if bebop {
+                        0xFFD92B5A
+                    } else if light {
+                        0xFFDC2626
+                    } else {
+                        0xFFFB7185
+                    };
+                    if opts.ip_flash > 0.62 {
+                        draw_text(
+                            fam_cjk,
+                            "IP 已变更",
+                            9.2,
+                            true,
+                            ip_alert_col,
+                            pl + 17.0,
+                            pt_y + 1.0,
+                            (pr - pl) - 23.0,
+                            pb_y - pt_y - 2.0,
+                            true,
+                        );
+                    } else if !tel.ip_online && tel.display_ip.is_none() {
+                        draw_text(
+                            fam_cjk,
+                            "网络离线",
+                            9.0,
+                            true,
+                            ip_err_col,
+                            pl + 17.0,
+                            pt_y + 1.0,
+                            (pr - pl) - 23.0,
+                            pb_y - pt_y - 2.0,
+                            true,
+                        );
+                    } else {
+                        let ip_text = tel.display_ip.as_deref().unwrap_or("待检测");
+                        let is_cjk = tel.display_ip.is_none();
+                        let sz = if ip_text.len() >= 15 {
+                            8.9
+                        } else if ip_text.len() >= 13 {
+                            9.4
+                        } else {
+                            9.9
+                        };
+                        let col = if tel.ip_mismatch {
+                            ip_err_col
+                        } else if opts.ip_flash > 0.08 {
+                            ip_alert_col
+                        } else if tel.display_ip.is_some() {
+                            ink_primary
+                        } else {
+                            ink_muted
+                        };
+                        draw_text(
+                            if is_cjk { fam_cjk } else { fam_latin },
+                            ip_text,
+                            sz,
+                            true,
+                            col,
+                            pl + 17.0,
+                            pt_y + 1.0,
+                            (pr - pl) - 23.0,
+                            pb_y - pt_y - 2.0,
+                            true,
+                        );
+                    }
+                }
             } else {
                 // Capsule 3-slot side-by-side labels next to rings / thermometer.
                 // Slot 1: RAM
@@ -1405,6 +1747,125 @@ fn paint_gdiplus_text(
                     13.0,
                     false,
                 );
+
+                // Slot 4: Live IP (when show_ip is enabled)
+                if opts.show_ip {
+                    let ip_alert_col: u32 = if bebop {
+                        0xFFF04B78
+                    } else if light {
+                        0xFFD97706
+                    } else {
+                        0xFFFBBF24
+                    };
+                    let ip_err_col: u32 = if bebop {
+                        0xFFD92B5A
+                    } else if light {
+                        0xFFDC2626
+                    } else {
+                        0xFFFB7185
+                    };
+                    let ip_accent_col: u32 = if bebop {
+                        0xFF2CC7BD
+                    } else if light {
+                        0xFF0284C7
+                    } else {
+                        0xFF38BDF8
+                    };
+                    let ip_text = tel.display_ip.as_deref().unwrap_or("待检测");
+                    let is_cjk_ip = tel.display_ip.is_none();
+                    let ip_sz = if is_cjk_ip {
+                        10.8
+                    } else if ip_text.len() >= 15 {
+                        9.9
+                    } else if ip_text.len() >= 13 {
+                        10.6
+                    } else {
+                        11.5
+                    };
+                    let ip_top_col = if tel.display_ip.is_none() {
+                        ink_muted
+                    } else if opts.ip_flash > 0.08 {
+                        ip_alert_col
+                    } else {
+                        ink_primary
+                    };
+                    draw_text(
+                        if is_cjk_ip { fam_cjk } else { fam_latin },
+                        ip_text,
+                        ip_sz,
+                        true,
+                        ip_top_col,
+                        bl + 236.5,
+                        bt + 9.0,
+                        100.0,
+                        18.0,
+                        false,
+                    );
+
+                    if opts.ip_flash > 0.08 {
+                        draw_text(
+                            fam_cjk,
+                            "IP 已变更",
+                            8.2,
+                            true,
+                            ip_alert_col,
+                            bl + 245.5,
+                            bt + 27.0,
+                            88.0,
+                            13.0,
+                            false,
+                        );
+                    } else if !tel.ip_online {
+                        draw_text(
+                            fam_cjk,
+                            "检测离线",
+                            8.2,
+                            true,
+                            ip_err_col,
+                            bl + 245.5,
+                            bt + 27.0,
+                            88.0,
+                            13.0,
+                            false,
+                        );
+                    } else if tel.ip_mismatch {
+                        draw_text(
+                            fam_cjk,
+                            "偏离预期",
+                            8.2,
+                            true,
+                            ip_err_col,
+                            bl + 245.5,
+                            bt + 27.0,
+                            88.0,
+                            13.0,
+                            false,
+                        );
+                    } else {
+                        let sub_lbl = if tel.display_ip_label.is_empty() {
+                            "IP"
+                        } else {
+                            tel.display_ip_label.as_str()
+                        };
+                        let has_non_ascii = !sub_lbl.is_ascii();
+                        draw_text(
+                            if has_non_ascii { fam_cjk } else { fam_latin },
+                            sub_lbl,
+                            8.0,
+                            true,
+                            if tel.display_ip.is_some() {
+                                ip_accent_col
+                            } else {
+                                ink_muted
+                            },
+                            bl + 245.5,
+                            bt + 27.0,
+                            88.0,
+                            13.0,
+                            false,
+                        );
+                    }
+                }
             }
 
             if !fam_latin.is_null() {
@@ -1476,8 +1937,9 @@ mod win_window {
 
     use super::sensors::{system_prefers_light, CpuSampler, NvmlSession};
     use super::{
-        body_dip_rect, canvas_dip_size, clamp_and_snap_pos, pick_display_temp, render_widget_into,
-        save_config_to_store, FloatBallEvent, RenderOptions, SharedState,
+        canvas_dip_size, clamp_and_snap_pos, outer_visible_dip_rect, pick_display_ip,
+        pick_display_temp, render_widget_into, save_config_to_store, FloatBallEvent,
+        RenderOptions, SharedState,
     };
     const WM_MOUSELEAVE: u32 = 0x02A3;
     use crate::core::store::Store;
@@ -1486,6 +1948,8 @@ mod win_window {
     pub const MSG_APPLY_CONFIG: u32 = WM_APP + 1;
     pub const MSG_TRIM_FLASH: u32 = WM_APP + 2;
     pub const MSG_RESET_POS: u32 = WM_APP + 3;
+    pub const MSG_IP_UPDATED: u32 = WM_APP + 4;
+    pub const MSG_IP_ALERT: u32 = WM_APP + 5;
 
     const TIMER_SAMPLE: usize = 1;
     const TIMER_FLASH: usize = 2;
@@ -1501,6 +1965,14 @@ mod win_window {
     const CMD_THEME_BEBOP: i32 = 1023;
     const CMD_TRIM_NOW: i32 = 1030;
     const CMD_OPEN_MEMORY: i32 = 1031;
+    const CMD_COPY_IP: i32 = 1032;
+    const CMD_CHECK_IP_NOW: i32 = 1033;
+    const CMD_OPEN_IP: i32 = 1034;
+    const CMD_TOGGLE_SHOW_IP: i32 = 1035;
+    const CMD_IP_AUTO: i32 = 1036;
+    const CMD_IP_PUBLIC: i32 = 1037;
+    const CMD_IP_LAN: i32 = 1038;
+    const CMD_TOGGLE_MASK_IP: i32 = 1039;
     const CMD_TOGGLE_TOPMOST: i32 = 1040;
     const CMD_TOGGLE_LOCK: i32 = 1041;
     const CMD_TOGGLE_SNAP: i32 = 1042;
@@ -1512,6 +1984,39 @@ mod win_window {
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn copy_text_to_clipboard(text: &str) {
+        use windows::Win32::Foundation::{GlobalFree, HANDLE};
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        };
+        const CF_UNICODETEXT: u32 = 13;
+
+        let wide = to_wide(text);
+        let bytes = wide.len() * std::mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(HWND::default()).is_err() {
+                return;
+            }
+            let _ = EmptyClipboard();
+            if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
+                let ptr = GlobalLock(hmem);
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
+                    let _ = GlobalUnlock(hmem);
+                    if SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_err() {
+                        let _ = GlobalFree(hmem);
+                    }
+                } else {
+                    let _ = GlobalFree(hmem);
+                }
+            }
+            let _ = CloseClipboard();
+        }
     }
 
     struct DibSurface {
@@ -1592,6 +2097,9 @@ mod win_window {
         nvml: Option<NvmlSession>,
         last_ssd_poll: Option<Instant>,
         last_ssd_temp: Option<i32>,
+        last_lan_poll: Option<Instant>,
+        local_lan_ip: Option<String>,
+        local_lan_tun: bool,
         dpi_scale: f32,
         dib: Option<DibSurface>,
         hovered: bool,
@@ -1601,12 +2109,13 @@ mod win_window {
         drag_cursor_start: POINT,
         drag_win_start: POINT,
         flash_until: Option<Instant>,
+        ip_flash_until: Option<Instant>,
         last_interval_ms: u32,
     }
 
     impl WindowCtx {
         fn current_px_size(&self) -> (i32, i32) {
-            let (cw, ch) = canvas_dip_size(&self.config.style);
+            let (cw, ch) = canvas_dip_size(&self.config.style, self.config.show_ip);
             (
                 (cw * self.dpi_scale).round().max(16.0) as i32,
                 (ch * self.dpi_scale).round().max(16.0) as i32,
@@ -1614,8 +2123,8 @@ mod win_window {
         }
 
         fn padding_px(&self) -> (i32, i32, i32, i32) {
-            let (cw, ch) = canvas_dip_size(&self.config.style);
-            let (bl, bt, br, bb) = body_dip_rect(&self.config.style);
+            let (cw, ch) = canvas_dip_size(&self.config.style, self.config.show_ip);
+            let (bl, bt, br, bb) = outer_visible_dip_rect(&self.config.style, self.config.show_ip);
             (
                 (bl * self.dpi_scale).round() as i32,
                 (bt * self.dpi_scale).round() as i32,
@@ -1754,8 +2263,37 @@ mod win_window {
                 self.last_ssd_poll = Some(Instant::now());
             }
 
+            // Pure local zero-packet LAN IP refresh every 5s (no outbound traffic).
+            let should_poll_lan = force_ssd
+                || self
+                    .last_lan_poll
+                    .map(|t| t.elapsed() >= Duration::from_secs(5))
+                    .unwrap_or(true);
+            if should_poll_lan {
+                let (lip, ltun) = crate::core::ip_guard::detect_local_ipv4();
+                self.local_lan_ip = lip;
+                self.local_lan_tun = ltun;
+                self.last_lan_poll = Some(Instant::now());
+            }
+
+            let ip_snap = self.shared.ip_snapshot.lock().clone();
+            let eff_lan = self.local_lan_ip.clone().or(ip_snap.lan_ip.clone());
+            let eff_tun = if self.local_lan_ip.is_some() {
+                self.local_lan_tun
+            } else {
+                ip_snap.lan_is_tun
+            };
+
             let (disp_t, disp_lbl) =
                 pick_display_temp(&self.config.temp_source, gpu_temp, self.last_ssd_temp);
+            let (disp_ip, disp_ip_lbl) = pick_display_ip(
+                &self.config.ip_display,
+                ip_snap.public_ip.as_deref(),
+                ip_snap.public_country.as_deref(),
+                eff_lan.as_deref(),
+                eff_tun,
+                self.config.mask_ip,
+            );
 
             self.telemetry = FloatBallTelemetry {
                 ram_percent: ram_pct.min(100),
@@ -1768,6 +2306,18 @@ mod win_window {
                 ssd_temp_c: self.last_ssd_temp,
                 display_temp_c: disp_t,
                 display_temp_label: disp_lbl.to_string(),
+                public_ip: ip_snap.public_ip,
+                public_ip_country: ip_snap.public_country,
+                public_ip_location: if ip_snap.public_location.is_empty() {
+                    None
+                } else {
+                    Some(ip_snap.public_location)
+                },
+                lan_ip: eff_lan,
+                display_ip: disp_ip,
+                display_ip_label: disp_ip_lbl,
+                ip_online: ip_snap.online,
+                ip_mismatch: ip_snap.expected_mismatch,
             };
             *self.shared.telemetry.lock() = self.telemetry.clone();
             self.shared
@@ -1778,20 +2328,69 @@ mod win_window {
                 .store(self.last_ssd_temp.is_some(), Ordering::Relaxed);
         }
 
-        fn trim_flash_strength(&mut self, hwnd: HWND) -> f32 {
-            let Some(until) = self.flash_until else {
-                return 0.0;
+        fn refresh_ip_fields_only(&mut self) {
+            let ip_snap = self.shared.ip_snapshot.lock().clone();
+            let eff_lan = ip_snap.lan_ip.clone().or_else(|| self.local_lan_ip.clone());
+            let eff_tun = if ip_snap.lan_ip.is_some() {
+                ip_snap.lan_is_tun
+            } else {
+                self.local_lan_tun
             };
+            let (disp_ip, disp_ip_lbl) = pick_display_ip(
+                &self.config.ip_display,
+                ip_snap.public_ip.as_deref(),
+                ip_snap.public_country.as_deref(),
+                eff_lan.as_deref(),
+                eff_tun,
+                self.config.mask_ip,
+            );
+            self.telemetry.public_ip = ip_snap.public_ip;
+            self.telemetry.public_ip_country = ip_snap.public_country;
+            self.telemetry.public_ip_location = if ip_snap.public_location.is_empty() {
+                None
+            } else {
+                Some(ip_snap.public_location)
+            };
+            self.telemetry.lan_ip = eff_lan;
+            self.telemetry.display_ip = disp_ip;
+            self.telemetry.display_ip_label = disp_ip_lbl;
+            self.telemetry.ip_online = ip_snap.online;
+            self.telemetry.ip_mismatch = ip_snap.expected_mismatch;
+            *self.shared.telemetry.lock() = self.telemetry.clone();
+        }
+
+        fn active_flash_strengths(&mut self, hwnd: HWND) -> (f32, f32) {
             let now = Instant::now();
-            if now >= until {
-                self.flash_until = None;
+            let trim_s = match self.flash_until {
+                Some(until) if now < until => {
+                    let rem = (until - now).as_secs_f32();
+                    (rem / 1.35).clamp(0.0, 1.0).powf(0.75)
+                }
+                Some(_) => {
+                    self.flash_until = None;
+                    0.0
+                }
+                None => 0.0,
+            };
+            let ip_s = match self.ip_flash_until {
+                Some(until) if now < until => {
+                    let rem = (until - now).as_secs_f32();
+                    let env = (rem / 6.0).clamp(0.0, 1.0).powf(0.65);
+                    let pulse = 0.65 + 0.35 * (rem * 4.2).sin().abs();
+                    (env * pulse).clamp(0.0, 1.0)
+                }
+                Some(_) => {
+                    self.ip_flash_until = None;
+                    0.0
+                }
+                None => 0.0,
+            };
+            if self.flash_until.is_none() && self.ip_flash_until.is_none() {
                 unsafe {
                     let _ = KillTimer(hwnd, TIMER_FLASH);
                 }
-                return 0.0;
             }
-            let rem = (until - now).as_secs_f32();
-            (rem / 1.35).clamp(0.0, 1.0).powf(0.75)
+            (trim_s, ip_s)
         }
 
         fn paint(&mut self, hwnd: HWND) {
@@ -1803,14 +2402,16 @@ mod win_window {
             if recreate {
                 self.dib = DibSurface::create(w, h);
             }
-            let flash = self.trim_flash_strength(hwnd);
+            let (flash, ip_flash) = self.active_flash_strengths(hwnd);
             let (light, bebop) = self.resolve_palette();
             let opts = RenderOptions {
                 style: &self.config.style,
+                show_ip: self.config.show_ip,
                 light,
                 bebop,
                 hovered: self.hovered,
                 trim_flash: flash,
+                ip_flash,
                 dpi_scale: self.dpi_scale,
                 telemetry: &self.telemetry,
             };
@@ -1923,10 +2524,66 @@ mod win_window {
                 if let Some(st) = self.telemetry.ssd_temp_c {
                     add_info(&format!("SSD 温度 {st}°C (NVMe)"));
                 }
+                if let Some(ref pip) = self.telemetry.public_ip {
+                    let shown = if self.config.mask_ip {
+                        crate::core::ip_guard::mask_ip_addr(pip)
+                    } else {
+                        pip.clone()
+                    };
+                    let loc = self
+                        .telemetry
+                        .public_ip_location
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default();
+                    add_info(&format!("公网 IP  {shown}{loc}"));
+                }
+                if let Some(ref lip) = self.telemetry.lan_ip {
+                    let shown = if self.config.mask_ip {
+                        crate::core::ip_guard::mask_ip_addr(lip)
+                    } else {
+                        lip.clone()
+                    };
+                    add_info(&format!("局域网 IP  {shown}"));
+                }
                 add_sep();
 
                 add_item(CMD_TRIM_NOW, "一键整理内存（温和工作集）", false);
                 add_item(CMD_OPEN_MEMORY, "打开内存实时监控面板", false);
+                add_sep();
+
+                let raw_copy_ip = match self.config.ip_display.as_str() {
+                    "public" => self.telemetry.public_ip.clone(),
+                    "lan" => self.telemetry.lan_ip.clone(),
+                    _ => self
+                        .telemetry
+                        .public_ip
+                        .clone()
+                        .or_else(|| self.telemetry.lan_ip.clone()),
+                };
+                if raw_copy_ip.is_some() {
+                    add_item(CMD_COPY_IP, "复制当前完整 IP", false);
+                }
+                add_item(CMD_CHECK_IP_NOW, "立即检测公网 IP", false);
+                add_item(CMD_OPEN_IP, "打开 IP 变更监控面板", false);
+                add_item(CMD_TOGGLE_SHOW_IP, "显示实时 IP 栏", self.config.show_ip);
+                add_item(
+                    CMD_IP_AUTO,
+                    "IP 来源：自动（优先公网）",
+                    self.config.ip_display == "auto",
+                );
+                add_item(
+                    CMD_IP_PUBLIC,
+                    "IP 来源：仅公网出口",
+                    self.config.ip_display == "public",
+                );
+                add_item(
+                    CMD_IP_LAN,
+                    "IP 来源：仅局域网 IPv4",
+                    self.config.ip_display == "lan",
+                );
+                add_item(CMD_TOGGLE_MASK_IP, "IP 隐私打码", self.config.mask_ip);
                 add_sep();
 
                 add_item(
@@ -1995,6 +2652,38 @@ mod win_window {
                     }
                     CMD_OPEN_MEMORY => {
                         self.emit_event(FloatBallEvent::OpenRoute("hardware:memory".into()));
+                    }
+                    CMD_COPY_IP => {
+                        if let Some(ip) = raw_copy_ip {
+                            copy_text_to_clipboard(&ip);
+                        }
+                    }
+                    CMD_CHECK_IP_NOW => {
+                        self.emit_event(FloatBallEvent::CheckIpNow);
+                    }
+                    CMD_OPEN_IP => {
+                        self.emit_event(FloatBallEvent::OpenRoute("network:ip".into()));
+                    }
+                    CMD_TOGGLE_SHOW_IP => {
+                        self.config.show_ip = !self.config.show_ip;
+                        changed = true;
+                        re_clamp = true;
+                    }
+                    CMD_IP_AUTO => {
+                        self.config.ip_display = "auto".into();
+                        changed = true;
+                    }
+                    CMD_IP_PUBLIC => {
+                        self.config.ip_display = "public".into();
+                        changed = true;
+                    }
+                    CMD_IP_LAN => {
+                        self.config.ip_display = "lan".into();
+                        changed = true;
+                    }
+                    CMD_TOGGLE_MASK_IP => {
+                        self.config.mask_ip = !self.config.mask_ip;
+                        changed = true;
                     }
                     CMD_STYLE_CAPSULE => {
                         if self.config.style != "capsule" {
@@ -2081,7 +2770,7 @@ mod win_window {
                     );
                     self.telemetry.display_temp_c = dt;
                     self.telemetry.display_temp_label = dl.to_string();
-                    *self.shared.telemetry.lock() = self.telemetry.clone();
+                    self.refresh_ip_fields_only();
                     self.apply_window_styles(hwnd);
                     self.paint(hwnd);
                     if re_clamp {
@@ -2111,6 +2800,14 @@ mod win_window {
             self.flash_until = Some(Instant::now() + Duration::from_millis(1350));
             unsafe {
                 let _ = SetTimer(hwnd, TIMER_FLASH, 55, None);
+            }
+            self.paint(hwnd);
+        }
+
+        fn start_ip_flash(&mut self, hwnd: HWND) {
+            self.ip_flash_until = Some(Instant::now() + Duration::from_secs(6));
+            unsafe {
+                let _ = SetTimer(hwnd, TIMER_FLASH, 80, None);
             }
             self.paint(hwnd);
         }
@@ -2144,7 +2841,8 @@ mod win_window {
                     let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                     return LRESULT(0);
                 }
-                let style_changed = next.style != ctx.config.style;
+                let size_changed =
+                    next.style != ctx.config.style || next.show_ip != ctx.config.show_ip;
                 ctx.config = next;
                 let (dt, dl) = pick_display_temp(
                     &ctx.config.temp_source,
@@ -2153,10 +2851,10 @@ mod win_window {
                 );
                 ctx.telemetry.display_temp_c = dt;
                 ctx.telemetry.display_temp_label = dl.to_string();
-                *ctx.shared.telemetry.lock() = ctx.telemetry.clone();
+                ctx.refresh_ip_fields_only();
                 ctx.apply_window_styles(hwnd);
                 ctx.paint(hwnd);
-                if style_changed {
+                if size_changed {
                     ctx.ensure_visible_after_display_change(hwnd);
                 }
                 LRESULT(0)
@@ -2164,6 +2862,16 @@ mod win_window {
             MSG_TRIM_FLASH => {
                 ctx.sample_telemetry(false);
                 ctx.start_flash(hwnd);
+                LRESULT(0)
+            }
+            MSG_IP_UPDATED => {
+                ctx.refresh_ip_fields_only();
+                ctx.paint(hwnd);
+                LRESULT(0)
+            }
+            MSG_IP_ALERT => {
+                ctx.refresh_ip_fields_only();
+                ctx.start_ip_flash(hwnd);
                 LRESULT(0)
             }
             MSG_RESET_POS => {
@@ -2302,6 +3010,9 @@ mod win_window {
                     "open_overview" => {
                         ctx.emit_event(FloatBallEvent::OpenRoute("overview".into()));
                     }
+                    "open_ip" => {
+                        ctx.emit_event(FloatBallEvent::OpenRoute("network:ip".into()));
+                    }
                     _ => {
                         ctx.emit_event(FloatBallEvent::OpenRoute("hardware:memory".into()));
                     }
@@ -2432,6 +3143,9 @@ mod win_window {
                 nvml,
                 last_ssd_poll: None,
                 last_ssd_temp: None,
+                last_lan_poll: None,
+                local_lan_ip: None,
+                local_lan_tun: false,
                 dpi_scale,
                 dib: None,
                 hovered: false,
@@ -2441,6 +3155,7 @@ mod win_window {
                 drag_cursor_start: POINT::default(),
                 drag_win_start: POINT::default(),
                 flash_until: None,
+                ip_flash_until: None,
                 last_interval_ms: interval_ms,
             });
 
@@ -2505,6 +3220,7 @@ mod win_window {
 struct SharedState {
     config: Mutex<FloatBallConfig>,
     telemetry: Mutex<FloatBallTelemetry>,
+    ip_snapshot: Mutex<IpGuardSnapshot>,
     app_theme: Mutex<String>,
     callback: Mutex<Option<FloatBallCallback>>,
     running: AtomicBool,
@@ -2521,13 +3237,18 @@ pub struct FloatBallManager {
 }
 
 impl FloatBallManager {
-    pub fn new(store: Arc<Store>, initial_app_theme: String) -> Arc<Self> {
+    pub fn new(
+        store: Arc<Store>,
+        initial_app_theme: String,
+        initial_ip: IpGuardSnapshot,
+    ) -> Arc<Self> {
         let cfg = load_config(&store);
         let mgr = Arc::new(Self {
             store,
             shared: Arc::new(SharedState {
                 config: Mutex::new(cfg),
                 telemetry: Mutex::new(FloatBallTelemetry::default()),
+                ip_snapshot: Mutex::new(initial_ip),
                 app_theme: Mutex::new(initial_app_theme),
                 callback: Mutex::new(None),
                 running: AtomicBool::new(false),
@@ -2562,6 +3283,19 @@ impl FloatBallManager {
     pub fn trigger_trim_flash(&self) {
         #[cfg(windows)]
         win_window::post_hwnd(&self.shared, win_window::MSG_TRIM_FLASH);
+    }
+
+    pub fn sync_ip_snapshot(&self, snap: IpGuardSnapshot, trigger_alert: bool) {
+        *self.shared.ip_snapshot.lock() = snap;
+        #[cfg(windows)]
+        {
+            let msg = if trigger_alert {
+                win_window::MSG_IP_ALERT
+            } else {
+                win_window::MSG_IP_UPDATED
+            };
+            win_window::post_hwnd(&self.shared, msg);
+        }
     }
 
     pub fn update_config(&self, incoming: FloatBallConfig) -> AppResult<FloatBallStatus> {
@@ -2628,6 +3362,17 @@ impl FloatBallManager {
             let (nvml_ok, gpu_t, gpu_u, gpu_name) = (false, None, None, None);
             let ssd_t = crate::core::hardware::query_primary_nvme_temperature_c();
             let (disp_t, disp_lbl) = pick_display_temp(&cfg.temp_source, gpu_t, ssd_t);
+            let ip_snap = self.shared.ip_snapshot.lock().clone();
+            let (lan_live, lan_tun) = crate::core::ip_guard::detect_local_ipv4();
+            let eff_lan = lan_live.or(ip_snap.lan_ip.clone());
+            let (disp_ip, disp_ip_lbl) = pick_display_ip(
+                &cfg.ip_display,
+                ip_snap.public_ip.as_deref(),
+                ip_snap.public_country.as_deref(),
+                eff_lan.as_deref(),
+                lan_tun || ip_snap.lan_is_tun,
+                cfg.mask_ip,
+            );
             let tel = FloatBallTelemetry {
                 ram_percent: ram_pct.min(100),
                 ram_used_bytes: used,
@@ -2639,6 +3384,18 @@ impl FloatBallManager {
                 ssd_temp_c: ssd_t,
                 display_temp_c: disp_t,
                 display_temp_label: disp_lbl.to_string(),
+                public_ip: ip_snap.public_ip,
+                public_ip_country: ip_snap.public_country,
+                public_ip_location: if ip_snap.public_location.is_empty() {
+                    None
+                } else {
+                    Some(ip_snap.public_location)
+                },
+                lan_ip: eff_lan,
+                display_ip: disp_ip,
+                display_ip_label: disp_ip_lbl,
+                ip_online: ip_snap.online,
+                ip_mismatch: ip_snap.expected_mismatch,
             };
             (tel, nvml_ok, ssd_t.is_some())
         };
@@ -2728,6 +3485,9 @@ mod tests {
             snap_to_edge: true,
             locked: true,
             click_through: false,
+            show_ip: true,
+            ip_display: "satellite".into(),
+            mask_ip: false,
             pos_x: Some(100),
             pos_y: None,
         };
@@ -2735,6 +3495,7 @@ mod tests {
         assert_eq!(clean.style, "capsule");
         assert_eq!(clean.theme, "auto");
         assert_eq!(clean.temp_source, "auto");
+        assert_eq!(clean.ip_display, "auto");
         assert_eq!(clean.double_click_action, "open_memory");
         assert_eq!(clean.interval_secs, 5);
         assert_eq!(clean.opacity_percent, 60);
@@ -2782,36 +3543,49 @@ mod tests {
             ssd_temp_c: Some(36),
             display_temp_c: Some(45),
             display_temp_label: "GPU".into(),
+            public_ip: Some("104.28.14.9".into()),
+            public_ip_country: Some("JP".into()),
+            public_ip_location: Some("JP Tokyo · Cloudflare".into()),
+            lan_ip: Some("192.168.50.12".into()),
+            display_ip: Some("104.28.14.9".into()),
+            display_ip_label: "PUB · JP".into(),
+            ip_online: true,
+            ip_mismatch: false,
         };
-        let high = FloatBallTelemetry {
-            ram_percent: 88,
-            cpu_percent: 72,
-            gpu_temp_c: Some(76),
-            display_temp_c: Some(76),
+        let high_ip = FloatBallTelemetry {
+            ram_percent: 82,
+            cpu_percent: 68,
+            gpu_temp_c: Some(71),
+            display_temp_c: Some(71),
+            display_ip: Some("223.104.189.251".into()),
+            display_ip_label: "PUB · CN".into(),
             ..sample.clone()
         };
 
         let cases = [
-            ("capsule_dark", "capsule", false, false, false, 0.0, &sample),
-            ("capsule_light", "capsule", true, false, false, 0.0, &sample),
-            ("capsule_bebop", "capsule", false, true, false, 0.0, &sample),
-            ("capsule_bebop_high", "capsule", false, true, true, 0.0, &high),
-            ("capsule_dark_flash", "capsule", false, false, false, 0.85, &sample),
-            ("orb_dark", "orb", false, false, false, 0.0, &sample),
-            ("orb_light", "orb", true, false, false, 0.0, &sample),
-            ("orb_bebop", "orb", false, true, false, 0.0, &sample),
+            ("capsule_dark_ip", "capsule", true, false, false, false, 0.0, 0.0, &sample),
+            ("capsule_light_ip", "capsule", true, true, false, false, 0.0, 0.0, &sample),
+            ("capsule_bebop_ip", "capsule", true, false, true, false, 0.0, 0.0, &sample),
+            ("capsule_bebop_ip_chg", "capsule", true, false, true, true, 0.0, 0.85, &high_ip),
+            ("capsule_dark_ip_chg", "capsule", true, false, false, false, 0.0, 0.85, &high_ip),
+            ("orb_dark_ip", "orb", true, false, false, false, 0.0, 0.0, &sample),
+            ("orb_light_ip", "orb", true, true, false, false, 0.0, 0.0, &sample),
+            ("orb_bebop_ip", "orb", true, false, true, false, 0.0, 0.0, &sample),
+            ("capsule_compact", "capsule", false, false, false, false, 0.0, 0.0, &sample),
         ];
 
         let dump_dir = std::env::var("WINDECK_DUMP_PREVIEW_DIR").ok();
         let mut sheet_tiles: Vec<(String, i32, i32, Vec<u8>, bool)> = Vec::new();
 
-        for (name, style, light, bebop, hovered, flash, tel) in cases {
+        for (name, style, show_ip, light, bebop, hovered, flash, ip_flash, tel) in cases {
             let (w, h, buf) = render_widget_bgra(&RenderOptions {
                 style,
+                show_ip,
                 light,
                 bebop,
                 hovered,
                 trim_flash: flash,
+                ip_flash,
                 dpi_scale: 1.5,
                 telemetry: tel,
             });
@@ -2842,8 +3616,8 @@ mod tests {
 
         if let Some(dir) = dump_dir {
             let _ = std::fs::create_dir_all(&dir);
-            let sw = 920usize;
-            let sh = 620usize;
+            let sw = 1220usize;
+            let sh = 740usize;
             let mut rgba = vec![0u8; sw * sh * 4];
             // Left half dark desktop wallpaper gradient, right half light wallpaper gradient.
             for y in 0..sh {
@@ -2864,14 +3638,15 @@ mod tests {
                 }
             }
             let positions = [
-                (35, 30),   // capsule_dark
-                (495, 30),  // capsule_light
-                (35, 162),  // capsule_bebop
-                (35, 294),  // capsule_bebop_high
-                (495, 390), // capsule_dark_flash (test on light bg too!)
-                (40, 444),  // orb_dark
-                (540, 195), // orb_light
-                (235, 444), // orb_bebop
+                (26, 28),   // capsule_dark_ip
+                (636, 28),  // capsule_light_ip
+                (26, 160),  // capsule_bebop_ip
+                (26, 292),  // capsule_bebop_ip_chg
+                (26, 424),  // capsule_dark_ip_chg
+                (44, 540),  // orb_dark_ip
+                (680, 196), // orb_light_ip
+                (310, 540), // orb_bebop_ip
+                (660, 440), // capsule_compact
             ];
             for ((_, tw, th, tbuf, _), (ox, oy)) in sheet_tiles.iter().zip(positions.iter()) {
                 for y in 0..(*th as usize) {

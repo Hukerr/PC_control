@@ -1565,7 +1565,8 @@ export interface MemoryGuardTick {
 export type FloatBallStyle = 'capsule' | 'orb';
 export type FloatBallTheme = 'auto' | 'dark' | 'light' | 'bebop';
 export type FloatBallTempSource = 'auto' | 'gpu' | 'ssd';
-export type FloatBallDoubleClickAction = 'open_memory' | 'trim_memory' | 'open_overview';
+export type FloatBallIpDisplay = 'auto' | 'public' | 'lan';
+export type FloatBallDoubleClickAction = 'open_memory' | 'trim_memory' | 'open_overview' | 'open_ip';
 
 export interface FloatBallConfig {
   enabled: boolean;
@@ -1579,6 +1580,9 @@ export interface FloatBallConfig {
   snapToEdge: boolean;
   locked: boolean;
   clickThrough: boolean;
+  showIp: boolean;
+  ipDisplay: FloatBallIpDisplay | string;
+  maskIp: boolean;
   posX: number | null;
   posY: number | null;
 }
@@ -1594,6 +1598,14 @@ export interface FloatBallTelemetry {
   ssdTempC: number | null;
   displayTempC: number | null;
   displayTempLabel: string;
+  publicIp: string | null;
+  publicIpCountry: string | null;
+  publicIpLocation: string | null;
+  lanIp: string | null;
+  displayIp: string | null;
+  displayIpLabel: string;
+  ipOnline: boolean;
+  ipMismatch: boolean;
 }
 
 export interface FloatBallStatus {
@@ -1603,4 +1615,70 @@ export interface FloatBallStatus {
   nvmlAvailable: boolean;
   nvmeTempAvailable: boolean;
   cpuTempNote: string;
+}
+
+// ==================== Continuous IP Change Monitor (IpGuard) ====================
+
+export type IpProbeMode = 'global' | 'cn';
+
+export interface IpGuardConfig {
+  enabled: boolean;
+  intervalSecs: number;
+  watchPublic: boolean;
+  watchLan: boolean;
+  probeMode: IpProbeMode | string;
+  notifyWindows: boolean;
+  notifyFloatBall: boolean;
+  notifyToast: boolean;
+  soundOnChange: boolean;
+  maskIpInUi: boolean;
+  expectedPublicIp: string;
+}
+
+export interface IpChangeEvent {
+  id: string;
+  timestamp: string;
+  kind: 'public' | 'lan' | string;
+  oldIp: string | null;
+  newIp: string;
+  oldLocation: string;
+  newLocation: string;
+  source: string;
+  prevDurationSecs: number | null;
+  expectedMismatch: boolean;
+  note: string;
+}
+
+export interface IpGuardSnapshot {
+  publicIp: string | null;
+  publicLocation: string;
+  publicCountry: string | null;
+  publicSource: string | null;
+  publicSince: string | null;
+  lanIp: string | null;
+  lanIsTun: boolean;
+  lanSince: string | null;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  consecutiveFailures: number;
+  online: boolean;
+  expectedMismatch: boolean;
+  unreadChanges: number;
+}
+
+export interface IpGuardStatus {
+  config: IpGuardConfig;
+  running: boolean;
+  nextCheckInSecs: number;
+  snapshot: IpGuardSnapshot;
+  totalChanges: number;
+  events: IpChangeEvent[];
+}
+
+export interface IpGuardTick {
+  running: boolean;
+  nextCheckInSecs: number;
+  snapshot: IpGuardSnapshot;
+  totalChanges: number;
+  newEvents: IpChangeEvent[];
 }

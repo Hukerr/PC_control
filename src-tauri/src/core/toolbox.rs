@@ -1128,6 +1128,7 @@ const BACKUP_KV_KEYS: &[&str] = &[
     "display_layout_presets",
     crate::core::mem_guard::MEMORY_GUARD_CONFIG_KEY,
     crate::core::float_ball::FLOAT_BALL_CONFIG_KEY,
+    crate::core::ip_guard::IP_GUARD_CONFIG_KEY,
 ];
 
 pub fn export_config_bundle(store: &Store) -> AppResult<String> {
@@ -1200,6 +1201,7 @@ pub fn import_config_bundle(store: &Store, raw_json: &str) -> AppResult<ConfigIm
                     "display_layout_presets" => "显示器布局预设",
                     crate::core::mem_guard::MEMORY_GUARD_CONFIG_KEY => "内存监控与自动释放规则",
                     crate::core::float_ball::FLOAT_BALL_CONFIG_KEY => "桌面状态悬浮球配置",
+                    crate::core::ip_guard::IP_GUARD_CONFIG_KEY => "IP 变更监控规则",
                     _ => allowed,
                 };
                 imported_keys.push(label.into());

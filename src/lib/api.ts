@@ -38,6 +38,8 @@ import type {
   HealthCheckReport,
   HistoryItem,
   InstalledAppItem,
+  IpGuardConfig,
+  IpGuardStatus,
   MemoryGuardConfig,
   MemoryGuardStatus,
   MemorySnapshot,
@@ -360,6 +362,12 @@ export const api = {
   saveFloatBallConfig: (config: FloatBallConfig) =>
     invoke<FloatBallStatus>('save_float_ball_config', { config }),
   resetFloatBallPosition: () => invoke<FloatBallStatus>('reset_float_ball_position'),
+  getIpGuardStatus: () => invoke<IpGuardStatus>('get_ip_guard_status'),
+  saveIpGuardConfig: (config: IpGuardConfig) =>
+    invoke<IpGuardStatus>('save_ip_guard_config', { config }),
+  checkIpNow: () => invoke<IpGuardStatus>('check_ip_now'),
+  clearIpGuardEvents: () => invoke<void>('clear_ip_guard_events'),
+  ackIpGuardUnread: () => invoke<void>('ack_ip_guard_unread'),
   restartAsAdmin: (openRoute?: string | null) =>
     invoke<string>('restart_as_admin', { openRoute: openRoute ?? null }),
   minimizeToTrayOnly: () => {

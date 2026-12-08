@@ -2363,6 +2363,10 @@ fn default_fb_opacity() -> u32 {
     94
 }
 
+fn default_fb_ip_display() -> String {
+    "auto".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FloatBallConfig {
@@ -2371,13 +2375,13 @@ pub struct FloatBallConfig {
     /// "capsule" (sleek glass pill) | "orb" (classic circular dual-ring ball)
     #[serde(default = "default_fb_style")]
     pub style: String,
-    /// "auto" | "dark" | "light"
+    /// "auto" | "dark" | "light" | "bebop"
     #[serde(default = "default_fb_theme")]
     pub theme: String,
     /// "auto" (GPU first, fallback SSD) | "gpu" | "ssd"
     #[serde(default = "default_fb_temp_source")]
     pub temp_source: String,
-    /// "open_memory" | "trim_memory" | "open_overview"
+    /// "open_memory" | "trim_memory" | "open_overview" | "open_ip"
     #[serde(default = "default_fb_dblclick")]
     pub double_click_action: String,
     /// Sampling interval in seconds (1..=5).
@@ -2394,6 +2398,15 @@ pub struct FloatBallConfig {
     pub locked: bool,
     #[serde(default)]
     pub click_through: bool,
+    /// Whether to display the live IP slot / pill on the floating ball.
+    #[serde(default = "default_true")]
+    pub show_ip: bool,
+    /// "auto" (public IP when known, else local LAN IPv4) | "public" | "lan"
+    #[serde(default = "default_fb_ip_display")]
+    pub ip_display: String,
+    /// Masks middle octet on the floating ball (`104.28.*.9`) for screenshots/screen-sharing.
+    #[serde(default)]
+    pub mask_ip: bool,
     #[serde(default)]
     pub pos_x: Option<i32>,
     #[serde(default)]
@@ -2414,6 +2427,9 @@ impl Default for FloatBallConfig {
             snap_to_edge: true,
             locked: false,
             click_through: false,
+            show_ip: true,
+            ip_display: default_fb_ip_display(),
+            mask_ip: false,
             pos_x: None,
             pos_y: None,
         }
@@ -2433,6 +2449,22 @@ pub struct FloatBallTelemetry {
     pub ssd_temp_c: Option<i32>,
     pub display_temp_c: Option<i32>,
     pub display_temp_label: String,
+    #[serde(default)]
+    pub public_ip: Option<String>,
+    #[serde(default)]
+    pub public_ip_country: Option<String>,
+    #[serde(default)]
+    pub public_ip_location: Option<String>,
+    #[serde(default)]
+    pub lan_ip: Option<String>,
+    #[serde(default)]
+    pub display_ip: Option<String>,
+    #[serde(default)]
+    pub display_ip_label: String,
+    #[serde(default = "default_true")]
+    pub ip_online: bool,
+    #[serde(default)]
+    pub ip_mismatch: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2444,4 +2476,141 @@ pub struct FloatBallStatus {
     pub nvml_available: bool,
     pub nvme_temp_available: bool,
     pub cpu_temp_note: String,
+}
+
+// ==================== Continuous IP Change Monitor (IpGuard) ====================
+
+fn default_ip_interval() -> u32 {
+    60
+}
+
+fn default_ip_probe_mode() -> String {
+    "global".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IpGuardConfig {
+    /// Default false — zero automatic outbound network calls until user opts in.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Polling interval in seconds (10..=3600, default 60).
+    #[serde(default = "default_ip_interval")]
+    pub interval_secs: u32,
+    #[serde(default = "default_true")]
+    pub watch_public: bool,
+    #[serde(default = "default_true")]
+    pub watch_lan: bool,
+    /// "global" (ipinfo.io -> api4.ipify.org -> myip.ipip.net, ideal for VPN/proxy exits)
+    /// | "cn" (myip.ipip.net -> api4.ipify.org, ideal for direct ISP PPPoE exits)
+    #[serde(default = "default_ip_probe_mode")]
+    pub probe_mode: String,
+    #[serde(default = "default_true")]
+    pub notify_windows: bool,
+    #[serde(default = "default_true")]
+    pub notify_float_ball: bool,
+    #[serde(default = "default_true")]
+    pub notify_toast: bool,
+    #[serde(default)]
+    pub sound_on_change: bool,
+    #[serde(default)]
+    pub mask_ip_in_ui: bool,
+    /// Optional expected public IP baseline; triggers mismatch warning when different.
+    #[serde(default)]
+    pub expected_public_ip: String,
+}
+
+impl Default for IpGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: default_ip_interval(),
+            watch_public: true,
+            watch_lan: true,
+            probe_mode: default_ip_probe_mode(),
+            notify_windows: true,
+            notify_float_ball: true,
+            notify_toast: true,
+            sound_on_change: false,
+            mask_ip_in_ui: false,
+            expected_public_ip: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpChangeEvent {
+    pub id: String,
+    pub timestamp: String,
+    /// "public" | "lan"
+    pub kind: String,
+    pub old_ip: Option<String>,
+    pub new_ip: String,
+    #[serde(default)]
+    pub old_location: String,
+    #[serde(default)]
+    pub new_location: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub prev_duration_secs: Option<u64>,
+    #[serde(default)]
+    pub expected_mismatch: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpGuardSnapshot {
+    #[serde(default)]
+    pub public_ip: Option<String>,
+    #[serde(default)]
+    pub public_location: String,
+    #[serde(default)]
+    pub public_country: Option<String>,
+    #[serde(default)]
+    pub public_source: Option<String>,
+    #[serde(default)]
+    pub public_since: Option<String>,
+    #[serde(default)]
+    pub lan_ip: Option<String>,
+    #[serde(default)]
+    pub lan_is_tun: bool,
+    #[serde(default)]
+    pub lan_since: Option<String>,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    #[serde(default = "default_true")]
+    pub online: bool,
+    #[serde(default)]
+    pub expected_mismatch: bool,
+    #[serde(default)]
+    pub unread_changes: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpGuardStatus {
+    pub config: IpGuardConfig,
+    pub running: bool,
+    pub next_check_in_secs: u32,
+    pub snapshot: IpGuardSnapshot,
+    pub total_changes: u64,
+    pub events: Vec<IpChangeEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpGuardTick {
+    pub running: bool,
+    pub next_check_in_secs: u32,
+    pub snapshot: IpGuardSnapshot,
+    pub total_changes: u64,
+    pub new_events: Vec<IpChangeEvent>,
 }

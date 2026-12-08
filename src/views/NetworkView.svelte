@@ -20,6 +20,7 @@
     Wifi,
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
+  import IpMonitorPanel from '../components/panels/IpMonitorPanel.svelte';
   import NetworkExtraPanels from '../components/panels/NetworkExtraPanels.svelte';
   import { api, formatApiError } from '../lib/api';
   import { appStore } from '../lib/stores/app.svelte';
@@ -27,7 +28,7 @@
 
   let netData = $state<NetworkSnapshot | null>(null);
   let loading = $state(false);
-  let activeTab = $state<'basic' | 'wifi' | 'diag' | 'traffic' | 'remote' | 'hosts' | 'ports'>('basic');
+  let activeTab = $state<'basic' | 'ip' | 'wifi' | 'diag' | 'traffic' | 'remote' | 'hosts' | 'ports'>('basic');
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
 
   $effect(() => {
@@ -37,6 +38,7 @@
       activeTab = 'diag';
     } else if (
       req === 'basic' ||
+      req === 'ip' ||
       req === 'wifi' ||
       req === 'diag' ||
       req === 'traffic' ||
@@ -416,6 +418,7 @@
   <section class="flex flex-wrap gap-2">
     {#each [
       { id: 'basic', label: isSimple ? '网卡、DNS 与代理' : '网卡 / DNS / 代理', icon: 'wifi' },
+      { id: 'ip', label: isSimple ? 'IP 变更监控' : 'IP 实时监控与历史', icon: 'globe' },
       { id: 'wifi', label: 'Wi-Fi 密码', icon: 'key' },
       { id: 'diag', label: isSimple ? '宽带 / DNS 测速与修复' : '宽带测速 / DNS / IP / 修复', icon: 'gauge' },
       { id: 'traffic', label: isSimple ? '实时网速监控' : '实时流量与连接', icon: 'act' },
@@ -431,6 +434,7 @@
           : 'border-border bg-panel text-ink-muted hover:text-ink'}"
       >
         {#if tab.icon === 'wifi'}<Wifi size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
+        {:else if tab.icon === 'globe'}<Globe size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else if tab.icon === 'key'}<KeyRound size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else if tab.icon === 'gauge'}<Gauge size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else if tab.icon === 'act'}<Activity size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
@@ -438,11 +442,18 @@
         {:else if tab.icon === 'file'}<FileText size={14} class={activeTab === tab.id ? 'text-accent' : ''} />
         {:else}<Network size={14} class={activeTab === tab.id ? 'text-accent' : ''} />{/if}
         <span>{tab.label}</span>
+        {#if tab.id === 'ip' && (appStore.ipTick?.snapshot.unreadChanges ?? 0) > 0}
+          <span class="rounded-full bg-danger px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none text-white tabular-nums">
+            {appStore.ipTick?.snapshot.unreadChanges}
+          </span>
+        {/if}
       </button>
     {/each}
   </section>
 
-  {#if activeTab === 'wifi'}
+  {#if activeTab === 'ip'}
+    <IpMonitorPanel {isSimple} />
+  {:else if activeTab === 'wifi'}
     <NetworkExtraPanels mode="wifi" />
   {:else if activeTab === 'diag'}
     <NetworkExtraPanels

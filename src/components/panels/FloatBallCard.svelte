@@ -5,6 +5,9 @@
     ChevronDown,
     ChevronRight,
     CircleDot,
+    Eye,
+    EyeOff,
+    Globe,
     Info,
     Lock,
     MousePointerClick,
@@ -130,6 +133,32 @@
             ? 'SSD'
             : 'TEMP',
   );
+  let previewIp = $derived.by(() => {
+    const raw =
+      cfg?.ipDisplay === 'public'
+        ? (appStore.ipTick?.snapshot.publicIp ?? tel?.publicIp ?? null)
+        : cfg?.ipDisplay === 'lan'
+          ? (appStore.ipTick?.snapshot.lanIp ?? tel?.lanIp ?? null)
+          : (appStore.ipTick?.snapshot.publicIp ??
+            tel?.publicIp ??
+            appStore.ipTick?.snapshot.lanIp ??
+            tel?.lanIp ??
+            null);
+    if (!raw) return '104.28.14.9';
+    if (cfg?.maskIp) {
+      const p = raw.split('.');
+      if (p.length === 4) return `${p[0]}.${p[1]}.*.${p[3]}`;
+    }
+    return raw;
+  });
+  let previewIpLabel = $derived.by(() => {
+    const cc = appStore.ipTick?.snapshot.publicCountry ?? tel?.publicIpCountry;
+    if (cfg?.ipDisplay === 'lan') return 'LAN';
+    if (cfg?.ipDisplay === 'public' || appStore.ipTick?.snapshot.publicIp || tel?.publicIp) {
+      return cc ? `PUB · ${cc}` : 'PUB';
+    }
+    return 'LAN';
+  });
 </script>
 
 <section class="rounded-xl border border-border bg-panel {compact ? 'p-4' : 'p-5'} space-y-3.5">
@@ -159,7 +188,7 @@
           {/if}
         </div>
         <p class="mt-0.5 text-[12px] text-ink-subtle">
-          纯 Rust 原生毛玻璃分层窗口，关掉主窗口后仍可轻量常驻桌面，展示内存、CPU 与实时温度。
+          纯 Rust 原生毛玻璃分层窗口，关掉主窗口后仍可轻量常驻桌面，展示内存、CPU、实时温度与当前 IP。
         </p>
       </div>
     </div>
@@ -222,7 +251,7 @@
             <span class="text-[10.5px] text-ink-subtle">一目了然</span>
           </div>
           <div
-            class="flex h-16 w-full items-center justify-center rounded-lg px-2 {previewBebop
+            class="flex {cfg.showIp ? 'h-20' : 'h-16'} w-full items-center justify-center rounded-lg px-2 {previewBebop
               ? 'bg-[#0e0f12]'
               : previewLight
                 ? 'bg-gradient-to-br from-slate-200 to-blue-100'
@@ -273,6 +302,16 @@
                   <div class="text-[8px] font-semibold {previewBebop ? 'text-[#1a9e96]' : 'text-emerald-400'}">{previewTempLabel}</div>
                 </div>
               </div>
+              {#if cfg.showIp}
+                <span class="h-5 w-px {previewLight ? 'bg-slate-900/12' : 'bg-white/12'}"></span>
+                <div class="leading-tight">
+                  <div class="font-mono text-[9.5px] font-bold tabular-nums">{previewIp}</div>
+                  <div class="flex items-center gap-1 text-[7.5px] font-semibold {previewBebop ? 'text-[#2cc7bd]' : 'text-sky-400'}">
+                    <span class="h-1.5 w-1.5 rounded-full {previewBebop ? 'bg-[#1a9e96]' : 'bg-sky-400'}"></span>
+                    <span>{previewIpLabel}</span>
+                  </div>
+                </div>
+              {/if}
             </div>
           </div>
         </button>
@@ -291,26 +330,39 @@
             <span class="text-[10.5px] text-ink-subtle">极简省空间</span>
           </div>
           <div
-            class="flex h-16 w-full items-center justify-center rounded-lg {previewBebop
+            class="flex {cfg.showIp ? 'h-20' : 'h-16'} w-full flex-col items-center justify-center gap-1 rounded-lg {previewBebop
               ? 'bg-[#0e0f12]'
               : previewLight
                 ? 'bg-gradient-to-br from-slate-200 to-blue-100'
                 : 'bg-gradient-to-br from-slate-900 via-slate-800 to-sky-950'}"
           >
             <div
-              class="flex h-13 w-13 flex-col items-center justify-center rounded-full border-2 shadow-[0_6px_18px_rgba(0,0,0,0.4)] ring-2 ring-inset {previewBebop
+              class="flex h-12 w-12 flex-col items-center justify-center rounded-full border-2 shadow-[0_6px_18px_rgba(0,0,0,0.4)] ring-2 ring-inset {previewBebop
                 ? 'border-[#f2c12e] ring-[#1a9e96]/80 bg-[#14161c]/95 text-[#f2efe9]'
                 : previewLight
                   ? 'border-sky-400/85 ring-violet-400/55 bg-white/94 text-slate-900'
                   : 'border-sky-400/85 ring-violet-400/55 bg-slate-950/90 text-slate-50'}"
               style="opacity: {cfg.opacityPercent / 100}"
             >
-              <span class="text-[6.5px] font-semibold opacity-60">RAM</span>
-              <span class="font-mono text-[12px] font-bold leading-none tabular-nums">{previewRam}%</span>
-              <span class="mt-0.5 font-mono text-[7.5px] font-semibold tabular-nums {previewBebop ? 'text-[#f2c12e]' : 'text-emerald-400'}">
+              <span class="text-[6px] font-semibold opacity-60">RAM</span>
+              <span class="font-mono text-[11px] font-bold leading-none tabular-nums">{previewRam}%</span>
+              <span class="mt-0.5 font-mono text-[7px] font-semibold tabular-nums {previewBebop ? 'text-[#f2c12e]' : 'text-emerald-400'}">
                 {previewTemp !== null ? `${previewTemp}°` : `C${previewCpu}`}
               </span>
             </div>
+            {#if cfg.showIp}
+              <div
+                class="flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[8px] font-bold tabular-nums shadow {previewBebop
+                  ? 'border border-[#f2c12e]/50 bg-[#14161c]/95 text-[#f2efe9]'
+                  : previewLight
+                    ? 'border border-slate-900/12 bg-white/94 text-slate-900'
+                    : 'border border-sky-100/20 bg-slate-950/90 text-slate-50'}"
+                style="opacity: {cfg.opacityPercent / 100}"
+              >
+                <span class="h-1.5 w-1.5 rounded-full {previewBebop ? 'bg-[#1a9e96]' : 'bg-sky-400'}"></span>
+                <span>{previewIp}</span>
+              </div>
+            {/if}
           </div>
         </button>
       </div>
@@ -363,6 +415,70 @@
         </div>
       </div>
 
+      <!-- Live IP slot controls -->
+      <div class="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border bg-surface/45 px-3 py-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => void patchConfig({ showIp: !cfg.showIp })}
+            class="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] cursor-pointer {cfg.showIp
+              ? 'border-accent/45 bg-accent-soft font-medium text-accent'
+              : 'border-border bg-panel text-ink-muted hover:text-ink'}"
+          >
+            <Globe size={12.5} />
+            <span>{cfg.showIp ? '已显示实时 IP' : '显示实时 IP'}</span>
+          </button>
+
+          {#if cfg.showIp}
+            <div class="flex flex-wrap items-center gap-1">
+              {#each [
+                { id: 'auto', label: '自动（优先公网）' },
+                { id: 'public', label: '仅公网' },
+                { id: 'lan', label: '仅局域网' },
+              ] as opt}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onclick={() => void patchConfig({ ipDisplay: opt.id })}
+                  class="rounded-md border px-2 py-1 text-[11.5px] cursor-pointer {cfg.ipDisplay === opt.id
+                    ? 'border-accent bg-accent-soft font-medium text-accent'
+                    : 'border-border bg-panel text-ink-muted hover:text-ink'}"
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
+
+            <button
+              type="button"
+              disabled={busy}
+              onclick={() => void patchConfig({ maskIp: !cfg.maskIp })}
+              title="隐藏中间段 IP 便于录屏/截图"
+              class="flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] cursor-pointer {cfg.maskIp
+                ? 'border-accent/45 bg-accent-soft text-accent'
+                : 'border-border bg-panel text-ink-muted hover:text-ink'}"
+            >
+              {#if cfg.maskIp}
+                <EyeOff size={12} />
+                <span>已打码</span>
+              {:else}
+                <Eye size={12} />
+                <span>隐私打码</span>
+              {/if}
+            </button>
+          {/if}
+        </div>
+
+        <button
+          type="button"
+          onclick={() => appStore.navigate('network', 'ip')}
+          class="text-[11.5px] font-medium text-accent hover:underline cursor-pointer"
+        >
+          配置 IP 变更监控与提醒 →
+        </button>
+      </div>
+
       {#if !isSimple}
         <!-- Expert fine controls -->
         <div class="grid gap-3 sm:grid-cols-3">
@@ -411,6 +527,7 @@
               class="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[12px] text-ink outline-none focus:border-accent"
             >
               <option value="open_memory">打开内存实时监控</option>
+              <option value="open_ip">打开 IP 变更监控</option>
               <option value="trim_memory">一键整理内存（工作集）</option>
               <option value="open_overview">打开系统总览</option>
             </select>

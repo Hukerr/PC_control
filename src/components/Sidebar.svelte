@@ -54,7 +54,7 @@
             ? 'rounded-[3px] bg-[#1a9e96]/22 text-[#2cc7bd] ring-1 ring-[#1a9e96]/45'
             : 'bg-accent-soft text-accent'}"
         >
-          v{appStore.overview?.appVersion ?? '0.1.5'}
+          v{appStore.overview?.appVersion ?? '0.1.6'}
         </span>
       </div>
       <div class="truncate text-[10.5px] text-ink-subtle {isBebop ? 'font-mono tracking-wider text-[#9699a4]' : 'text-[11px]'}">
@@ -114,6 +114,15 @@
                     : 'bg-accent text-accent-ink'}"
                 >
                   新版
+                </span>
+              {:else if mod.id === 'network' && (appStore.ipTick?.snapshot.unreadChanges ?? 0) > 0}
+                <span
+                  class="rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none tabular-nums {isBebop
+                    ? 'rounded-[3px] bg-[#d92b5a] text-[#f2efe9]'
+                    : 'bg-danger text-white'}"
+                  title="有未查看的 IP 变更记录"
+                >
+                  IP
                 </span>
               {:else if isBebop && active}
                 <span class="flex h-2.5 shrink-0 items-end gap-[1.5px]" aria-hidden="true">

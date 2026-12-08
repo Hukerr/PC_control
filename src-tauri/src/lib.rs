@@ -14,15 +14,16 @@ use crate::core::actions::ElevatedExecutor;
 use crate::core::engine::ActionEngine;
 use crate::core::error::{AppError, AppResult};
 use crate::core::float_ball::{FloatBallEvent, FloatBallManager};
+use crate::core::ip_guard::IpGuard;
 use crate::core::mem_guard::MemoryGuard;
 use crate::core::store::Store;
 use crate::core::system_info;
 use crate::core::types::{
     ActionPreview, ActionResult, ActionSpec, AppSettings, AuditEntry, DashboardExtra, DefenderInfo,
     DisplayAudioSnapshot, ElevatedCommand, ElevationStatus, FloatBallConfig, FloatBallStatus,
-    MemoryGuardConfig, MemoryGuardStatus, NativeToolId, NetworkSnapshot, PowerStateSnapshot,
-    ScheduleStateSnapshot, SecuritySnapshot, ServicesSnapshot, StartupInventory, SystemOverview,
-    TweaksSnapshot,
+    IpGuardConfig, IpGuardStatus, MemoryGuardConfig, MemoryGuardStatus, NativeToolId,
+    NetworkSnapshot, PowerStateSnapshot, ScheduleStateSnapshot, SecuritySnapshot, ServicesSnapshot,
+    StartupInventory, SystemOverview, TweaksSnapshot,
 };
 use crate::core::win_util;
 use crate::elevation::client::ElevationManager;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub engine: Arc<ActionEngine>,
     pub elevation: Arc<ElevationManager>,
     pub mem_guard: Arc<MemoryGuard>,
+    pub ip_guard: Arc<IpGuard>,
     pub float_ball: Arc<FloatBallManager>,
     pub quitting: AtomicBool,
     pub tray: Mutex<Option<TrayHandles>>,
@@ -908,6 +910,48 @@ async fn reset_float_ball_position(state: State<'_, AppState>) -> AppResult<Floa
 }
 
 #[tauri::command]
+fn get_ip_guard_status(state: State<'_, AppState>) -> IpGuardStatus {
+    state.ip_guard.status()
+}
+
+#[tauri::command]
+fn save_ip_guard_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: IpGuardConfig,
+) -> AppResult<IpGuardStatus> {
+    let status = state.ip_guard.update_config(config)?;
+    if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
+        handles.sync_ip_monitor(status.config.enabled);
+    }
+    state
+        .float_ball
+        .sync_ip_snapshot(status.snapshot.clone(), false);
+    if app.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+        let _ = app.emit("windeck://ip-config", &status.config);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn check_ip_now(state: State<'_, AppState>) -> AppResult<IpGuardStatus> {
+    let ig = state.ip_guard.clone();
+    tauri::async_runtime::spawn_blocking(move || ig.check_now(true))
+        .await
+        .map_err(|e| AppError::System(format!("检测 IP 失败: {e}")))
+}
+
+#[tauri::command]
+fn clear_ip_guard_events(state: State<'_, AppState>) -> AppResult<()> {
+    state.ip_guard.clear_events()
+}
+
+#[tauri::command]
+fn ack_ip_guard_unread(state: State<'_, AppState>) {
+    state.ip_guard.ack_unread();
+}
+
+#[tauri::command]
 fn restart_as_admin(app: AppHandle, open_route: Option<String>) -> AppResult<String> {
     if system_info::is_current_process_elevated() {
         return Ok("当前已处于管理员权限运行".into());
@@ -1020,12 +1064,14 @@ pub fn run() {
         .map(|s| s.theme)
         .unwrap_or_else(|_| "system".into());
     let mem_guard = MemoryGuard::new(store.clone(), can_silent_fn, purge_standby_fn);
-    let float_ball = FloatBallManager::new(store, initial_theme);
+    let ip_guard = IpGuard::new(store.clone());
+    let float_ball = FloatBallManager::new(store, initial_theme, ip_guard.snapshot_only());
 
     let state = AppState {
         engine,
         elevation,
         mem_guard,
+        ip_guard,
         float_ball,
         quitting: AtomicBool::new(false),
         tray: Mutex::new(None),
@@ -1084,6 +1130,9 @@ pub fn run() {
                         );
                         st.mem_guard.record_manual_release_point();
                     }
+                    FloatBallEvent::CheckIpNow => {
+                        let _ = h_fb.state::<AppState>().ip_guard.check_now(true);
+                    }
                     FloatBallEvent::ConfigChanged(cfg) => {
                         if let Some(handles) = h_fb.state::<AppState>().tray.lock().as_ref() {
                             handles.sync_float_ball(cfg.enabled);
@@ -1091,6 +1140,17 @@ pub fn run() {
                         if h_fb.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
                             let _ = h_fb.emit("windeck://float-ball-config", &cfg);
                         }
+                    }
+                }));
+            let h_ip = app.handle().clone();
+            app.state::<AppState>()
+                .ip_guard
+                .set_tick_callback(Arc::new(move |tick, should_flash| {
+                    h_ip.state::<AppState>()
+                        .float_ball
+                        .sync_ip_snapshot(tick.snapshot.clone(), should_flash);
+                    if h_ip.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+                        let _ = h_ip.emit("windeck://ip-tick", tick);
                     }
                 }));
             if !start_minimized {
@@ -1188,6 +1248,11 @@ pub fn run() {
             get_float_ball_status,
             save_float_ball_config,
             reset_float_ball_position,
+            get_ip_guard_status,
+            save_ip_guard_config,
+            check_ip_now,
+            clear_ip_guard_events,
+            ack_ip_guard_unread,
             restart_as_admin,
             minimize_to_tray_only,
             quit_app,

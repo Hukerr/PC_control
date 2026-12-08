@@ -9,6 +9,8 @@ import type {
   ExternalToolEntry,
   FavoriteItem,
   HistoryItem,
+  IpGuardConfig,
+  IpGuardTick,
   KeepAwakeMode,
   MemoryGuardTick,
   NativeToolId,
@@ -68,13 +70,18 @@ class AppStore {
   lastUpdateCheck = $state<UpdateCheckResult | null>(null);
   updateAutoApply = $state(false);
   memTick = $state<MemoryGuardTick | null>(null);
+  ipTick = $state<IpGuardTick | null>(null);
 
   private toastSeq = 0;
   private autoUpdateCheckedOnce = false;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private unlistenNav: UnlistenFn | null = null;
   private unlistenMemTick: UnlistenFn | null = null;
+  private unlistenIpTick: UnlistenFn | null = null;
+  private unlistenIpCfg: UnlistenFn | null = null;
   private lastMemEventId = '';
+  private lastIpEventId = '';
+  private ipNotifyToast = true;
 
   navigate(route: RouteId, tab: string | null = null, labelOverride?: string) {
     this.activeRoute = route;
@@ -292,6 +299,45 @@ class AppStore {
               newEvent: null,
             };
           }
+        })
+        .catch(() => {});
+      if (this.unlistenIpTick) {
+        this.unlistenIpTick();
+      }
+      this.unlistenIpTick = await listen<IpGuardTick>('windeck://ip-tick', (event) => {
+        const tick = event.payload;
+        if (!tick) return;
+        this.ipTick = tick;
+        if (this.ipNotifyToast && tick.newEvents && tick.newEvents.length > 0) {
+          for (const ev of tick.newEvents) {
+            if (!ev.oldIp || ev.id === this.lastIpEventId) continue;
+            this.lastIpEventId = ev.id;
+            const kind = ev.kind === 'public' ? '公网 IP' : '局域网 IP';
+            const loc = ev.newLocation ? `（${ev.newLocation}）` : '';
+            this.pushToast(
+              ev.expectedMismatch ? 'error' : 'warn',
+              `${kind}已变更：${ev.oldIp} → ${ev.newIp}${loc}`,
+            );
+          }
+        }
+      });
+      if (this.unlistenIpCfg) {
+        this.unlistenIpCfg();
+      }
+      this.unlistenIpCfg = await listen<IpGuardConfig>('windeck://ip-config', (event) => {
+        if (event.payload) this.ipNotifyToast = event.payload.notifyToast;
+      });
+      void api
+        .getIpGuardStatus()
+        .then((st) => {
+          this.ipNotifyToast = st.config.notifyToast;
+          this.ipTick = {
+            running: st.running,
+            nextCheckInSecs: st.nextCheckInSecs,
+            snapshot: st.snapshot,
+            totalChanges: st.totalChanges,
+            newEvents: [],
+          };
         })
         .catch(() => {});
       if (settings.autoCheckUpdates && !this.autoUpdateCheckedOnce && !this.lastUpdateCheck) {
@@ -524,6 +570,18 @@ class AppStore {
     if (this.unlistenNav) {
       this.unlistenNav();
       this.unlistenNav = null;
+    }
+    if (this.unlistenMemTick) {
+      this.unlistenMemTick();
+      this.unlistenMemTick = null;
+    }
+    if (this.unlistenIpTick) {
+      this.unlistenIpTick();
+      this.unlistenIpTick = null;
+    }
+    if (this.unlistenIpCfg) {
+      this.unlistenIpCfg();
+      this.unlistenIpCfg = null;
     }
   }
 }

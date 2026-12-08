@@ -6,6 +6,7 @@ pub mod engine;
 pub mod error;
 pub mod float_ball;
 pub mod hardware;
+pub mod ip_guard;
 pub mod mem_guard;
 pub mod network;
 pub mod network_extra;

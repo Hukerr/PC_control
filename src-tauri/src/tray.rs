@@ -67,6 +67,7 @@ pub struct TrayHandles {
     awake_sys: CheckMenuItem<Wry>,
     awake_disp: CheckMenuItem<Wry>,
     mem_monitor: CheckMenuItem<Wry>,
+    ip_monitor: CheckMenuItem<Wry>,
     float_ball: CheckMenuItem<Wry>,
     last_tooltip: parking_lot::Mutex<String>,
 }
@@ -82,6 +83,10 @@ impl TrayHandles {
 
     pub fn sync_mem_monitor(&self, enabled: bool) {
         let _ = self.mem_monitor.set_checked(enabled);
+    }
+
+    pub fn sync_ip_monitor(&self, enabled: bool) {
+        let _ = self.ip_monitor.set_checked(enabled);
     }
 
     pub fn sync_float_ball(&self, enabled: bool) {
@@ -151,6 +156,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let sep_scene = PredefinedMenuItem::separator(app)?;
 
     let open_memory = MenuItem::with_id(app, "open_memory", "打开内存实时监控", true, None::<&str>)?;
+    let open_ip = MenuItem::with_id(app, "open_ip", "打开 IP 变更监控", true, None::<&str>)?;
     let mem_monitor_enabled = app.state::<AppState>().mem_guard.status().config.monitor_enabled;
     let mem_monitor = CheckMenuItem::with_id(
         app,
@@ -164,6 +170,22 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         app,
         "mem_trim_now",
         "立即整理内存（温和）",
+        true,
+        None::<&str>,
+    )?;
+    let ip_monitor_enabled = app.state::<AppState>().ip_guard.config_snapshot().enabled;
+    let ip_monitor = CheckMenuItem::with_id(
+        app,
+        "ip_monitor_toggle",
+        "后台持续监控 IP 变更",
+        true,
+        ip_monitor_enabled,
+        None::<&str>,
+    )?;
+    let ip_check_now = MenuItem::with_id(
+        app,
+        "ip_check_now",
+        "立即检测公网 IP",
         true,
         None::<&str>,
     )?;
@@ -200,10 +222,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         &[
             &open_item,
             &open_memory,
+            &open_ip,
             &release_item,
             &sep1,
             &mem_monitor,
             &mem_trim_now,
+            &ip_monitor,
+            &ip_check_now,
             &float_ball,
             &float_ball_reset,
             &sep_mem,
@@ -248,6 +273,30 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
                     Some("hardware:memory".to_string());
                 let _ = ensure_main_window(app);
                 let _ = app.emit("windeck://navigate", "hardware:memory");
+            }
+            "open_ip" => {
+                *app.state::<AppState>().pending_open_route.lock() =
+                    Some("network:ip".to_string());
+                let _ = ensure_main_window(app);
+                let _ = app.emit("windeck://navigate", "network:ip");
+            }
+            "ip_monitor_toggle" => {
+                let state = app.state::<AppState>();
+                let next = !state.ip_guard.config_snapshot().enabled;
+                if let Ok(st) = state.ip_guard.toggle_enabled(next) {
+                    if let Some(handles) = state.tray.lock().as_ref() {
+                        handles.sync_ip_monitor(st.config.enabled);
+                    }
+                    if app.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
+                        let _ = app.emit("windeck://ip-config", &st.config);
+                    }
+                }
+            }
+            "ip_check_now" => {
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    let _ = app_clone.state::<AppState>().ip_guard.check_now(true);
+                });
             }
             "mem_monitor_toggle" => {
                 let state = app.state::<AppState>();
@@ -317,6 +366,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         awake_sys,
         awake_disp,
         mem_monitor,
+        ip_monitor,
         float_ball,
         last_tooltip: parking_lot::Mutex::new(
             "WinDeck — 系统控制中心（低占用托盘常驻）".to_string(),
@@ -442,6 +492,7 @@ pub fn request_full_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.quitting.store(true, Ordering::SeqCst);
     state.float_ball.stop();
+    state.ip_guard.stop();
     state.mem_guard.stop();
     let _ = system_info::apply_keep_awake(KeepAwakeMode::Off);
     let _ = state.elevation.lock();
