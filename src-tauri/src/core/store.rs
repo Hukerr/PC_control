@@ -154,15 +154,23 @@ impl Store {
     }
 
     pub fn get_settings(&self) -> AppResult<AppSettings> {
-        match self.get_kv(SETTINGS_KEY)? {
-            Some(raw) => Ok(serde_json::from_str(&raw).unwrap_or_default()),
-            None => Ok(AppSettings::default()),
+        let mut settings = match self.get_kv(SETTINGS_KEY)? {
+            Some(raw) => serde_json::from_str::<AppSettings>(&raw).unwrap_or_default(),
+            None => AppSettings::default(),
+        };
+        if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
+            settings.theme = if settings.theme.eq_ignore_ascii_case("bebop") {
+                "dark".to_string()
+            } else {
+                "system".to_string()
+            };
         }
+        Ok(settings)
     }
 
     pub fn save_settings(&self, mut settings: AppSettings) -> AppResult<AppSettings> {
         settings.elevation_ttl_secs = settings.elevation_ttl_secs.clamp(60, 1800);
-        if !matches!(settings.theme.as_str(), "system" | "light" | "dark" | "bebop") {
+        if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
             settings.theme = "system".to_string();
         }
         if !matches!(settings.glass_tint.as_str(), "dusk" | "titanium" | "warm") {
@@ -179,6 +187,7 @@ impl Store {
         if settings.lan_api_port < 1024 {
             settings.lan_api_port = 17390;
         }
+        settings.update_check_interval_hours = settings.update_check_interval_hours.clamp(24, 168);
         let raw = serde_json::to_string(&settings)?;
         self.set_kv(SETTINGS_KEY, &raw)?;
         Ok(settings)
@@ -504,6 +513,9 @@ mod tests {
         let mut s = store.get_settings().unwrap();
         assert_eq!(s.elevation_ttl_secs, 300);
         assert!(s.destroy_webview_on_close);
+        assert!(s.auto_check_updates);
+        assert!(s.auto_predownload_updates);
+        assert_eq!(s.update_check_interval_hours, 24);
 
         s.elevation_ttl_secs = 99999;
         s.elevation_mode = ElevationMode::Single;
@@ -511,6 +523,7 @@ mod tests {
         s.theme = "dark".to_string();
         s.glass_tint = "invalid".to_string();
         s.window_backdrop = "bogus".to_string();
+        s.update_check_interval_hours = 999;
         let saved = store.save_settings(s).unwrap();
         assert_eq!(saved.elevation_ttl_secs, 1800);
         assert_eq!(saved.elevation_mode, ElevationMode::Single);
@@ -518,13 +531,26 @@ mod tests {
         assert_eq!(saved.theme, "dark");
         assert_eq!(saved.glass_tint, "dusk");
         assert_eq!(saved.window_backdrop, "acrylic");
+        assert_eq!(saved.update_check_interval_hours, 168);
 
-        // Legacy v0.1.7 JSON without glassTint / windowBackdrop must deserialize cleanly.
+        // Legacy v0.1.7 JSON without glassTint / windowBackdrop / predownload fields must deserialize cleanly.
         let legacy = r#"{"theme":"dark","uiMode":"expert","closeToTray":true,"destroyWebviewOnClose":true,"elevationMode":"window","elevationTtlSecs":300,"lanApiEnabled":false,"lanApiPort":17390,"autoCheckUpdates":false}"#;
         let parsed: AppSettings = serde_json::from_str(legacy).unwrap();
         assert_eq!(parsed.glass_tint, "dusk");
         assert_eq!(parsed.window_backdrop, "acrylic");
         assert_eq!(parsed.ui_mode, "expert");
+        assert!(!parsed.auto_check_updates);
+        assert!(parsed.auto_predownload_updates);
+        assert_eq!(parsed.update_check_interval_hours, 24);
+
+        // Removed legacy theme falls back safely to dark on read.
+        store
+            .set_kv(
+                SETTINGS_KEY,
+                r#"{"theme":"bebop","closeToTray":true,"destroyWebviewOnClose":true,"elevationMode":"window","elevationTtlSecs":300,"lanApiEnabled":false,"lanApiPort":17390}"#,
+            )
+            .unwrap();
+        assert_eq!(store.get_settings().unwrap().theme, "dark");
     }
 
     #[test]

@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/TAURI%20v2-RUST%201.93-d97706?style=flat-square&labelColor=0f1624" alt="Tauri v2 + Rust" />
   <img src="https://img.shields.io/badge/UI-SVELTE%205%20%C2%B7%20TS-6d5dfc?style=flat-square&labelColor=0f1624" alt="Svelte 5 + TypeScript" />
   <img src="https://img.shields.io/badge/TRAY-~0.95%20MB%20WS-0ea5e9?style=flat-square&labelColor=0f1624" alt="Tray ~0.95 MB" />
-  <img src="https://img.shields.io/badge/TESTS-118%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="118 Unit Tests Passed" />
+  <img src="https://img.shields.io/badge/TESTS-119%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="119 Unit Tests Passed" />
   <a href="https://github.com/Hukerr/windeck/releases"><img src="https://img.shields.io/github/downloads/Hukerr/windeck/total?style=flat-square&label=DOWNLOADS&color=475569&labelColor=0f1624" alt="Total Downloads" /></a>
 </p>
 
@@ -51,7 +51,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🪟 液态玻璃 & 双模式体验</h3>
-      <p>原生 Windows 11 DWM <code>Acrylic / Mica</code> 透底渲染，提供深色 / 浅色 / 跟随系统与 3 套暗色氛围调性（<code>Dusk</code> · <code>Titanium</code> · <code>Warm</code>），并保留 <strong>Cowboy Bebop</strong> Hi-Fi 主题。全站一键切换 <strong>简单模式（大白话，隐藏 GUID/注册表）</strong> 与 <strong>专业模式</strong>。</p>
+      <p>原生 Windows 11 DWM <code>Acrylic / Mica</code> 透底渲染，提供深色 / 浅色 / 跟随系统与 3 套暗色氛围调性（<code>Dusk</code> · <code>Titanium</code> · <code>Warm</code>）。全站一键切换 <strong>简单模式（大白话，隐藏 GUID/注册表）</strong> 与 <strong>专业模式</strong>。</p>
     </td>
     <td width="50%" valign="top">
       <h3>⚡ 智能 CPU 防卡顿守护（ProBalance）</h3>
@@ -141,7 +141,7 @@
 | | **系统偏好与修复** | `H` | **DISM / SFC / WinSxS 一键修复**、图标缓存与更新重置、全量环境变量 & PATH 去重、右键菜单软禁用、HAGS/MPO/WSL2 `.wslconfig` |
 | | **安全与更新策略** | `G` | UAC 等级、暂停更新与防重启、**Defender 编译白名单（一键发现开发目录）**、AI / Copilot / Recall / 广告去噪、流氓证书拦截 |
 | **安全底座** | **审计、回滚与蓝屏** | `J` | SQLite WAL 全量操作审计与**一键回滚**、系统还原点创建、**BSOD Minidump 与事件日志中文停机码解读** |
-| | **软件设置** | `⚙` | Liquid Glass / Bebop 主题与透底材质、关窗销毁 WebView2 策略、UAC 短时授权窗（60–1800s）、应用内安全更新、配置备份导入 |
+| | **软件设置** | `⚙` | Liquid Glass 主题与透底材质、关窗销毁 WebView2 策略、UAC 短时授权窗（60–1800s）、低频无打扰更新与后台预下载、配置备份导入 |
 
 ---
 
@@ -157,8 +157,8 @@
 
 <br />
 
-- **零监听端口 & 零静默外联**：无内嵌后台 HTTP 监听；`auto_check_updates` 与 `ip_guard` 默认关闭，所有外网动作（公网 IP、测速、NTP、更新检查）严格 Opt-In，固定 HTTPS-443 域名白名单防 SSRF。
-- **零任意 Shell 透传**：全部变更经由 `120` 个强类型 IPC、`91` 个 `ActionHandler`、`39` 个 `ElevatedCommand` 白名单分发，按 `read → diff → snapshot → apply → audit` 管线落盘 SQLite WAL。
+- **零监听端口 & 透明可控外联**：无内嵌后台 HTTP 监听；`ip_guard` 等后台守护默认关闭；低频更新检查仅在打开主窗口时按 `24h` 冷却查询官方 GitHub Releases（支持设置页一键降为仅检查或彻底关闭），全部外网请求严格固定 HTTPS-443 域名白名单防 SSRF。
+- **零任意 Shell 透传**：全部变更经由 `125` 个强类型 IPC、`91` 个 `ActionHandler`、`39` 个 `ElevatedCommand` 白名单分发，按 `read → diff → snapshot → apply → audit` 管线落盘 SQLite WAL。
 - **按需 UAC 短时提权通道**：无头 `--elevated-worker` + 受 SDDL / 父 PID 校验 / 一次性焚毁令牌 / 常量时间比较（`subtle`）保护的本地命名管道，后台守护线程**绝不静默弹出 UAC**。
 - **多层只读与硬锁保护**：关键内核进程、微软核心服务、活动驱动、系统核心 UWP、微信/QQ 聊天记录、Ollama / LM Studio 模型权重、WSL `.vhdx` 虚拟磁盘、整盘根目录 Defender 排除均设防误删硬锁。
 
@@ -176,12 +176,12 @@
 
 ## 下载与快速上手
 
-前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.14`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
+前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.15`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
 
-| 分发包 | 说明 | 体积 (`v0.1.14`) | 推荐人群 |
+| 分发包 | 说明 | 体积 (`v0.1.15`) | 推荐人群 |
 | --- | --- | ---: | --- |
-| **`WinDeck-0.1.14-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `3.08 MB` | 首次安装 / 常规桌面用户 |
-| **`WinDeck-0.1.14-x64-portable.exe`** | 单文件便携版（支持应用内 SHA-256 校验自更新） | `9.00 MB` | 便携绿软 / 固定任务栏用户 |
+| **`WinDeck-0.1.15-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `3.10 MB` | 首次安装 / 常规桌面用户 |
+| **`WinDeck-0.1.15-x64-portable.exe`** | 单文件便携版（支持后台预下载与 SHA-256 校验自更新） | `9.08 MB` | 便携绿软 / 固定任务栏用户 |
 | **`SHA256SUMS.txt`** | 上述构建产物的 SHA-256 校验清单 | `193 B` | 完整性校验 |
 
 ### 命令行快捷启动与深链
@@ -215,7 +215,7 @@ pnpm install
 # 2. 启动热重载桌面开发模式
 pnpm tauri dev
 
-# 3. 质量门禁（类型检查 + 前端构建 + 118 项 Rust 单元测试）
+# 3. 质量门禁（类型检查 + 前端构建 + 119 项 Rust 单元测试）
 pnpm check
 pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -236,14 +236,14 @@ pnpm tauri build --bundles nsis
 ```text
 src/                              # Svelte 5 前端（按路由动态 import() 拆分）
 ├── App.svelte                    # 懒加载壳层、顶部跨页实时任务条、Ctrl+K 监听
-├── app.css                       # Liquid Glass (Dark/Light/3 暗色调) & Cowboy Bebop 样式系统
+├── app.css                       # Liquid Glass (Dark/Light/3 暗色调) 样式系统
 ├── components/                   # WinDeckLogo / Topbar / Sidebar / CommandPalette / ToastHost
 │   └── panels/                   # CpuGuard / MemoryMonitor / IpMonitor / FloatBall / HealthCheck / SpeedTest …
 ├── lib/                          # types.ts / api.ts / cache.ts / catalog.ts / stores/{app,tasks}.svelte.ts
 └── views/                        # 14 个按需拆分主视图
 src-tauri/src/
 ├── main.rs                       # 最先拦截 --elevated-worker，无头模式零 WebView2 初始化
-├── lib.rs                        # Tauri 入口、单实例深链转发、120 个 IPC 命令与事件桥接
+├── lib.rs                        # Tauri 入口、单实例深链转发、125 个 IPC 命令与 13 路事件桥接
 ├── tray.rs                       # 纯 Rust 托盘菜单、精简 WebView2 参数、关窗销毁与退出还原
 ├── elevation/                    # 按需 UAC 提权通道（SDDL + 父 PID + 焚毁令牌 + 常量时间校验）
 └── core/                         # 零 tauri::* 依赖的纯 Rust 核心层

@@ -37,17 +37,16 @@
   let tel = $derived(status?.telemetry ?? null);
   let showBody = $derived(!compact || expanded);
 
-  let previewMode = $derived.by<'dark' | 'light' | 'bebop'>(() => {
+  let previewMode = $derived.by<'dark' | 'light'>(() => {
     const t = cfg?.theme ?? 'auto';
-    if (t === 'light' || t === 'dark' || t === 'bebop') return t;
+    if (t === 'light' || t === 'dark') return t;
     const appT = appStore.settings.theme;
-    if (appT === 'light' || appT === 'dark' || appT === 'bebop') return appT;
+    if (appT === 'light' || appT === 'dark') return appT;
     return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches
       ? 'light'
       : 'dark';
   });
   let previewLight = $derived(previewMode === 'light');
-  let previewBebop = $derived(previewMode === 'bebop');
 
   async function loadStatus() {
     if (!appStore.inTauri) return;
@@ -275,25 +274,19 @@
             <span class="text-[10.5px] text-ink-subtle">一目了然</span>
           </div>
           <div
-            class="flex {cfg.showIp ? 'h-20' : 'h-16'} w-full items-center justify-center rounded-lg px-2 {previewBebop
-              ? 'bg-[#0e0f12]'
-              : previewLight
-                ? 'bg-gradient-to-br from-slate-200 to-blue-100'
-                : 'bg-gradient-to-br from-slate-900 via-slate-800 to-sky-950'}"
+            class="flex {cfg.showIp ? 'h-20' : 'h-16'} w-full items-center justify-center rounded-lg px-2 {previewLight
+              ? 'bg-gradient-to-br from-slate-200 to-blue-100'
+              : 'bg-gradient-to-br from-slate-900 via-slate-800 to-sky-950'}"
           >
             <div
-              class="flex items-center gap-3 rounded-full px-3.5 py-1.5 shadow-lg {previewBebop
-                ? 'border border-[#f2c12e]/55 bg-[#14161c]/95 text-[#f2efe9]'
-                : previewLight
-                  ? 'border border-slate-900/10 bg-white/92 text-slate-900'
-                  : 'border border-sky-100/20 bg-slate-950/88 text-slate-50'}"
+              class="flex items-center gap-3 rounded-full px-3.5 py-1.5 shadow-lg {previewLight
+                ? 'border border-slate-900/10 bg-white/92 text-slate-900'
+                : 'border border-sky-100/20 bg-slate-950/88 text-slate-50'}"
               style="opacity: {cfg.opacityPercent / 100}"
             >
               <div class="flex items-center gap-1.5">
                 <span
-                  class="h-4.5 w-4.5 rounded-full border-2 {previewBebop
-                    ? 'border-[#f2c12e] shadow-[0_0_8px_rgba(242,193,46,0.45)]'
-                    : 'border-sky-400/90 shadow-[0_0_8px_rgba(56,189,248,0.45)]'}"
+                  class="h-4.5 w-4.5 rounded-full border-2 border-sky-400/90 shadow-[0_0_8px_rgba(56,189,248,0.45)]"
                 ></span>
                 <div class="leading-tight">
                   <div class="font-mono text-[11px] font-bold tabular-nums">{previewRam}%</div>
@@ -303,9 +296,7 @@
               <span class="h-5 w-px {previewLight ? 'bg-slate-900/12' : 'bg-white/12'}"></span>
               <div class="flex items-center gap-1.5">
                 <span
-                  class="h-4.5 w-4.5 rounded-full border-2 {previewBebop
-                    ? 'border-[#1a9e96] shadow-[0_0_8px_rgba(26,158,150,0.45)]'
-                    : 'border-violet-400/90 shadow-[0_0_8px_rgba(167,139,250,0.4)]'}"
+                  class="h-4.5 w-4.5 rounded-full border-2 border-violet-400/90 shadow-[0_0_8px_rgba(167,139,250,0.4)]"
                 ></span>
                 <div class="leading-tight">
                   <div class="font-mono text-[11px] font-bold tabular-nums">{previewCpu}%</div>
@@ -315,23 +306,21 @@
               <span class="h-5 w-px {previewLight ? 'bg-slate-900/12' : 'bg-white/12'}"></span>
               <div class="flex items-center gap-1">
                 <span
-                  class="h-4 w-1.5 rounded-full {previewBebop
-                    ? 'bg-gradient-to-t from-[#d92b5a] to-[#f2c12e] shadow-[0_0_8px_rgba(217,43,90,0.45)]'
-                    : 'bg-gradient-to-t from-emerald-400 to-teal-300 shadow-[0_0_8px_rgba(52,211,153,0.5)]'}"
+                  class="h-4 w-1.5 rounded-full bg-gradient-to-t from-emerald-400 to-teal-300 shadow-[0_0_8px_rgba(52,211,153,0.5)]"
                 ></span>
                 <div class="leading-tight">
                   <div class="font-mono text-[11px] font-bold tabular-nums">
                     {previewTemp !== null ? `${previewTemp}°` : '—°'}
                   </div>
-                  <div class="text-[8px] font-semibold {previewBebop ? 'text-[#1a9e96]' : 'text-emerald-400'}">{previewTempLabel}</div>
+                  <div class="text-[8px] font-semibold text-emerald-400">{previewTempLabel}</div>
                 </div>
               </div>
               {#if cfg.showIp}
                 <span class="h-5 w-px {previewLight ? 'bg-slate-900/12' : 'bg-white/12'}"></span>
                 <div class="leading-tight">
                   <div class="font-mono text-[9.5px] font-bold tabular-nums">{previewIp}</div>
-                  <div class="flex items-center gap-1 text-[7.5px] font-semibold {previewBebop ? 'text-[#2cc7bd]' : 'text-sky-400'}">
-                    <span class="h-1.5 w-1.5 rounded-full {previewBebop ? 'bg-[#1a9e96]' : 'bg-sky-400'}"></span>
+                  <div class="flex items-center gap-1 text-[7.5px] font-semibold text-sky-400">
+                    <span class="h-1.5 w-1.5 rounded-full bg-sky-400"></span>
                     <span>{previewIpLabel}</span>
                   </div>
                 </div>
@@ -354,36 +343,30 @@
             <span class="text-[10.5px] text-ink-subtle">极简省空间</span>
           </div>
           <div
-            class="flex {cfg.showIp ? 'h-20' : 'h-16'} w-full flex-col items-center justify-center gap-1 rounded-lg {previewBebop
-              ? 'bg-[#0e0f12]'
-              : previewLight
-                ? 'bg-gradient-to-br from-slate-200 to-blue-100'
-                : 'bg-gradient-to-br from-slate-900 via-slate-800 to-sky-950'}"
+            class="flex {cfg.showIp ? 'h-20' : 'h-16'} w-full flex-col items-center justify-center gap-1 rounded-lg {previewLight
+              ? 'bg-gradient-to-br from-slate-200 to-blue-100'
+              : 'bg-gradient-to-br from-slate-900 via-slate-800 to-sky-950'}"
           >
             <div
-              class="flex h-12 w-12 flex-col items-center justify-center rounded-full border-2 shadow-[0_6px_18px_rgba(0,0,0,0.4)] ring-2 ring-inset {previewBebop
-                ? 'border-[#f2c12e] ring-[#1a9e96]/80 bg-[#14161c]/95 text-[#f2efe9]'
-                : previewLight
-                  ? 'border-sky-400/85 ring-violet-400/55 bg-white/94 text-slate-900'
-                  : 'border-sky-400/85 ring-violet-400/55 bg-slate-950/90 text-slate-50'}"
+              class="flex h-12 w-12 flex-col items-center justify-center rounded-full border-2 border-sky-400/85 shadow-[0_6px_18px_rgba(0,0,0,0.4)] ring-2 ring-inset ring-violet-400/55 {previewLight
+                ? 'bg-white/94 text-slate-900'
+                : 'bg-slate-950/90 text-slate-50'}"
               style="opacity: {cfg.opacityPercent / 100}"
             >
               <span class="text-[6px] font-semibold opacity-60">RAM</span>
               <span class="font-mono text-[11px] font-bold leading-none tabular-nums">{previewRam}%</span>
-              <span class="mt-0.5 font-mono text-[7px] font-semibold tabular-nums {previewBebop ? 'text-[#f2c12e]' : 'text-emerald-400'}">
+              <span class="mt-0.5 font-mono text-[7px] font-semibold tabular-nums text-emerald-400">
                 {previewTemp !== null ? `${previewTemp}°` : `C${previewCpu}`}
               </span>
             </div>
             {#if cfg.showIp}
               <div
-                class="flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[8px] font-bold tabular-nums shadow {previewBebop
-                  ? 'border border-[#f2c12e]/50 bg-[#14161c]/95 text-[#f2efe9]'
-                  : previewLight
-                    ? 'border border-slate-900/12 bg-white/94 text-slate-900'
-                    : 'border border-sky-100/20 bg-slate-950/90 text-slate-50'}"
+                class="flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[8px] font-bold tabular-nums shadow {previewLight
+                  ? 'border border-slate-900/12 bg-white/94 text-slate-900'
+                  : 'border border-sky-100/20 bg-slate-950/90 text-slate-50'}"
                 style="opacity: {cfg.opacityPercent / 100}"
               >
-                <span class="h-1.5 w-1.5 rounded-full {previewBebop ? 'bg-[#1a9e96]' : 'bg-sky-400'}"></span>
+                <span class="h-1.5 w-1.5 rounded-full bg-sky-400"></span>
                 <span>{previewIp}</span>
               </div>
             {/if}
@@ -400,7 +383,6 @@
               { id: 'auto', label: '跟随应用' },
               { id: 'dark', label: '曜石深色' },
               { id: 'light', label: '云雾浅色' },
-              { id: 'bebop', label: '星际牛仔' },
             ] as opt}
               <button
                 type="button"

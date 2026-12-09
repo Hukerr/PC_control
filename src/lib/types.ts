@@ -27,7 +27,7 @@ export type GlassTint = 'dusk' | 'titanium' | 'warm';
 export type WindowBackdrop = 'acrylic' | 'mica' | 'solid';
 
 export interface AppSettings {
-  theme: 'system' | 'light' | 'dark' | 'bebop';
+  theme: 'system' | 'light' | 'dark';
   glassTint: GlassTint;
   windowBackdrop: WindowBackdrop;
   uiMode: UiMode;
@@ -38,6 +38,8 @@ export interface AppSettings {
   lanApiEnabled: boolean;
   lanApiPort: number;
   autoCheckUpdates: boolean;
+  autoPredownloadUpdates: boolean;
+  updateCheckIntervalHours: number;
 }
 
 export interface ActionSpec {
@@ -1564,6 +1566,20 @@ export interface UpdateDownloadStatus {
   applyMode: 'portable' | 'nsis' | string | null;
 }
 
+export interface UpdateOverviewStatus {
+  currentVersion: string;
+  installMode: 'portable' | 'nsis' | string;
+  latest: UpdateCheckResult | null;
+  download: UpdateDownloadStatus;
+  lastCheckTs: number;
+  snoozedUntilTs: number;
+  skippedTag: string | null;
+  hasAvailableUpdate: boolean;
+  isStagedReady: boolean;
+  shouldShowBanner: boolean;
+  checking: boolean;
+}
+
 // ==================== Continuous Memory Monitor & Auto-Release Guard ====================
 
 export type MemoryReleaseMode = 'both' | 'working_set' | 'standby';
@@ -1644,7 +1660,7 @@ export interface MemoryGuardTick {
 // ==================== Floating Desktop Status Ball ====================
 
 export type FloatBallStyle = 'capsule' | 'orb';
-export type FloatBallTheme = 'auto' | 'dark' | 'light' | 'bebop';
+export type FloatBallTheme = 'auto' | 'dark' | 'light';
 export type FloatBallTempSource = 'auto' | 'gpu' | 'ssd';
 export type FloatBallIpDisplay = 'auto' | 'cn' | 'public' | 'lan';
 export type FloatBallDoubleClickAction = 'open_memory' | 'trim_memory' | 'open_overview' | 'open_ip';

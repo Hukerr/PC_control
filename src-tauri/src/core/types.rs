@@ -123,10 +123,14 @@ fn default_window_backdrop() -> String {
     "acrylic".to_string()
 }
 
+fn default_update_check_interval_hours() -> u32 {
+    24
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
-    /// "system" | "light" | "dark" | "bebop"
+    /// "system" | "light" | "dark"
     pub theme: String,
     /// "dusk" | "titanium" | "warm" — dark Liquid Glass ambient tint flavor.
     #[serde(default = "default_glass_tint")]
@@ -148,9 +152,15 @@ pub struct AppSettings {
     /// Reserved for future optional axum LAN Web API (always disabled in Phase 0).
     pub lan_api_enabled: bool,
     pub lan_api_port: u16,
-    /// Opt-in: silently check GitHub Releases once when opening the main window (default false).
-    #[serde(default)]
+    /// Quiet low-frequency check for GitHub Releases on window open (cooldown-gated, default true).
+    #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// Quietly pre-download & SHA-256 verify the recommended release asset in the background (default true).
+    #[serde(default = "default_true")]
+    pub auto_predownload_updates: bool,
+    /// Minimum hours between silent automatic update checks (24..=168, default 24).
+    #[serde(default = "default_update_check_interval_hours")]
+    pub update_check_interval_hours: u32,
 }
 
 impl Default for AppSettings {
@@ -166,7 +176,9 @@ impl Default for AppSettings {
             elevation_ttl_secs: 300,
             lan_api_enabled: false,
             lan_api_port: 17390,
-            auto_check_updates: false,
+            auto_check_updates: true,
+            auto_predownload_updates: true,
+            update_check_interval_hours: 24,
         }
     }
 }
@@ -2314,6 +2326,68 @@ pub struct UpdateDownloadStatus {
     pub apply_mode: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedUpdateMeta {
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub asset_name: String,
+    #[serde(default)]
+    pub asset_kind: String,
+    #[serde(default)]
+    pub apply_mode: String,
+    #[serde(default)]
+    pub saved_path: String,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub sha256_verified: bool,
+    #[serde(default)]
+    pub sha256_actual: Option<String>,
+    #[serde(default)]
+    pub sha256_expected: Option<String>,
+    #[serde(default)]
+    pub staged_at_ts: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateReminderState {
+    #[serde(default)]
+    pub last_check_ts: i64,
+    #[serde(default)]
+    pub cached_result: Option<UpdateCheckResult>,
+    #[serde(default)]
+    pub banner_seen_tag: Option<String>,
+    #[serde(default)]
+    pub snoozed_until_ts: i64,
+    #[serde(default)]
+    pub snoozed_tag: Option<String>,
+    #[serde(default)]
+    pub skipped_tag: Option<String>,
+    #[serde(default)]
+    pub staged_update: Option<StagedUpdateMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateOverviewStatus {
+    pub current_version: String,
+    pub install_mode: String,
+    pub latest: Option<UpdateCheckResult>,
+    pub download: UpdateDownloadStatus,
+    pub last_check_ts: i64,
+    pub snoozed_until_ts: i64,
+    pub skipped_tag: Option<String>,
+    pub has_available_update: bool,
+    pub is_staged_ready: bool,
+    pub should_show_banner: bool,
+    pub checking: bool,
+}
+
 // ==================== Continuous Memory Monitor & Auto-Release Guard ====================
 
 fn default_mem_interval() -> u32 {
@@ -2491,7 +2565,7 @@ pub struct FloatBallConfig {
     /// "capsule" (sleek glass pill) | "orb" (classic circular dual-ring ball)
     #[serde(default = "default_fb_style")]
     pub style: String,
-    /// "auto" | "dark" | "light" | "bebop"
+    /// "auto" | "dark" | "light"
     #[serde(default = "default_fb_theme")]
     pub theme: String,
     /// "auto" (GPU first, fallback SSD) | "gpu" | "ssd"

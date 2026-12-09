@@ -33,6 +33,7 @@ import type {
   SystemOverview,
   UiMode,
   UpdateCheckResult,
+  UpdateOverviewStatus,
   WindowBackdrop,
 } from '../types';
 
@@ -53,7 +54,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   elevationTtlSecs: 300,
   lanApiEnabled: false,
   lanApiPort: 17390,
-  autoCheckUpdates: false,
+  autoCheckUpdates: true,
+  autoPredownloadUpdates: true,
+  updateCheckIntervalHours: 24,
 };
 
 const DEFAULT_ELEVATION: ElevationStatus = {
@@ -87,7 +90,9 @@ class AppStore {
   externalTools = $state<ExternalToolEntry[]>([]);
   toasts = $state<ToastItem[]>([]);
   lastUpdateCheck = $state<UpdateCheckResult | null>(null);
+  updateStatus = $state<UpdateOverviewStatus | null>(null);
   updateAutoApply = $state(false);
+  updateApplyBusy = $state(false);
   memTick = $state<MemoryGuardTick | null>(null);
   cpuTick = $state<CpuGuardTick | null>(null);
   cpuCfg = $state<CpuGuardConfig | null>(null);
@@ -95,7 +100,7 @@ class AppStore {
   btTick = $state<BluetoothGuardTick | null>(null);
   ipTick = $state<IpGuardTick | null>(null);
   nativeBackdropActive = $state(false);
-  resolvedTheme = $state<'light' | 'dark' | 'bebop'>('dark');
+  resolvedTheme = $state<'light' | 'dark'>('dark');
 
   private btHotplugConsumers = 0;
   private btHotplugTimer: ReturnType<typeof setTimeout> | null = null;
@@ -112,6 +117,8 @@ class AppStore {
   private unlistenBtTick: UnlistenFn | null = null;
   private unlistenIpTick: UnlistenFn | null = null;
   private unlistenIpCfg: UnlistenFn | null = null;
+  private unlistenUpdateState: UnlistenFn | null = null;
+  private autoUpdateTimer: ReturnType<typeof setTimeout> | null = null;
   private lastMemEventId = '';
   private lastIpEventId = '';
   private lastCursorEventId = '';
@@ -466,22 +473,24 @@ class AppStore {
     const prefersDark =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const resolved: 'light' | 'dark' | 'bebop' =
-      theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme;
+    const normalizedTheme: AppSettings['theme'] =
+      theme === 'light' || theme === 'dark' || theme === 'system' ? theme : 'dark';
+    const resolved: 'light' | 'dark' =
+      normalizedTheme === 'system' ? (prefersDark ? 'dark' : 'light') : normalizedTheme;
     this.resolvedTheme = resolved;
     const el = document.documentElement;
     el.setAttribute('data-theme', resolved);
     el.setAttribute('data-glass-tint', glassTint);
-    el.setAttribute('data-backdrop', resolved === 'bebop' ? 'solid' : windowBackdrop);
+    el.setAttribute('data-backdrop', windowBackdrop);
     el.setAttribute(
       'data-backdrop-native',
-      this.nativeBackdropActive && resolved !== 'bebop' && windowBackdrop !== 'solid' ? '1' : '0',
+      this.nativeBackdropActive && windowBackdrop !== 'solid' ? '1' : '0',
     );
     try {
-      if (theme === 'system') {
+      if (normalizedTheme === 'system') {
         window.localStorage.removeItem('windeck_theme');
       } else {
-        window.localStorage.setItem('windeck_theme', theme);
+        window.localStorage.setItem('windeck_theme', normalizedTheme);
       }
       window.localStorage.setItem('windeck_glass_tint', glassTint);
       window.localStorage.setItem('windeck_backdrop', windowBackdrop);
@@ -685,11 +694,26 @@ class AppStore {
           }
         })
         .catch(() => {});
-      if (settings.autoCheckUpdates && !this.autoUpdateCheckedOnce && !this.lastUpdateCheck) {
+      if (this.unlistenUpdateState) {
+        this.unlistenUpdateState();
+      }
+      this.unlistenUpdateState = await listen<UpdateOverviewStatus>(
+        'windeck://update-state',
+        (event) => {
+          if (event.payload) this.applyUpdateOverview(event.payload);
+        },
+      );
+      void api
+        .getUpdateOverview()
+        .then((ov) => this.applyUpdateOverview(ov))
+        .catch(() => {});
+      if (settings.autoCheckUpdates && !this.autoUpdateCheckedOnce) {
         this.autoUpdateCheckedOnce = true;
-        setTimeout(() => {
+        if (this.autoUpdateTimer) clearTimeout(this.autoUpdateTimer);
+        this.autoUpdateTimer = setTimeout(() => {
+          this.autoUpdateTimer = null;
           void this.runSilentUpdateCheck();
-        }, 2200);
+        }, 3000);
       }
     } catch (err) {
       this.pushToast('error', `初始化失败：${formatApiError(err)}`);
@@ -721,16 +745,95 @@ class AppStore {
     this.toasts = this.toasts.filter((t) => t.id !== id);
   }
 
+  applyUpdateOverview(ov: UpdateOverviewStatus) {
+    this.updateStatus = ov;
+    if (ov.latest) {
+      this.lastUpdateCheck = ov.latest;
+    }
+  }
+
   private async runSilentUpdateCheck() {
     if (!this.inTauri || !this.settings.autoCheckUpdates) return;
     try {
-      const res = await api.checkAppUpdate();
-      this.lastUpdateCheck = res;
-      if (res.hasUpdate) {
-        this.pushToast('info', `发现 WinDeck 新版本 ${res.latestTag}，前往「软件设置」可一键更新重启`);
-      }
+      const ov = await api.triggerAutoUpdateCheck();
+      this.applyUpdateOverview(ov);
     } catch {
-      // Quietly ignore transient network/offline failures during optional startup check.
+      // Quietly ignore transient network/offline failures during cooldown-gated check.
+    }
+  }
+
+  async refreshUpdateOverview() {
+    if (!this.inTauri) return;
+    try {
+      const ov = await api.getUpdateOverview();
+      this.applyUpdateOverview(ov);
+    } catch {
+      // ignore
+    }
+  }
+
+  async dismissUpdateBanner() {
+    const tag = this.updateStatus?.latest?.latestTag;
+    if (!this.inTauri || !tag) return;
+    try {
+      const ov = await api.dismissUpdateBanner(tag);
+      this.applyUpdateOverview(ov);
+    } catch (err) {
+      this.pushToast('warn', formatApiError(err));
+    }
+  }
+
+  async snoozeUpdateReminder(days = 3) {
+    const tag = this.updateStatus?.latest?.latestTag;
+    if (!this.inTauri || !tag) return;
+    try {
+      const ov = await api.snoozeUpdateReminder(tag, days);
+      this.applyUpdateOverview(ov);
+      if (days > 0) {
+        this.pushToast('info', `${days} 天内不再主动提示，可随时点击顶栏徽章更新`);
+      }
+    } catch (err) {
+      this.pushToast('warn', formatApiError(err));
+    }
+  }
+
+  async clearUpdateSnooze() {
+    if (!this.inTauri) return;
+    try {
+      const ov = await api.snoozeUpdateReminder(
+        this.updateStatus?.latest?.latestTag ?? 'clear',
+        0,
+      );
+      this.applyUpdateOverview(ov);
+    } catch (err) {
+      this.pushToast('warn', formatApiError(err));
+    }
+  }
+
+  async skipUpdateVersion(tag: string | null) {
+    if (!this.inTauri) return;
+    try {
+      const ov = await api.skipUpdateVersion(tag);
+      this.applyUpdateOverview(ov);
+      if (tag) {
+        this.pushToast('info', `已跳过 ${tag}，有更新版本发布时将再次提醒`);
+      } else {
+        this.pushToast('ok', '已恢复更新提醒');
+      }
+    } catch (err) {
+      this.pushToast('warn', formatApiError(err));
+    }
+  }
+
+  async applyReadyUpdateNow() {
+    if (!this.inTauri || this.updateApplyBusy) return;
+    this.updateApplyBusy = true;
+    try {
+      const msg = await api.applyDownloadedUpdate();
+      this.pushToast('ok', msg);
+    } catch (err) {
+      this.updateApplyBusy = false;
+      this.pushToast('error', formatApiError(err));
     }
   }
 
@@ -813,13 +916,12 @@ class AppStore {
   }
 
   async cycleTheme() {
-    const order: AppSettings['theme'][] = ['system', 'light', 'dark', 'bebop'];
+    const order: AppSettings['theme'][] = ['system', 'light', 'dark'];
     const next = order[(order.indexOf(this.settings.theme) + 1) % order.length];
     const labels: Record<AppSettings['theme'], string> = {
       system: '跟随系统',
-      light: '浅色',
-      dark: '深色',
-      bebop: '星际牛仔 · Hi-Fi 暗房',
+      light: '浅色液态玻璃',
+      dark: '暗色液态玻璃',
     };
     await this.saveSettings({ ...this.settings, theme: next }, true);
     this.pushToast('info', `外观已切换为：${labels[next]}`);
@@ -989,6 +1091,14 @@ class AppStore {
     if (this.unlistenIpCfg) {
       this.unlistenIpCfg();
       this.unlistenIpCfg = null;
+    }
+    if (this.unlistenUpdateState) {
+      this.unlistenUpdateState();
+      this.unlistenUpdateState = null;
+    }
+    if (this.autoUpdateTimer) {
+      clearTimeout(this.autoUpdateTimer);
+      this.autoUpdateTimer = null;
     }
   }
 }

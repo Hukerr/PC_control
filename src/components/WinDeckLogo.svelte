@@ -5,19 +5,17 @@
     /** Optional badge container mode */
     variant?: 'badge' | 'bare';
     /** Theme-aware tone (defaults to Liquid Glass auto contrast) */
-    tone?: 'auto' | 'light' | 'dark' | 'bebop';
+    tone?: 'auto' | 'light' | 'dark';
     class?: string;
   }
 
-  let { size = 18, variant = 'bare', tone = 'auto', class: className = '' }: Props = $props();
+  let { size = 18, variant = 'bare', class: className = '' }: Props = $props();
   const maskId = `wd-logo-mask-${Math.random().toString(36).slice(2, 9)}`;
 </script>
 
 {#if variant === 'badge'}
   <span
-    class="wd-logo-badge inline-flex shrink-0 items-center justify-center select-none {tone === 'bebop'
-      ? 'rounded-[4px] border border-[#0e0f12] bg-[#f2c12e] text-[#0e0f12] shadow-[2px_2px_0_#d92b5a]'
-      : 'rounded-[8px]'} {className}"
+    class="wd-logo-badge inline-flex shrink-0 items-center justify-center rounded-[8px] select-none {className}"
     style="width: {size + 10}px; height: {size + 10}px;"
     aria-hidden="true"
   >

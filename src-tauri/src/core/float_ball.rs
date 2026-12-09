@@ -41,7 +41,6 @@ pub fn sanitize_config(mut cfg: FloatBallConfig) -> FloatBallConfig {
     cfg.theme = match cfg.theme.trim().to_ascii_lowercase().as_str() {
         "dark" => "dark".into(),
         "light" => "light".into(),
-        "bebop" => "bebop".into(),
         _ => "auto".into(),
     };
     cfg.temp_source = match cfg.temp_source.trim().to_ascii_lowercase().as_str() {
@@ -661,14 +660,8 @@ fn sd_segment_y(px: f32, py: f32, x0: f32, y_top: f32, y_bot: f32) -> f32 {
     (px - x0).hypot(py - cy)
 }
 
-fn ram_gradient(pct: u32, light: bool, bebop: bool, flash: f32) -> (Rgba, Rgba) {
-    let base = if bebop {
-        if pct >= 85 {
-            (Rgba::from_hex(0xD92B5A, 1.0), Rgba::from_hex(0xF04B78, 1.0))
-        } else {
-            (Rgba::from_hex(0xF2C12E, 1.0), Rgba::from_hex(0xF9DA6B, 1.0))
-        }
-    } else if pct >= 85 {
+fn ram_gradient(pct: u32, light: bool, flash: f32) -> (Rgba, Rgba) {
+    let base = if pct >= 85 {
         if light {
             (Rgba::from_hex(0xE11D48, 1.0), Rgba::from_hex(0xF43F5E, 1.0))
         } else {
@@ -686,32 +679,16 @@ fn ram_gradient(pct: u32, light: bool, bebop: bool, flash: f32) -> (Rgba, Rgba) 
         (Rgba::from_hex(0x38BDF8, 1.0), Rgba::from_hex(0x2DD4BF, 1.0))
     };
     if flash > 0.01 {
-        let em0 = if bebop {
-            Rgba::from_hex(0x1A9E96, 1.0)
-        } else {
-            Rgba::from_hex(0x10B981, 1.0)
-        };
-        let em1 = if bebop {
-            Rgba::from_hex(0x2CC7BD, 1.0)
-        } else {
-            Rgba::from_hex(0x34D399, 1.0)
-        };
+        let em0 = Rgba::from_hex(0x10B981, 1.0);
+        let em1 = Rgba::from_hex(0x34D399, 1.0);
         (base.0.lerp(em0, flash), base.1.lerp(em1, flash))
     } else {
         base
     }
 }
 
-fn cpu_gradient(pct: u32, light: bool, bebop: bool) -> (Rgba, Rgba) {
-    if bebop {
-        if pct >= 85 {
-            (Rgba::from_hex(0xD92B5A, 1.0), Rgba::from_hex(0xF04B78, 1.0))
-        } else if pct >= 65 {
-            (Rgba::from_hex(0xF2C12E, 1.0), Rgba::from_hex(0xF9DA6B, 1.0))
-        } else {
-            (Rgba::from_hex(0x1A9E96, 1.0), Rgba::from_hex(0x2CC7BD, 1.0))
-        }
-    } else if pct >= 85 {
+fn cpu_gradient(pct: u32, light: bool) -> (Rgba, Rgba) {
+    if pct >= 85 {
         if light {
             (Rgba::from_hex(0xE11D48, 1.0), Rgba::from_hex(0xF43F5E, 1.0))
         } else {
@@ -730,15 +707,7 @@ fn cpu_gradient(pct: u32, light: bool, bebop: bool) -> (Rgba, Rgba) {
     }
 }
 
-fn temp_colors(temp_c: Option<i32>, light: bool, bebop: bool) -> (Rgba, Rgba) {
-    if bebop {
-        return match temp_c {
-            None => (Rgba::from_hex(0x7F828D, 1.0), Rgba::from_hex(0x7F828D, 1.0)),
-            Some(t) if t >= 75 => (Rgba::from_hex(0xD92B5A, 1.0), Rgba::from_hex(0xF25C84, 1.0)),
-            Some(t) if t >= 58 => (Rgba::from_hex(0xF2C12E, 1.0), Rgba::from_hex(0xF9DA6B, 1.0)),
-            Some(_) => (Rgba::from_hex(0x1A9E96, 1.0), Rgba::from_hex(0x2CC7BD, 1.0)),
-        };
-    }
+fn temp_colors(temp_c: Option<i32>, light: bool) -> (Rgba, Rgba) {
     match temp_c {
         None => {
             let m = if light {
@@ -926,11 +895,10 @@ pub struct RenderOptions<'a> {
     pub style: &'a str,
     pub show_ip: bool,
     pub light: bool,
-    pub bebop: bool,
     pub hovered: bool,
-    /// `0.0..=1.0` emerald/teal pulse after manual/quick memory trim.
+    /// `0.0..=1.0` emerald pulse after manual/quick memory trim.
     pub trim_flash: f32,
-    /// `0.0..=1.0` amber/magenta pulse when IP just changed.
+    /// `0.0..=1.0` amber pulse when IP just changed.
     pub ip_flash: f32,
     pub dpi_scale: f32,
     pub telemetry: &'a FloatBallTelemetry,
@@ -954,21 +922,16 @@ fn ip_status_dot_color(
     ip_flash: f32,
     has_ip: bool,
     light: bool,
-    bebop: bool,
 ) -> Rgba {
     if !online || mismatch {
-        return if bebop {
-            Rgba::from_hex(0xD92B5A, 1.0)
-        } else if light {
+        return if light {
             Rgba::from_hex(0xDC2626, 1.0)
         } else {
             Rgba::from_hex(0xFB7185, 1.0)
         };
     }
     if ip_flash > 0.05 {
-        return if bebop {
-            Rgba::from_hex(0xD92B5A, 1.0)
-        } else if light {
+        return if light {
             Rgba::from_hex(0xD97706, 1.0)
         } else {
             Rgba::from_hex(0xFBBF24, 1.0)
@@ -981,9 +944,7 @@ fn ip_status_dot_color(
             Rgba::from_hex(0x64748B, 1.0)
         };
     }
-    if bebop {
-        Rgba::from_hex(0x1A9E96, 1.0)
-    } else if light {
+    if light {
         Rgba::from_hex(0x0284C7, 1.0)
     } else {
         Rgba::from_hex(0x38BDF8, 1.0)
@@ -996,8 +957,7 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
     let aa = 0.65 * inv_scale;
     let is_orb = opts.style == "orb";
     let show_ip = opts.show_ip;
-    let bebop = opts.bebop;
-    let light = opts.light && !bebop;
+    let light = opts.light;
     let flash = opts.trim_flash.clamp(0.0, 1.0);
     let ip_flash = opts.ip_flash.clamp(0.0, 1.0);
 
@@ -1017,30 +977,24 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
     let phy = (pb_y - pt_y) * 0.5;
 
     let tel = opts.telemetry;
-    let (ram_c0, ram_c1) = ram_gradient(tel.ram_percent, light, bebop, flash);
-    let (cpu_c0, cpu_c1) = cpu_gradient(tel.cpu_percent, light, bebop);
-    let (tmp_c0, tmp_c1) = temp_colors(tel.display_temp_c, light, bebop);
+    let (ram_c0, ram_c1) = ram_gradient(tel.ram_percent, light, flash);
+    let (cpu_c0, cpu_c1) = cpu_gradient(tel.cpu_percent, light);
+    let (tmp_c0, tmp_c1) = temp_colors(tel.display_temp_c, light);
     let ip_dot = ip_status_dot_color(
         tel.ip_online,
         tel.ip_mismatch,
         ip_flash,
         tel.display_ip.is_some(),
         light,
-        bebop,
     );
-    let ip_alert_hex = if bebop { 0xD92B5A } else { 0xF59E0B };
-    let ip_alert_rim = if bebop { 0xF04B78 } else { 0xFBBF24 };
+    let ip_alert_hex = 0xF59E0B;
+    let ip_alert_rim = 0xFBBF24;
 
     let ram_frac = tel.ram_percent.min(100) as f32 / 100.0;
     let cpu_frac = tel.cpu_percent.min(100) as f32 / 100.0;
 
     // Glass surface palette
-    let (bg_top, bg_bot) = if bebop {
-        (
-            Rgba::from_hex(0x1B1E26, 0.95),
-            Rgba::from_hex(0x0E0F12, 0.96),
-        )
-    } else if light {
+    let (bg_top, bg_bot) = if light {
         (
             Rgba::from_hex(0xFCFDFF, 0.94),
             Rgba::from_hex(0xE9F0F8, 0.92),
@@ -1082,10 +1036,9 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
             if flash > 0.01 && d_body > -0.5 && d_body < 8.5 {
                 let g = d_body.max(0.0);
                 let fa = 0.42 * flash * (-g * g / (2.0 * 3.2 * 3.2)).exp();
-                let fc = if bebop { 0x1A9E96 } else { 0x10B981 };
-                over_premul(&mut acc, Rgba::from_hex(fc, fa));
+                over_premul(&mut acc, Rgba::from_hex(0x10B981, fa));
             }
-            // Amber/magenta IP-change alert halo outside capsule/orb edge.
+            // Amber IP-change alert halo outside capsule/orb edge.
             let alert_glow = ip_flash.max(if tel.ip_mismatch && show_ip { 0.35 } else { 0.0 });
             if alert_glow > 0.01 && d_body > -0.5 && d_body < 8.5 {
                 let g = d_body.max(0.0);
@@ -1108,25 +1061,12 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                 let sheen_a = (-sheen_r2 * 1.6).exp()
                     * (if light { 0.38 } else if opts.hovered { 0.16 } else { 0.11 })
                     * body_cov;
-                let sheen_col = if bebop {
-                    Rgba::from_hex(0xF2C12E, sheen_a * 0.65)
-                } else if light {
+                let sheen_col = if light {
                     Rgba::from_hex(0xFFFFFF, sheen_a)
                 } else {
                     Rgba::from_hex(0x93C5FD, sheen_a)
                 };
                 over_premul(&mut acc, sheen_col);
-
-                // Subtle micro-halftone dot texture inside Cowboy Bebop Hi-Fi deck surface.
-                if bebop {
-                    let gx = (px % 6.0) - 3.0;
-                    let gy = (py % 6.0) - 3.0;
-                    let hd = gx.hypot(gy);
-                    if hd < 1.1 {
-                        let ha = smoothstep(0.95, 0.25, hd) * 0.045 * body_cov;
-                        over_premul(&mut acc, Rgba::from_hex(0xF2EFE9, ha));
-                    }
-                }
 
                 // Subtle ambient tint behind RAM gauge reflecting live load hue.
                 let aura_cx = if is_orb { bcx } else { bl + 28.0 };
@@ -1268,14 +1208,7 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                 let rim_cov = smoothstep(0.60 + aa * 0.5, 0.0, rim_dist) * body_cov;
                 if rim_cov > 0.0 {
                     let top_weight = (1.0 - v_t).powf(1.55);
-                    let base_rim = if bebop {
-                        // Tri-color subtle nod: cadmium yellow dominant rim, brighter on hover.
-                        let hover_boost = if opts.hovered { 0.22 } else { 0.0 };
-                        let a = (0.30 + 0.34 * top_weight + hover_boost) * rim_cov;
-                        let col = Rgba::from_hex(0x1A9E96, a)
-                            .lerp(Rgba::from_hex(0xF2C12E, a), (0.55 + 0.45 * top_weight).min(1.0));
-                        Rgba { a: a.min(0.88), ..col }
-                    } else if light {
+                    let base_rim = if light {
                         let a = (0.14 + 0.72 * top_weight) * rim_cov;
                         let col = Rgba::from_hex(0x64748B, a)
                             .lerp(Rgba::from_hex(0xFFFFFF, a), top_weight);
@@ -1286,8 +1219,7 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                         Rgba::from_hex(0xDBEAFE, a.min(0.65))
                     };
                     let rim = if flash > 0.01 {
-                        let fc = if bebop { 0x1A9E96 } else { 0x34D399 };
-                        base_rim.lerp(Rgba::from_hex(fc, (0.78 * rim_cov).min(0.88)), flash)
+                        base_rim.lerp(Rgba::from_hex(0x34D399, (0.78 * rim_cov).min(0.88)), flash)
                     } else if alert_glow > 0.01 {
                         base_rim.lerp(
                             Rgba::from_hex(ip_alert_rim, (0.82 * rim_cov).min(0.90)),
@@ -1339,16 +1271,6 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                     pfill.a *= pill_cov;
                     over_premul(&mut acc, pfill);
 
-                    if bebop {
-                        let gx = (px % 6.0) - 3.0;
-                        let gy = (py % 6.0) - 3.0;
-                        let hd = gx.hypot(gy);
-                        if hd < 1.0 {
-                            let ha = smoothstep(0.9, 0.25, hd) * 0.04 * pill_cov;
-                            over_premul(&mut acc, Rgba::from_hex(0xF2EFE9, ha));
-                        }
-                    }
-
                     // Glowing live IP dot at left end of docked pill.
                     let pdx = pl + 11.5;
                     let pdd = (px - pdx).hypot(py - pcy) - 2.3;
@@ -1369,9 +1291,7 @@ fn render_widget_into(buf: &mut [u8], width: i32, height: i32, opts: &RenderOpti
                     let prim_c = smoothstep(0.55 + aa * 0.45, 0.0, prim_d) * pill_cov;
                     if prim_c > 0.0 {
                         let tw = (1.0 - p_vt).powf(1.4);
-                        let base_pr = if bebop {
-                            Rgba::from_hex(0xF2C12E, (0.34 + 0.30 * tw) * prim_c)
-                        } else if light {
+                        let base_pr = if light {
                             Rgba::from_hex(0xFFFFFF, (0.25 + 0.60 * tw) * prim_c)
                         } else {
                             let hb = if opts.hovered { 0.12 } else { 0.0 };
@@ -1442,52 +1362,24 @@ fn paint_gdiplus_text(
     let (bl, bt, br, bb) = body;
     let bcx = (bl + br) * 0.5;
     let bcy = (bt + bb) * 0.5;
-    let bebop = opts.bebop;
-    let light = opts.light && !bebop;
+    let light = opts.light;
     let flash = opts.trim_flash.clamp(0.0, 1.0);
     let tel = opts.telemetry;
 
     // GDI+ ARGB colors (0xAARRGGBB).
-    let ink_primary: u32 = if bebop {
-        0xFFF2EFE9
-    } else if light {
-        0xFF0F172A
-    } else {
-        0xFFF8FAFC
-    };
-    let ink_muted: u32 = if bebop {
-        0xFFA3A199
-    } else if light {
-        0xFF526075
-    } else {
-        0xFF94A3B8
-    };
-    let ink_emerald: u32 = if bebop {
-        0xFF2CC7BD
-    } else if light {
-        0xFF059669
-    } else {
-        0xFF34D399
-    };
-    let ink_temp: u32 = if bebop {
-        match tel.display_temp_c {
-            None => ink_muted,
-            Some(t) if t >= 75 => 0xFFD92B5A,
-            Some(t) if t >= 58 => 0xFFF2C12E,
-            Some(_) => 0xFF2CC7BD,
+    let ink_primary: u32 = if light { 0xFF0F172A } else { 0xFFF8FAFC };
+    let ink_muted: u32 = if light { 0xFF526075 } else { 0xFF94A3B8 };
+    let ink_emerald: u32 = if light { 0xFF059669 } else { 0xFF34D399 };
+    let ink_temp: u32 = match tel.display_temp_c {
+        None => ink_muted,
+        Some(t) if t >= 75 => {
+            if light { 0xFFDC2626 } else { 0xFFFB7185 }
         }
-    } else {
-        match tel.display_temp_c {
-            None => ink_muted,
-            Some(t) if t >= 75 => {
-                if light { 0xFFDC2626 } else { 0xFFFB7185 }
-            }
-            Some(t) if t >= 58 => {
-                if light { 0xFFD97706 } else { 0xFFFBBF24 }
-            }
-            Some(_) => {
-                if light { 0xFF059669 } else { 0xFF34D399 }
-            }
+        Some(t) if t >= 58 => {
+            if light { 0xFFD97706 } else { 0xFFFBBF24 }
+        }
+        Some(_) => {
+            if light { 0xFF059669 } else { 0xFF34D399 }
         }
     };
 
@@ -1684,20 +1576,8 @@ fn paint_gdiplus_text(
                 // Docked mini IP pill text beneath the orb.
                 if opts.show_ip {
                     let (pl, pt_y, pr, pb_y) = orb_ip_pill_rect();
-                    let ip_alert_col: u32 = if bebop {
-                        0xFFF04B78
-                    } else if light {
-                        0xFFD97706
-                    } else {
-                        0xFFFBBF24
-                    };
-                    let ip_err_col: u32 = if bebop {
-                        0xFFD92B5A
-                    } else if light {
-                        0xFFDC2626
-                    } else {
-                        0xFFFB7185
-                    };
+                    let ip_alert_col: u32 = if light { 0xFFD97706 } else { 0xFFFBBF24 };
+                    let ip_err_col: u32 = if light { 0xFFDC2626 } else { 0xFFFB7185 };
                     if opts.ip_flash > 0.62 {
                         draw_text(
                             fam_cjk,
@@ -1861,27 +1741,9 @@ fn paint_gdiplus_text(
 
                 // Slot 4: Live IP (when show_ip is enabled)
                 if opts.show_ip {
-                    let ip_alert_col: u32 = if bebop {
-                        0xFFF04B78
-                    } else if light {
-                        0xFFD97706
-                    } else {
-                        0xFFFBBF24
-                    };
-                    let ip_err_col: u32 = if bebop {
-                        0xFFD92B5A
-                    } else if light {
-                        0xFFDC2626
-                    } else {
-                        0xFFFB7185
-                    };
-                    let ip_accent_col: u32 = if bebop {
-                        0xFF2CC7BD
-                    } else if light {
-                        0xFF0284C7
-                    } else {
-                        0xFF38BDF8
-                    };
+                    let ip_alert_col: u32 = if light { 0xFFD97706 } else { 0xFFFBBF24 };
+                    let ip_err_col: u32 = if light { 0xFFDC2626 } else { 0xFFFB7185 };
+                    let ip_accent_col: u32 = if light { 0xFF0284C7 } else { 0xFF38BDF8 };
                     let ip_text = tel.display_ip.as_deref().unwrap_or("待检测");
                     let is_cjk_ip = tel.display_ip.is_none();
                     let ip_sz = if is_cjk_ip {
@@ -2080,7 +1942,6 @@ mod win_window {
     const CMD_THEME_AUTO: i32 = 1020;
     const CMD_THEME_DARK: i32 = 1021;
     const CMD_THEME_LIGHT: i32 = 1022;
-    const CMD_THEME_BEBOP: i32 = 1023;
     const CMD_TRIM_NOW: i32 = 1030;
     const CMD_OPEN_MEMORY: i32 = 1031;
     const CMD_COPY_IP: i32 = 1032;
@@ -2431,19 +2292,17 @@ mod win_window {
             }
         }
 
-        /// Resolves `(is_light, is_bebop)` from float-ball theme or WinDeck's active app theme.
-        fn resolve_palette(&self) -> (bool, bool) {
+        /// Resolves `is_light` from float-ball theme or WinDeck's active app theme.
+        fn resolve_is_light(&self) -> bool {
             match self.config.theme.as_str() {
-                "light" => (true, false),
-                "dark" => (false, false),
-                "bebop" => (false, true),
+                "light" => true,
+                "dark" => false,
                 _ => {
                     let app_theme = self.shared.app_theme.lock().clone();
                     match app_theme.as_str() {
-                        "light" => (true, false),
-                        "dark" => (false, false),
-                        "bebop" => (false, true),
-                        _ => (system_prefers_light(), false),
+                        "light" => true,
+                        "dark" => false,
+                        _ => system_prefers_light(),
                     }
                 }
             }
@@ -2683,12 +2542,11 @@ mod win_window {
                 self.dib = DibSurface::create(w, h);
             }
             let (flash, ip_flash) = self.active_flash_strengths(hwnd);
-            let (light, bebop) = self.resolve_palette();
+            let light = self.resolve_is_light();
             let opts = RenderOptions {
                 style: &self.config.style,
                 show_ip: self.config.show_ip,
                 light,
-                bebop,
                 hovered: self.hovered,
                 trim_flash: flash,
                 ip_flash,
@@ -2994,7 +2852,6 @@ mod win_window {
                 );
                 add_item(CMD_THEME_DARK, "外观：曜石深色玻璃", self.config.theme == "dark");
                 add_item(CMD_THEME_LIGHT, "外观：云雾浅色玻璃", self.config.theme == "light");
-                add_item(CMD_THEME_BEBOP, "外观：星际牛仔 Hi-Fi", self.config.theme == "bebop");
                 add_sep();
 
                 add_item(CMD_TOGGLE_TOPMOST, "始终置顶", self.config.always_on_top);
@@ -3112,10 +2969,6 @@ mod win_window {
                     }
                     CMD_THEME_LIGHT => {
                         self.config.theme = "light".into();
-                        changed = true;
-                    }
-                    CMD_THEME_BEBOP => {
-                        self.config.theme = "bebop".into();
                         changed = true;
                     }
                     CMD_TOGGLE_TOPMOST => {
@@ -4130,7 +3983,6 @@ mod tests {
                 style: "capsule",
                 show_ip: true,
                 light: false,
-                bebop: true,
                 hovered: false,
                 trim_flash: 0.0,
                 ip_flash: 0.0,
@@ -4211,26 +4063,22 @@ mod tests {
         };
 
         let cases = [
-            ("capsule_dark_ip", "capsule", true, false, false, false, 0.0, 0.0, &sample),
-            ("capsule_light_ip", "capsule", true, true, false, false, 0.0, 0.0, &sample),
-            ("capsule_bebop_ip", "capsule", true, false, true, false, 0.0, 0.0, &sample),
-            ("capsule_bebop_ip_chg", "capsule", true, false, true, true, 0.0, 0.85, &high_ip),
-            ("capsule_dark_ip_chg", "capsule", true, false, false, false, 0.0, 0.85, &high_ip),
-            ("orb_dark_ip", "orb", true, false, false, false, 0.0, 0.0, &sample),
-            ("orb_light_ip", "orb", true, true, false, false, 0.0, 0.0, &sample),
-            ("orb_bebop_ip", "orb", true, false, true, false, 0.0, 0.0, &sample),
-            ("capsule_compact", "capsule", false, false, false, false, 0.0, 0.0, &sample),
+            ("capsule_dark_ip", "capsule", true, false, false, 0.0, 0.0, &sample),
+            ("capsule_light_ip", "capsule", true, true, false, 0.0, 0.0, &sample),
+            ("capsule_dark_ip_chg", "capsule", true, false, false, 0.0, 0.85, &high_ip),
+            ("orb_dark_ip", "orb", true, false, false, 0.0, 0.0, &sample),
+            ("orb_light_ip", "orb", true, true, false, 0.0, 0.0, &sample),
+            ("capsule_compact", "capsule", false, false, false, 0.0, 0.0, &sample),
         ];
 
         let dump_dir = std::env::var("WINDECK_DUMP_PREVIEW_DIR").ok();
         let mut sheet_tiles: Vec<(String, i32, i32, Vec<u8>, bool)> = Vec::new();
 
-        for (name, style, show_ip, light, bebop, hovered, flash, ip_flash, tel) in cases {
+        for (name, style, show_ip, light, hovered, flash, ip_flash, tel) in cases {
             let (w, h, buf) = render_widget_bgra(&RenderOptions {
                 style,
                 show_ip,
                 light,
-                bebop,
                 hovered,
                 trim_flash: flash,
                 ip_flash,
@@ -4288,12 +4136,9 @@ mod tests {
             let positions = [
                 (26, 28),   // capsule_dark_ip
                 (636, 28),  // capsule_light_ip
-                (26, 160),  // capsule_bebop_ip
-                (26, 292),  // capsule_bebop_ip_chg
-                (26, 424),  // capsule_dark_ip_chg
-                (44, 540),  // orb_dark_ip
+                (26, 224),  // capsule_dark_ip_chg
+                (44, 420),  // orb_dark_ip
                 (680, 196), // orb_light_ip
-                (310, 540), // orb_bebop_ip
                 (660, 440), // capsule_compact
             ];
             for ((_, tw, th, tbuf, _), (ox, oy)) in sheet_tiles.iter().zip(positions.iter()) {

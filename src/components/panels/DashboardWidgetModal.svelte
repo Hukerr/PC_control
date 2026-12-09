@@ -85,7 +85,6 @@
     }
   });
 
-  let isBebop = $derived(appStore.settings.theme === 'bebop');
   let isDark = $derived(appStore.resolvedTheme === 'dark');
   let isWarm = $derived(isDark && appStore.settings.glassTint === 'warm');
   let widgets = $derived(appStore.dashboardLayout.widgets);
@@ -271,7 +270,7 @@
   }
 
   function toolPal(t: ExternalToolEntry) {
-    return resolveAccentPalette('auto', t.name, { isBebop, isWarm, isDark });
+    return resolveAccentPalette('auto', t.name, { isWarm, isDark });
   }
 
   const tabs: { id: WidgetGalleryTab; label: string }[] = [
@@ -593,7 +592,6 @@
             {#each LIVE_WIDGET_CATALOG as item (item.kind)}
               {@const existing = findWidget(item.kind, '')}
               {@const pal = resolveAccentPalette(item.defaultAccent, item.kind, {
-                isBebop,
                 isWarm,
                 isDark,
               })}

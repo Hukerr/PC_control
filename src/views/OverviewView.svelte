@@ -129,7 +129,6 @@
   let newWinTheme = $state<string>('');
 
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
-  let isBebop = $derived(appStore.settings.theme === 'bebop');
   let isDark = $derived(appStore.resolvedTheme === 'dark');
   let isWarm = $derived(isDark && appStore.settings.glassTint === 'warm');
   let ov = $derived(appStore.overview);
@@ -243,10 +242,10 @@
   let ramChart = $derived(buildSmoothPath(ramSeries, liveRamPct, 74));
   let cpuChart = $derived(buildSmoothPath(cpuSeries, liveCpuPct, 74));
   let ramStroke = $derived(
-    isBebop ? '#f2c12e' : isWarm ? '#e8926a' : isDark ? '#3898ff' : '#0071e3',
+    isWarm ? '#e8926a' : isDark ? '#3898ff' : '#0071e3',
   );
-  let cpuStroke = $derived(isBebop ? '#1a9e96' : isDark ? '#30d158' : '#34c759');
-  let chartGrid = $derived(isDark || isBebop ? 'rgba(255,255,255,0.068)' : 'rgba(15,23,42,0.065)');
+  let cpuStroke = $derived(isDark ? '#30d158' : '#34c759');
+  let chartGrid = $derived(isDark ? 'rgba(255,255,255,0.068)' : 'rgba(15,23,42,0.065)');
 
   const awakeOptions: { id: KeepAwakeMode; simpleLabel: string; label: string; desc: string }[] = [
     { id: 'off', simpleLabel: '正常睡眠', label: '关闭', desc: '按系统设定自动息屏与睡眠' },
@@ -266,7 +265,6 @@
   ];
 
   function sceneColor(icon: string): { solid: string; soft: string } {
-    if (isBebop) return { solid: '#f2c12e', soft: 'rgba(242,193,46,0.14)' };
     if (isWarm) return { solid: '#d97b52', soft: 'rgba(232,146,106,0.16)' };
     switch (icon) {
       case 'briefcase':
@@ -1092,7 +1090,7 @@
                 <span
                   class="flex h-8 w-8 items-center justify-center rounded-[10px] transition-colors {active ? 'text-white shadow-sm' : ''}"
                   style={active
-                    ? `background:${pal.solid};color:${isBebop ? '#0e0f12' : '#ffffff'};`
+                    ? `background:${pal.solid};color:#ffffff;`
                     : isDark
                       ? 'background:rgba(255,255,255,0.08);color:#d8dce6;'
                       : `background:${pal.soft};color:${pal.solid};`}

@@ -38,7 +38,7 @@ fn prefers_light_window(theme: &str) -> bool {
     if theme == "light" {
         return true;
     }
-    if matches!(theme, "dark" | "bebop") {
+    if theme == "dark" {
         return false;
     }
     #[cfg(windows)]
@@ -63,6 +63,7 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "windeck-tray";
 
 pub struct TrayHandles {
+    update_item: MenuItem<Wry>,
     awake_off: CheckMenuItem<Wry>,
     awake_sys: CheckMenuItem<Wry>,
     awake_disp: CheckMenuItem<Wry>,
@@ -72,6 +73,7 @@ pub struct TrayHandles {
     ip_monitor: CheckMenuItem<Wry>,
     float_ball: CheckMenuItem<Wry>,
     last_tooltip: parking_lot::Mutex<String>,
+    last_update_label: parking_lot::Mutex<String>,
 }
 
 impl TrayHandles {
@@ -102,6 +104,52 @@ impl TrayHandles {
     pub fn sync_float_ball(&self, enabled: bool) {
         let _ = self.float_ball.set_checked(enabled);
     }
+
+    pub fn sync_update_status(&self, status: &crate::core::types::UpdateOverviewStatus) {
+        let label = format_tray_update_label(status);
+        let mut last = self.last_update_label.lock();
+        if last.as_str() == label.as_str() {
+            return;
+        }
+        *last = label.clone();
+        drop(last);
+        let _ = self.update_item.set_text(&label);
+    }
+}
+
+fn format_tray_update_label(status: &crate::core::types::UpdateOverviewStatus) -> String {
+    if !status.has_available_update {
+        return "检查 WinDeck 更新".to_string();
+    }
+    let tag = status
+        .latest
+        .as_ref()
+        .map(|l| l.latest_tag.as_str())
+        .unwrap_or("新版");
+    if status.is_staged_ready {
+        if status.download.apply_mode.as_deref() == Some("nsis") {
+            return format!("★ 安装已就绪更新 {tag}");
+        }
+        return format!("★ 重启更新到 {tag}（已就绪）");
+    }
+    if matches!(
+        status.download.phase.as_str(),
+        "fetching_checksum" | "downloading" | "verifying"
+    ) {
+        return format!("正在后台预下载 {tag}…");
+    }
+    format!("发现新版本 {tag}（点击更新）")
+}
+
+pub fn sync_tray_update_status(
+    app: &AppHandle,
+    status: &crate::core::types::UpdateOverviewStatus,
+) {
+    let state = app.state::<AppState>();
+    let guard = state.tray.lock();
+    if let Some(handles) = guard.as_ref() {
+        handles.sync_update_status(status);
+    }
 }
 
 /// Updates the system tray tooltip only when the formatted text actually changes.
@@ -124,7 +172,17 @@ pub fn update_tray_tooltip(app: &AppHandle, text: &str) {
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
+    let initial_update = app.state::<AppState>().engine.get_update_overview();
+    let initial_update_label = format_tray_update_label(&initial_update);
+
     let open_item = MenuItem::with_id(app, "open", "打开控制中心", true, None::<&str>)?;
+    let update_item = MenuItem::with_id(
+        app,
+        "update_action",
+        &initial_update_label,
+        true,
+        None::<&str>,
+    )?;
     let release_item = MenuItem::with_id(
         app,
         "release_window",
@@ -258,6 +316,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         app,
         &[
             &open_item,
+            &update_item,
             &open_memory,
             &open_cpu,
             &open_cursor,
@@ -309,6 +368,32 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => {
                 let _ = ensure_main_window(app);
+            }
+            "update_action" => {
+                let ov = app.state::<AppState>().engine.get_update_overview();
+                if ov.is_staged_ready {
+                    let app_clone = app.clone();
+                    std::thread::spawn(move || {
+                        let engine = app_clone.state::<AppState>().engine.clone();
+                        match engine.launch_downloaded_update() {
+                            Ok(_) => {
+                                std::thread::sleep(std::time::Duration::from_millis(180));
+                                request_full_exit(&app_clone);
+                            }
+                            Err(_) => {
+                                *app_clone.state::<AppState>().pending_open_route.lock() =
+                                    Some("settings".to_string());
+                                let _ = ensure_main_window(&app_clone);
+                                let _ = app_clone.emit("windeck://navigate", "settings");
+                            }
+                        }
+                    });
+                } else {
+                    *app.state::<AppState>().pending_open_route.lock() =
+                        Some("settings".to_string());
+                    let _ = ensure_main_window(app);
+                    let _ = app.emit("windeck://navigate", "settings");
+                }
             }
             "open_memory" => {
                 *app.state::<AppState>().pending_open_route.lock() =
@@ -449,6 +534,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         .build(app)?;
 
     Ok(TrayHandles {
+        update_item,
         awake_off,
         awake_sys,
         awake_disp,
@@ -460,6 +546,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         last_tooltip: parking_lot::Mutex::new(
             "WinDeck — 系统控制中心（低占用托盘常驻）".to_string(),
         ),
+        last_update_label: parking_lot::Mutex::new(initial_update_label),
     })
 }
 
@@ -491,7 +578,7 @@ fn apply_tray_awake(app: &AppHandle, mode: KeepAwakeMode) {
 
 /// Applies Windows 11 native DWM rounded corners, immersive dark mode, and Acrylic/Mica
 /// system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`). Gracefully returns `false` on Windows 10
-/// or whenever `backdrop == "solid"` / `theme == "bebop"`.
+/// or whenever `backdrop == "solid"`.
 #[cfg(windows)]
 fn apply_native_backdrop(win: &tauri::WebviewWindow<Wry>, theme: &str, backdrop: &str) -> bool {
     use std::ffi::c_void;
@@ -538,7 +625,7 @@ fn apply_native_backdrop(win: &tauri::WebviewWindow<Wry>, theme: &str, backdrop:
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-        let want_native = theme != "bebop" && matches!(backdrop, "acrylic" | "mica");
+        let want_native = matches!(backdrop, "acrylic" | "mica");
         let sbt: i32 = if !want_native {
             DWMSBT_NONE.0
         } else if backdrop == "mica" {

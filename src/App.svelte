@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount, type Component } from 'svelte';
   import { ArrowUpRight, Loader2, TriangleAlert, X } from 'lucide-svelte';
-  import BebopDeckBar from './components/BebopDeckBar.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import SkeletonPanel from './components/SkeletonPanel.svelte';
   import ToastHost from './components/ToastHost.svelte';
   import Topbar from './components/Topbar.svelte';
+  import UpdateBanner from './components/UpdateBanner.svelte';
   import { getCachedView, loadView } from './lib/routes';
   import { appStore } from './lib/stores/app.svelte';
   import { taskStore } from './lib/stores/tasks.svelte';
@@ -16,7 +16,6 @@
   let renderedRoute = $state<RouteId>(appStore.activeRoute);
   let loadError = $state<string | null>(null);
   let mainEl = $state<HTMLElement | null>(null);
-  let isBebop = $derived(appStore.settings.theme === 'bebop');
   let loadSeq = 0;
 
   $effect(() => {
@@ -78,23 +77,13 @@
 </script>
 
 <div class="wd-shell flex h-screen w-screen flex-col overflow-hidden text-ink">
-  {#if isBebop}
-    <div class="bebop-tricolor-strip" aria-hidden="true"></div>
-  {/if}
-
-  <div
-    class="flex min-h-0 flex-1 overflow-hidden {isBebop
-      ? ''
-      : 'gap-2.5 p-2.5'}"
-  >
+  <div class="flex min-h-0 flex-1 gap-2.5 overflow-hidden p-2.5">
     <Sidebar />
 
-    <div
-      class="flex min-w-0 flex-1 flex-col overflow-hidden {isBebop
-        ? ''
-        : 'wd-main-glass rounded-[15px]'}"
-    >
+    <div class="wd-main-glass flex min-w-0 flex-1 flex-col overflow-hidden rounded-[15px]">
       <Topbar />
+
+      <UpdateBanner />
 
       {#if !appStore.inTauri}
         <div class="flex items-center gap-2 border-b border-warn/25 bg-warn/10 px-5 py-1.5 text-[11.5px] text-warn">
@@ -155,7 +144,7 @@
 
       <main
         bind:this={mainEl}
-        class="app-canvas flex-1 overflow-y-auto {isBebop ? 'px-5 py-4' : 'px-6 py-5'}"
+        class="app-canvas flex-1 overflow-y-auto px-6 py-5"
       >
         {#if loadError}
           <div class="mx-auto max-w-xl rounded-2xl border border-danger/40 bg-panel p-6 text-center space-y-2">
@@ -175,10 +164,6 @@
       </main>
     </div>
   </div>
-
-  {#if isBebop}
-    <BebopDeckBar />
-  {/if}
 </div>
 
 <CommandPalette />

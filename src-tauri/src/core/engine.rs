@@ -587,7 +587,52 @@ impl ActionEngine {
     }
 
     pub fn check_app_update(&self) -> AppResult<crate::core::types::UpdateCheckResult> {
-        crate::core::updater::check_latest_release()
+        let data_dir = self.data_dir_path()?;
+        crate::core::updater::check_latest_release_and_record(&self.store, &data_dir)
+    }
+
+    pub fn get_update_overview(&self) -> crate::core::types::UpdateOverviewStatus {
+        let data_dir = self.data_dir_path().ok();
+        crate::core::updater::get_update_overview(&self.store, data_dir.as_deref())
+    }
+
+    pub fn trigger_auto_update_check(&self) -> crate::core::types::UpdateOverviewStatus {
+        match self.data_dir_path() {
+            Ok(data_dir) => {
+                crate::core::updater::maybe_auto_check_and_predownload(&self.store, &data_dir)
+            }
+            Err(_) => crate::core::updater::get_update_overview(&self.store, None),
+        }
+    }
+
+    pub fn dismiss_update_banner(
+        &self,
+        tag: &str,
+    ) -> AppResult<crate::core::types::UpdateOverviewStatus> {
+        let data_dir = self.data_dir_path()?;
+        crate::core::updater::dismiss_update_banner(&self.store, &data_dir, tag)
+    }
+
+    pub fn snooze_update_reminder(
+        &self,
+        tag: &str,
+        days: u32,
+    ) -> AppResult<crate::core::types::UpdateOverviewStatus> {
+        let data_dir = self.data_dir_path()?;
+        crate::core::updater::snooze_update_reminder(&self.store, &data_dir, tag, days)
+    }
+
+    pub fn clear_update_snooze(&self) -> AppResult<crate::core::types::UpdateOverviewStatus> {
+        let data_dir = self.data_dir_path()?;
+        crate::core::updater::clear_update_snooze(&self.store, &data_dir)
+    }
+
+    pub fn skip_update_version(
+        &self,
+        tag: Option<&str>,
+    ) -> AppResult<crate::core::types::UpdateOverviewStatus> {
+        let data_dir = self.data_dir_path()?;
+        crate::core::updater::skip_update_version(&self.store, &data_dir, tag)
     }
 
     pub fn open_release_url(&self, url: &str) -> AppResult<()> {
@@ -613,6 +658,7 @@ impl ActionEngine {
         let data_dir = self.data_dir_path()?;
         crate::core::updater::start_update_download(
             data_dir,
+            Some(self.store.clone()),
             tag,
             asset_name,
             download_url,
@@ -626,7 +672,11 @@ impl ActionEngine {
     }
 
     pub fn cancel_update_download(&self) -> crate::core::types::UpdateDownloadStatus {
-        crate::core::updater::cancel_update_download()
+        let data_dir = self.data_dir_path().ok();
+        crate::core::updater::cancel_update_download_and_notify(
+            Some(&self.store),
+            data_dir.as_deref(),
+        )
     }
 
     pub fn launch_downloaded_update(&self) -> AppResult<String> {

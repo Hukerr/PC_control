@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import {
+    ArrowUpCircle,
     Coffee,
     Copy,
     Lock,
@@ -9,6 +10,7 @@
     Minus,
     Pin,
     RefreshCw,
+    RotateCcw,
     Search,
     Shield,
     ShieldCheck,
@@ -17,7 +19,7 @@
     X,
   } from 'lucide-svelte';
   import { api } from '../lib/api';
-  import { getModuleMeta, MODULES } from '../lib/catalog';
+  import { getModuleMeta } from '../lib/catalog';
   import { formatBytes, formatCountdown } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
   import type { GlassTint } from '../lib/types';
@@ -25,19 +27,25 @@
   let refreshing = $state(false);
   let isMaximized = $state(false);
 
-  let isBebop = $derived(appStore.settings.theme === 'bebop');
-  let isGlassDark = $derived(!isBebop && appStore.resolvedTheme === 'dark');
-  let sessionCode = $derived(
-    String(Math.max(1, MODULES.findIndex((m) => m.id === appStore.activeRoute) + 1)).padStart(
-      2,
-      '0',
-    ),
-  );
+  let isGlassDark = $derived(appStore.resolvedTheme === 'dark');
   let currentMod = $derived(getModuleMeta(appStore.activeRoute));
   let isFav = $derived(appStore.isFavorite(appStore.activeRoute, null));
   let awakeActive = $derived(
     appStore.overview ? appStore.overview.keepAwakeMode !== 'off' : false,
   );
+  let updatePill = $derived.by(() => {
+    const st = appStore.updateStatus;
+    if (!st?.hasAvailableUpdate || !st.latest) return null;
+    const tag = st.latest.latestTag;
+    const downloading = ['fetching_checksum', 'downloading', 'verifying'].includes(
+      st.download.phase,
+    );
+    return {
+      tag,
+      ready: st.isStagedReady,
+      downloading,
+    };
+  });
   let liveMem = $derived(
     appStore.memTick?.monitorEnabled && appStore.memTick?.showTopbarPill
       ? appStore.memTick
@@ -128,26 +136,15 @@
 <header
   data-tauri-drag-region
   ondblclick={onHeaderDblClick}
-  class="flex shrink-0 items-center justify-between gap-2 border-b select-none {isBebop
-    ? 'h-10 border-accent/25 bg-panel pl-4 pr-0'
-    : 'h-12 border-border pl-5 pr-1.5'}"
+  class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border pl-5 pr-1.5 select-none"
 >
   <!-- Left: Breadcrumb + favorite/pin + dark Liquid Glass 3-tint quick dots -->
   <div data-tauri-drag-region class="flex min-w-0 items-center gap-1.5">
-    {#if isBebop}
-      <span class="pointer-events-none rounded-[3px] border border-accent/45 bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent tabular-nums">
-        #{sessionCode}
-      </span>
-      <h1 class="pointer-events-none truncate text-[13px] font-semibold tracking-tight text-ink">
-        {currentMod.label}
-      </h1>
-    {:else}
-      <div class="pointer-events-none flex min-w-0 items-center gap-1.5 text-[12.5px]">
-        <span class="hidden text-ink-subtle sm:inline">WinDeck</span>
-        <span class="hidden text-ink-subtle/40 sm:inline">/</span>
-        <h1 class="truncate font-semibold tracking-tight text-ink">{currentMod.label}</h1>
-      </div>
-    {/if}
+    <div class="pointer-events-none flex min-w-0 items-center gap-1.5 text-[12.5px]">
+      <span class="hidden text-ink-subtle sm:inline">WinDeck</span>
+      <span class="hidden text-ink-subtle/40 sm:inline">/</span>
+      <h1 class="truncate font-semibold tracking-tight text-ink">{currentMod.label}</h1>
+    </div>
 
     {#if appStore.activeRoute !== 'overview'}
       <button
@@ -160,7 +157,7 @@
           })}
         title={isFav ? '取消收藏该页面' : '收藏到首页「我的常用」'}
         class="rounded-md p-1 hover:bg-panel-alt cursor-pointer {isFav
-          ? 'text-warn bebop-fav-active'
+          ? 'text-warn'
           : 'text-ink-subtle hover:text-ink'}"
       >
         <Star size={13.5} fill={isFav ? 'currentColor' : 'none'} />
@@ -245,6 +242,34 @@
       </button>
     </div>
 
+    {#if updatePill}
+      <button
+        type="button"
+        onclick={() => appStore.navigate('settings')}
+        title={updatePill.ready
+          ? `WinDeck ${updatePill.tag} 已在后台预下载并通过 SHA-256 校验 · 点击前往立即重启更新`
+          : updatePill.downloading
+            ? `正在后台静默预下载 WinDeck ${updatePill.tag} · 点击查看进度`
+            : `发现 WinDeck 新版本 ${updatePill.tag} · 点击查看更新说明`}
+        class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-90 cursor-pointer {updatePill.ready
+          ? 'border-ok/40 bg-ok/14 text-ok'
+          : 'border-accent/35 bg-accent-soft text-accent'}"
+      >
+        {#if updatePill.ready}
+          <RotateCcw size={11.5} class="shrink-0" />
+          <span class="font-mono">{updatePill.tag}</span>
+          <span class="hidden xl:inline">可重启更新</span>
+        {:else if updatePill.downloading}
+          <RefreshCw size={11} class="shrink-0 animate-spin" />
+          <span class="hidden xl:inline">预下载</span>
+          <span class="font-mono">{updatePill.tag}</span>
+        {:else}
+          <ArrowUpCircle size={11.5} class="shrink-0" />
+          <span class="font-mono">{updatePill.tag}</span>
+        {/if}
+      </button>
+    {/if}
+
     {#if liveMem}
       <button
         type="button"
@@ -320,7 +345,7 @@
 
     <!-- Windows-style integrated window controls (─ ▢ ×) -->
     <div
-      class="ml-1 flex items-center border-l border-border pl-1 {isBebop ? 'h-10' : 'gap-0.5'}"
+      class="ml-1 flex items-center gap-0.5 border-l border-border pl-1"
       aria-label="窗口控制"
     >
       <button
@@ -329,9 +354,7 @@
         disabled={!appStore.inTauri}
         title="最小化"
         aria-label="最小化"
-        class="flex items-center justify-center text-ink-muted hover:bg-panel-alt hover:text-ink disabled:opacity-45 cursor-pointer {isBebop
-          ? 'h-full w-10 rounded-none'
-          : 'h-8 w-8 rounded-[7px]'}"
+        class="flex h-8 w-8 items-center justify-center rounded-[7px] text-ink-muted hover:bg-panel-alt hover:text-ink disabled:opacity-45 cursor-pointer"
       >
         <Minus size={13} />
       </button>
@@ -341,9 +364,7 @@
         disabled={!appStore.inTauri}
         title={isMaximized ? '向下还原' : '最大化'}
         aria-label={isMaximized ? '向下还原' : '最大化'}
-        class="flex items-center justify-center text-ink-muted hover:bg-panel-alt hover:text-ink disabled:opacity-45 cursor-pointer {isBebop
-          ? 'h-full w-10 rounded-none'
-          : 'h-8 w-8 rounded-[7px]'}"
+        class="flex h-8 w-8 items-center justify-center rounded-[7px] text-ink-muted hover:bg-panel-alt hover:text-ink disabled:opacity-45 cursor-pointer"
       >
         {#if isMaximized}
           <Copy size={11} class="rotate-180" />
@@ -357,9 +378,7 @@
         disabled={!appStore.inTauri}
         title={appStore.settings.closeToTray ? '关闭窗口并收到右下角托盘' : '关闭并退出 WinDeck'}
         aria-label="关闭"
-        class="flex items-center justify-center text-ink-muted hover:bg-[#e81123] hover:text-white disabled:opacity-45 cursor-pointer {isBebop
-          ? 'h-full w-10 rounded-none'
-          : 'h-8 w-8 rounded-[7px]'}"
+        class="flex h-8 w-8 items-center justify-center rounded-[7px] text-ink-muted hover:bg-[#e81123] hover:text-white disabled:opacity-45 cursor-pointer"
       >
         <X size={13.5} />
       </button>

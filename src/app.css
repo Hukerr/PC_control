@@ -224,53 +224,6 @@
   --main-glass-bg: rgba(23, 20, 19, 0.80);
 }
 
-/* ==================== Cowboy Bebop · Hi-Fi Jukebox Deck Theme (Preserved) ==================== */
-
-:root[data-theme="bebop"] {
-  --bg-solid: #0e0f12;
-  --bg-surface: #0e0f12;
-  --bg-sidebar: #191b22;
-  --bg-panel: #14161c;
-  --bg-panel-alt: #1d2029;
-  --bg-sub-tile: #0e0f12;
-  --bg-track: #252833;
-  --line-border: rgba(242, 239, 233, 0.11);
-  --line-border-strong: rgba(242, 193, 46, 0.36);
-  --text-ink: #f2efe9;
-  --text-muted: #b8b5ad;
-  --text-subtle: #7f828d;
-  --accent-main: #f2c12e;
-  --accent-soft: rgba(242, 193, 46, 0.14);
-  --accent-glow: rgba(242, 193, 46, 0.32);
-  --accent-ink: #0e0f12;
-  --status-ok: #1a9e96;
-  --status-warn: #f2c12e;
-  --status-danger: #d92b5a;
-  --bebop-yellow: #f2c12e;
-  --bebop-teal: #1a9e96;
-  --bebop-magenta: #d92b5a;
-  --panel-shadow: 0 2px 0 rgba(0, 0, 0, 0.55);
-  --panel-highlight: inset 0 1px 0 rgba(242, 239, 233, 0.04);
-  --glass-card-sheen: none;
-  --glass-btn-pri: #f2c12e;
-  --glass-btn-shadow: none;
-  --shell-bg-opaque: #0e0f12;
-  --shell-bg-acrylic: #0e0f12;
-  --shell-bg-mica: #0e0f12;
-  --shell-rim: inset 0 0 0 1px rgba(242, 239, 233, 0.10);
-  --seg-bg: #0e0f12;
-  --seg-active-bg: #232632;
-  --seg-active-shadow: none;
-  --toggle-off: #2c303e;
-  --toggle-on: #f2c12e;
-  --canvas-glow: radial-gradient(rgba(242, 239, 233, 0.042) 1px, transparent 1px);
-  --skeleton-a: #1a1d24;
-  --skeleton-b: #242833;
-  --scroll-thumb: rgba(242, 193, 46, 0.28);
-  --scroll-thumb-hover: rgba(242, 193, 46, 0.56);
-  color-scheme: dark;
-}
-
 /* ==================== Shell & Floating Liquid Glass Layers ==================== */
 
 html,
@@ -383,8 +336,8 @@ select option {
 
 /* ==================== Global Sub-View Liquid Glass Elevation ==================== */
 
-:root:not([data-theme="bebop"]) main section.rounded-xl.bg-panel,
-:root:not([data-theme="bebop"]) main div.rounded-xl.bg-panel {
+main section.rounded-xl.bg-panel,
+main div.rounded-xl.bg-panel {
   border-radius: 16px;
   background-image: var(--glass-card-sheen);
   box-shadow: var(--panel-highlight), var(--panel-shadow);
@@ -411,115 +364,6 @@ main section.rounded-xl.bg-panel {
   background-attachment: local;
   scroll-behavior: smooth;
   overscroll-behavior: contain;
-}
-
-:root[data-theme="bebop"] .app-canvas {
-  background-color: var(--bg-surface);
-  background-size: 16px 16px;
-}
-
-/* ==================== Bebop Architectural Deck Overrides ==================== */
-
-:root[data-theme="bebop"] main section.rounded-xl,
-:root[data-theme="bebop"] main div.rounded-xl.bg-panel {
-  border-radius: 6px;
-  border-color: rgba(242, 239, 233, 0.12);
-}
-
-:root[data-theme="bebop"] main .rounded-lg,
-:root[data-theme="bebop"] header .rounded-xl,
-:root[data-theme="bebop"] header .rounded-lg,
-:root[data-theme="bebop"] aside .rounded-lg {
-  border-radius: 4px;
-}
-
-:root[data-theme="bebop"] .bg-accent.text-white,
-:root[data-theme="bebop"] .hover\:bg-accent.hover\:text-white:hover {
-  color: #0e0f12 !important;
-  font-weight: 600;
-}
-
-:root[data-theme="bebop"] .bebop-fav-active {
-  color: #d92b5a !important;
-}
-
-:root[data-theme="bebop"] main table {
-  font-variant-numeric: tabular-nums;
-}
-
-:root[data-theme="bebop"] main table th {
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  font-size: 10.5px;
-  color: #9699a4;
-  border-bottom-color: rgba(242, 193, 46, 0.26);
-}
-
-:root[data-theme="bebop"] main table tbody tr {
-  contain-intrinsic-size: auto 34px;
-}
-
-:root[data-theme="bebop"] main table tbody tr td {
-  padding-top: 0.35rem;
-  padding-bottom: 0.35rem;
-  line-height: 1.32;
-}
-
-:root[data-theme="bebop"] main table tbody tr:hover {
-  background-color: rgba(242, 193, 46, 0.065) !important;
-}
-
-.bebop-tricolor-strip {
-  height: 3px;
-  width: 100%;
-  flex-shrink: 0;
-  background: linear-gradient(
-    90deg,
-    #f2c12e 0%,
-    #f2c12e 58%,
-    #1a9e96 58%,
-    #1a9e96 82%,
-    #d92b5a 82%,
-    #d92b5a 100%
-  );
-}
-
-.bebop-halftone {
-  background-color: #f2c12e;
-  background-image: radial-gradient(rgba(14, 15, 18, 0.24) 1px, transparent 1px);
-  background-size: 4px 4px;
-}
-
-@keyframes bebop-eq {
-  0%, 100% {
-    transform: scaleY(0.32);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-
-.bebop-eq-bar {
-  display: inline-block;
-  width: 2px;
-  height: 10px;
-  transform-origin: bottom center;
-  border-radius: 1px;
-  animation: bebop-eq 0.9s ease-in-out infinite;
-}
-
-.bebop-eq-bar-2 {
-  animation-delay: 0.22s;
-  animation-duration: 0.72s;
-}
-
-.bebop-eq-bar-3 {
-  animation-delay: 0.44s;
-  animation-duration: 1.05s;
-}
-
-.bebop-eq-idle {
-  animation: none !important;
 }
 
 /* ==================== Tables, Controls & Scrollbars ==================== */
@@ -693,8 +537,7 @@ input[type="range"] {
   .dialog-in,
   .toast-in,
   .skeleton-bar,
-  .busy-bar,
-  .bebop-eq-bar {
+  .busy-bar {
     animation: none !important;
   }
   .app-canvas {

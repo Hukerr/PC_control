@@ -181,16 +181,8 @@ export function hashAccent(seed: string): Exclude<DashboardWidgetAccent, 'auto'>
 export function resolveAccentPalette(
   accent: DashboardWidgetAccent,
   seed: string,
-  opts: { isBebop: boolean; isWarm: boolean; isDark: boolean },
+  opts: { isWarm: boolean; isDark: boolean },
 ): { grad: string; solid: string; soft: string; ink: string } {
-  if (opts.isBebop) {
-    return {
-      grad: 'linear-gradient(180deg, #f2c12e 0%, #c99812 100%)',
-      solid: '#f2c12e',
-      soft: 'rgba(242,193,46,0.14)',
-      ink: '#0e0f12',
-    };
-  }
   const key = accent === 'auto' ? hashAccent(seed) : accent;
   if (opts.isWarm && accent === 'auto' && key === 'blue') {
     return {

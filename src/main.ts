@@ -14,7 +14,7 @@ if (typeof window !== 'undefined') {
   };
   const cachedTheme = readKey('windeck_theme');
   const resolved =
-    cachedTheme === 'bebop' || cachedTheme === 'dark' || cachedTheme === 'light'
+    cachedTheme === 'dark' || cachedTheme === 'light'
       ? cachedTheme
       : window.matchMedia?.('(prefers-color-scheme: dark)').matches
         ? 'dark'
@@ -26,11 +26,9 @@ if (typeof window !== 'undefined') {
       : 'dusk';
   const cachedBg = readKey('windeck_backdrop');
   const backdrop =
-    resolved === 'bebop'
-      ? 'solid'
-      : cachedBg === 'mica' || cachedBg === 'solid' || cachedBg === 'acrylic'
-        ? cachedBg
-        : 'acrylic';
+    cachedBg === 'mica' || cachedBg === 'solid' || cachedBg === 'acrylic'
+      ? cachedBg
+      : 'acrylic';
 
   const el = document.documentElement;
   el.setAttribute('data-theme', resolved);

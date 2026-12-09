@@ -81,6 +81,7 @@ import type {
   TweaksSnapshot,
   UpdateCheckResult,
   UpdateDownloadStatus,
+  UpdateOverviewStatus,
   UwpAppItem,
   WifiProfileSecret,
   WindowManagerSnapshot,
@@ -362,6 +363,14 @@ export const api = {
   listSpeedtestHistory: () => invoke<SpeedTestResult[]>('list_speedtest_history'),
   clearSpeedtestHistory: () => invoke<void>('clear_speedtest_history'),
   checkAppUpdate: () => invoke<UpdateCheckResult>('check_app_update'),
+  getUpdateOverview: () => invoke<UpdateOverviewStatus>('get_update_overview'),
+  triggerAutoUpdateCheck: () => invoke<UpdateOverviewStatus>('trigger_auto_update_check'),
+  dismissUpdateBanner: (tag: string) =>
+    invoke<UpdateOverviewStatus>('dismiss_update_banner', { tag }),
+  snoozeUpdateReminder: (tag: string, days: number) =>
+    invoke<UpdateOverviewStatus>('snooze_update_reminder', { tag, days }),
+  skipUpdateVersion: (tag: string | null) =>
+    invoke<UpdateOverviewStatus>('skip_update_version', { tag }),
   openReleaseUrl: (url: string) => invoke<void>('open_release_url', { url }),
   startUpdateDownload: (params: {
     tag: string;

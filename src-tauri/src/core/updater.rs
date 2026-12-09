@@ -1,15 +1,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, Utc};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
 use crate::core::error::{AppError, AppResult};
-use crate::core::types::{ReleaseAssetInfo, UpdateCheckResult, UpdateDownloadStatus};
+use crate::core::store::Store;
+use crate::core::types::{
+    ReleaseAssetInfo, StagedUpdateMeta, UpdateCheckResult, UpdateDownloadStatus,
+    UpdateOverviewStatus, UpdateReminderState,
+};
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/Hukerr/windeck";
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/Hukerr/windeck/releases";
@@ -29,10 +33,75 @@ const MAX_ASSET_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 #[cfg(windows)]
 const MAX_REDIRECT_HOPS: usize = 6;
 const MAX_NOTES_CHARS: usize = 4000;
+pub const UPDATE_REMINDER_KV_KEY: &str = "update_reminder_state";
+const AUTO_FAIL_BACKOFF_SECS: i64 = 1800;
+
+pub type UpdateStateCallback = Arc<dyn Fn(&UpdateOverviewStatus) + Send + Sync>;
 
 static DOWNLOAD_STATE: OnceLock<Mutex<UpdateDownloadStatus>> = OnceLock::new();
 static DOWNLOAD_GEN: AtomicU64 = AtomicU64::new(0);
 static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+static CHECK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static LAST_AUTO_FAIL_TS: AtomicI64 = AtomicI64::new(0);
+static AUTO_PREDL_TRIED_TAG: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static UPDATE_CALLBACK: OnceLock<Mutex<Option<UpdateStateCallback>>> = OnceLock::new();
+
+pub fn set_update_state_callback(cb: UpdateStateCallback) {
+    *UPDATE_CALLBACK
+        .get_or_init(|| Mutex::new(None))
+        .lock() = Some(cb);
+}
+
+fn emit_update_state(status: &UpdateOverviewStatus) {
+    let cb = UPDATE_CALLBACK
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .clone();
+    if let Some(f) = cb {
+        f(status);
+    }
+}
+
+fn auto_predl_tried() -> &'static Mutex<Option<String>> {
+    AUTO_PREDL_TRIED_TAG.get_or_init(|| Mutex::new(None))
+}
+
+struct InFlightGuard(&'static AtomicBool);
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn strip_tag_v(tag: &str) -> &str {
+    tag.trim()
+        .strip_prefix('v')
+        .or_else(|| tag.trim().strip_prefix('V'))
+        .unwrap_or(tag.trim())
+        .trim()
+}
+
+fn validate_tag(tag: &str) -> AppResult<String> {
+    let clean = tag.trim().to_string();
+    if clean.is_empty() || clean.len() > 48 || clean.chars().any(char::is_control) {
+        return Err(AppError::InvalidInput("非法的版本号标签".into()));
+    }
+    Ok(clean)
+}
+
+fn load_reminder_state(store: &Store) -> UpdateReminderState {
+    store
+        .get_kv(UPDATE_REMINDER_KV_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<UpdateReminderState>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_reminder_state(store: &Store, state: &UpdateReminderState) -> AppResult<()> {
+    let raw = serde_json::to_string(state)?;
+    store.set_kv(UPDATE_REMINDER_KV_KEY, &raw)
+}
 
 fn idle_download_status() -> UpdateDownloadStatus {
     UpdateDownloadStatus {
@@ -61,19 +130,36 @@ pub fn get_update_download_status() -> UpdateDownloadStatus {
     dl_state().lock().clone()
 }
 
-pub fn cancel_update_download() -> UpdateDownloadStatus {
+pub fn cancel_update_download_and_notify(
+    store: Option<&Store>,
+    data_dir: Option<&Path>,
+) -> UpdateDownloadStatus {
     DOWNLOAD_CANCEL.store(true, Ordering::SeqCst);
-    let mut st = dl_state().lock();
-    if matches!(
-        st.phase.as_str(),
-        "fetching_checksum" | "downloading" | "verifying"
-    ) {
-        st.phase = "cancelled".into();
-        st.speed_bytes_per_sec = 0;
-        st.can_apply = false;
-        st.error = Some("已取消下载".into());
+    let snapshot = {
+        let mut st = dl_state().lock();
+        if let Some(ref tag) = st.tag {
+            *auto_predl_tried().lock() = Some(tag.clone());
+        }
+        if matches!(
+            st.phase.as_str(),
+            "fetching_checksum" | "downloading" | "verifying"
+        ) {
+            st.phase = "cancelled".into();
+            st.speed_bytes_per_sec = 0;
+            st.can_apply = false;
+            st.error = Some("已取消下载".into());
+        }
+        st.clone()
+    };
+    if let Some(s) = store {
+        let overview = get_update_overview(s, data_dir);
+        emit_update_state(&overview);
     }
-    st.clone()
+    snapshot
+}
+
+pub fn cancel_update_download() -> UpdateDownloadStatus {
+    cancel_update_download_and_notify(None, None)
 }
 
 pub fn current_app_version() -> &'static str {
@@ -1068,8 +1154,7 @@ mod winhttp_io {
 // Public Update Operations (Opt-in Manual Only)
 // ---------------------------------------------------------------------------
 
-/// Manually checks `https://api.github.com/repos/Hukerr/windeck/releases/latest` for a newer release.
-/// Must ONLY be invoked on explicit user click (never automatically on startup).
+/// Checks `https://api.github.com/repos/Hukerr/windeck/releases/latest` for a newer release.
 pub fn check_latest_release() -> AppResult<UpdateCheckResult> {
     #[cfg(windows)]
     {
@@ -1122,10 +1207,393 @@ fn cleanup_stale_update_files(updates_dir: &Path) {
     }
 }
 
+fn cleanup_other_update_exes(updates_dir: &Path, keep_file_name: &str) {
+    let keep_low = keep_file_name.to_ascii_lowercase();
+    let Ok(rd) = fs::read_dir(updates_dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".exe") && name != keep_low {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+/// Pure deterministic computation of update badges, staged readiness, and gentle banner visibility.
+pub fn build_update_overview(
+    state: &UpdateReminderState,
+    download: &UpdateDownloadStatus,
+    current_version: &str,
+    install_mode: &str,
+    now_ts: i64,
+    checking: bool,
+) -> UpdateOverviewStatus {
+    let latest = state.cached_result.clone().map(|mut r| {
+        let cmp = compare_versions(current_version, &r.latest_version);
+        r.current_version = current_version.to_string();
+        r.has_update = cmp > 0;
+        r.is_ahead = cmp < 0;
+        r
+    });
+
+    let latest_newer = latest.as_ref().is_some_and(|r| r.has_update);
+    let latest_tag = latest.as_ref().map(|r| r.latest_tag.as_str());
+    let is_skipped = latest_tag.is_some() && state.skipped_tag.as_deref() == latest_tag;
+    let has_available_update = latest_newer && !is_skipped;
+
+    let is_staged_ready = has_available_update
+        && download.phase == "ready"
+        && download.can_apply
+        && download.tag.as_deref() == latest_tag;
+
+    let is_snoozed = latest_tag.is_some()
+        && state.snoozed_tag.as_deref() == latest_tag
+        && state.snoozed_until_ts > now_ts;
+    let is_seen = latest_tag.is_some() && state.banner_seen_tag.as_deref() == latest_tag;
+    let should_show_banner = has_available_update && !is_snoozed && !is_seen;
+
+    let effective_snooze = if is_snoozed { state.snoozed_until_ts } else { 0 };
+
+    UpdateOverviewStatus {
+        current_version: current_version.to_string(),
+        install_mode: install_mode.to_string(),
+        latest,
+        download: download.clone(),
+        last_check_ts: state.last_check_ts,
+        snoozed_until_ts: effective_snooze,
+        skipped_tag: state.skipped_tag.clone(),
+        has_available_update,
+        is_staged_ready,
+        should_show_banner,
+        checking,
+    }
+}
+
+fn is_path_inside_updates_dir(saved: &Path, data_dir: Option<&Path>) -> bool {
+    if !saved.is_file() {
+        return false;
+    }
+    let Some(dir) = data_dir else {
+        return true;
+    };
+    let Ok(canon_updates) = fs::canonicalize(dir.join("updates")) else {
+        return false;
+    };
+    let Ok(canon_saved) = fs::canonicalize(saved) else {
+        return false;
+    };
+    canon_saved.starts_with(&canon_updates)
+}
+
+fn hydrate_and_build_overview(
+    store: &Store,
+    data_dir: Option<&Path>,
+    current_version: &str,
+    install_mode: &str,
+    now_ts: i64,
+    checking: bool,
+) -> UpdateOverviewStatus {
+    let mut state = load_reminder_state(store);
+    let mut dirty = false;
+
+    if let Some(ref mut cached) = state.cached_result {
+        let cmp = compare_versions(current_version, &cached.latest_version);
+        let want_has = cmp > 0;
+        let want_ahead = cmp < 0;
+        if cached.current_version != current_version
+            || cached.has_update != want_has
+            || cached.is_ahead != want_ahead
+        {
+            cached.current_version = current_version.to_string();
+            cached.has_update = want_has;
+            cached.is_ahead = want_ahead;
+            dirty = true;
+        }
+    }
+
+    if let Some(staged) = state.staged_update.clone() {
+        let newer = compare_versions(current_version, &staged.version) > 0;
+        let saved_path = PathBuf::from(&staged.saved_path);
+        let file_ok = newer && is_path_inside_updates_dir(&saved_path, data_dir);
+        if file_ok {
+            let mut dl = dl_state().lock();
+            let active = matches!(
+                dl.phase.as_str(),
+                "fetching_checksum" | "downloading" | "verifying"
+            );
+            if !active && (dl.phase == "idle" || dl.tag.as_deref() != Some(staged.tag.as_str())) {
+                *dl = UpdateDownloadStatus {
+                    phase: "ready".into(),
+                    tag: Some(staged.tag.clone()),
+                    asset_name: Some(staged.asset_name.clone()),
+                    asset_kind: Some(staged.asset_kind.clone()),
+                    downloaded_bytes: staged.total_bytes,
+                    total_bytes: staged.total_bytes,
+                    speed_bytes_per_sec: 0,
+                    sha256_verified: staged.sha256_verified,
+                    sha256_actual: staged.sha256_actual.clone(),
+                    sha256_expected: staged.sha256_expected.clone(),
+                    saved_path: Some(staged.saved_path.clone()),
+                    error: None,
+                    can_apply: true,
+                    apply_mode: Some(staged.apply_mode.clone()),
+                };
+            }
+        } else {
+            // Already upgraded to >= staged version or cached file was deleted; clean up cleanly.
+            if !newer && is_path_inside_updates_dir(&saved_path, data_dir) {
+                let _ = fs::remove_file(&saved_path);
+            }
+            state.staged_update = None;
+            dirty = true;
+            let mut dl = dl_state().lock();
+            if dl.phase == "ready" && dl.tag.as_deref() == Some(staged.tag.as_str()) {
+                *dl = idle_download_status();
+            }
+        }
+    }
+
+    if dirty {
+        let _ = save_reminder_state(store, &state);
+    }
+
+    let dl_snapshot = dl_state().lock().clone();
+    build_update_overview(
+        &state,
+        &dl_snapshot,
+        current_version,
+        install_mode,
+        now_ts,
+        checking,
+    )
+}
+
+pub fn get_update_overview(store: &Store, data_dir: Option<&Path>) -> UpdateOverviewStatus {
+    hydrate_and_build_overview(
+        store,
+        data_dir,
+        current_app_version(),
+        detect_install_mode(),
+        Utc::now().timestamp(),
+        CHECK_IN_FLIGHT.load(Ordering::Relaxed),
+    )
+}
+
+pub fn check_latest_release_and_record(
+    store: &Store,
+    data_dir: &Path,
+) -> AppResult<UpdateCheckResult> {
+    let res = check_latest_release()?;
+    let now_ts = Utc::now().timestamp();
+    let mut state = load_reminder_state(store);
+    state.last_check_ts = now_ts;
+    state.cached_result = Some(res.clone());
+    let _ = save_reminder_state(store, &state);
+    LAST_AUTO_FAIL_TS.store(0, Ordering::Relaxed);
+
+    let overview = hydrate_and_build_overview(
+        store,
+        Some(data_dir),
+        current_app_version(),
+        detect_install_mode(),
+        now_ts,
+        false,
+    );
+    emit_update_state(&overview);
+    Ok(res)
+}
+
+pub fn dismiss_update_banner(
+    store: &Store,
+    data_dir: &Path,
+    tag: &str,
+) -> AppResult<UpdateOverviewStatus> {
+    let clean_tag = validate_tag(tag)?;
+    let mut state = load_reminder_state(store);
+    state.banner_seen_tag = Some(clean_tag);
+    save_reminder_state(store, &state)?;
+    let overview = get_update_overview(store, Some(data_dir));
+    emit_update_state(&overview);
+    Ok(overview)
+}
+
+pub fn snooze_update_reminder(
+    store: &Store,
+    data_dir: &Path,
+    tag: &str,
+    days: u32,
+) -> AppResult<UpdateOverviewStatus> {
+    let clean_tag = validate_tag(tag)?;
+    let clamped_days = days.clamp(1, 30) as i64;
+    let now_ts = Utc::now().timestamp();
+    let mut state = load_reminder_state(store);
+    state.snoozed_tag = Some(clean_tag.clone());
+    state.snoozed_until_ts = now_ts.saturating_add(clamped_days * 86_400);
+    // Clear permanent dismiss for this tag so the gentle banner can return after snooze expires.
+    if state.banner_seen_tag.as_deref() == Some(clean_tag.as_str()) {
+        state.banner_seen_tag = None;
+    }
+    save_reminder_state(store, &state)?;
+    let overview = get_update_overview(store, Some(data_dir));
+    emit_update_state(&overview);
+    Ok(overview)
+}
+
+pub fn clear_update_snooze(store: &Store, data_dir: &Path) -> AppResult<UpdateOverviewStatus> {
+    let mut state = load_reminder_state(store);
+    state.snoozed_until_ts = 0;
+    state.snoozed_tag = None;
+    save_reminder_state(store, &state)?;
+    let overview = get_update_overview(store, Some(data_dir));
+    emit_update_state(&overview);
+    Ok(overview)
+}
+
+pub fn skip_update_version(
+    store: &Store,
+    data_dir: &Path,
+    tag: Option<&str>,
+) -> AppResult<UpdateOverviewStatus> {
+    let mut state = load_reminder_state(store);
+    match tag.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => {
+            let clean = validate_tag(t)?;
+            state.skipped_tag = Some(clean);
+        }
+        None => {
+            state.skipped_tag = None;
+            state.snoozed_tag = None;
+            state.snoozed_until_ts = 0;
+        }
+    }
+    save_reminder_state(store, &state)?;
+    let overview = get_update_overview(store, Some(data_dir));
+    emit_update_state(&overview);
+    Ok(overview)
+}
+
+/// Cooldown-gated quiet update check and optional verified background pre-download.
+/// Respects `auto_check_updates`, `update_check_interval_hours`, `auto_predownload_updates`,
+/// and single-flight + failure backoff so it never spams GitHub or interrupts the user.
+pub fn maybe_auto_check_and_predownload(
+    store: &Arc<Store>,
+    data_dir: &Path,
+) -> UpdateOverviewStatus {
+    let now_ts = Utc::now().timestamp();
+    if CHECK_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return get_update_overview(store, Some(data_dir));
+    }
+    let guard = InFlightGuard(&CHECK_IN_FLIGHT);
+
+    let settings = store.get_settings().unwrap_or_default();
+    let initial = hydrate_and_build_overview(
+        store,
+        Some(data_dir),
+        current_app_version(),
+        detect_install_mode(),
+        now_ts,
+        true,
+    );
+
+    if !settings.auto_check_updates {
+        drop(guard);
+        let out = get_update_overview(store, Some(data_dir));
+        emit_update_state(&out);
+        return out;
+    }
+
+    let interval_secs = i64::from(settings.update_check_interval_hours.clamp(24, 168)) * 3600;
+    let cooldown_elapsed =
+        initial.last_check_ts <= 0 || now_ts.saturating_sub(initial.last_check_ts) >= interval_secs;
+    let last_fail = LAST_AUTO_FAIL_TS.load(Ordering::Relaxed);
+    let fail_backoff_ok = last_fail == 0 || now_ts.saturating_sub(last_fail) >= AUTO_FAIL_BACKOFF_SECS;
+
+    if cooldown_elapsed && fail_backoff_ok {
+        match check_latest_release() {
+            Ok(res) => {
+                let checked_ts = Utc::now().timestamp();
+                let mut st = load_reminder_state(store);
+                st.last_check_ts = checked_ts;
+                st.cached_result = Some(res);
+                let _ = save_reminder_state(store, &st);
+                LAST_AUTO_FAIL_TS.store(0, Ordering::Relaxed);
+            }
+            Err(_) => {
+                LAST_AUTO_FAIL_TS.store(Utc::now().timestamp(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    let post_check = hydrate_and_build_overview(
+        store,
+        Some(data_dir),
+        current_app_version(),
+        detect_install_mode(),
+        Utc::now().timestamp(),
+        false,
+    );
+
+    // Silent verified background pre-download (only when SHA256SUMS.txt is present).
+    if settings.auto_predownload_updates
+        && post_check.has_available_update
+        && !post_check.is_staged_ready
+        && !matches!(
+            post_check.download.phase.as_str(),
+            "fetching_checksum" | "downloading" | "verifying"
+        )
+    {
+        if let Some(ref latest) = post_check.latest {
+            let already_tried = auto_predl_tried()
+                .lock()
+                .as_deref()
+                == Some(latest.latest_tag.as_str());
+            if !already_tried {
+                let rec = latest
+                    .recommended_asset_name
+                    .as_deref()
+                    .and_then(|n| latest.assets.iter().find(|a| a.name == n))
+                    .or_else(|| {
+                        latest
+                            .assets
+                            .iter()
+                            .find(|a| a.kind == "portable" || a.kind == "installer")
+                    });
+                let checksum = latest.assets.iter().find(|a| a.kind == "checksum");
+                if let (Some(asset), Some(sum_asset)) = (rec, checksum) {
+                    *auto_predl_tried().lock() = Some(latest.latest_tag.clone());
+                    let _ = start_update_download(
+                        data_dir.to_path_buf(),
+                        Some(store.clone()),
+                        latest.latest_tag.clone(),
+                        asset.name.clone(),
+                        asset.download_url.clone(),
+                        Some(sum_asset.download_url.clone()),
+                        Some(asset.size_bytes),
+                    );
+                }
+            }
+        }
+    }
+
+    drop(guard);
+    let final_overview = get_update_overview(store, Some(data_dir));
+    emit_update_state(&final_overview);
+    final_overview
+}
+
 /// Starts a background in-app download of an allowlisted GitHub Release `.exe` asset,
 /// verifying its SHA-256 against the release's `SHA256SUMS.txt` when provided.
 pub fn start_update_download(
     data_dir: PathBuf,
+    store: Option<Arc<Store>>,
     tag: String,
     asset_name: String,
     download_url: String,
@@ -1153,10 +1621,7 @@ pub fn start_update_download(
         None => None,
     };
 
-    let clean_tag = tag.trim().to_string();
-    if clean_tag.is_empty() || clean_tag.len() > 48 || clean_tag.chars().any(char::is_control) {
-        return Err(AppError::InvalidInput("非法的版本号标签".into()));
-    }
+    let clean_tag = validate_tag(&tag)?;
 
     let asset_kind = classify_asset_kind(&clean_name).to_string();
     let apply_mode = if asset_kind == "installer" {
@@ -1171,6 +1636,11 @@ pub fn start_update_download(
             st.phase.as_str(),
             "fetching_checksum" | "downloading" | "verifying"
         ) {
+            if st.tag.as_deref() == Some(clean_tag.as_str())
+                && st.asset_name.as_deref() == Some(clean_name.as_str())
+            {
+                return Ok(st.clone());
+            }
             return Err(AppError::InvalidInput(
                 "已有更新包正在下载中，请等待完成或先取消".into(),
             ));
@@ -1186,9 +1656,9 @@ pub fn start_update_download(
         } else {
             "downloading".into()
         },
-        tag: Some(clean_tag),
+        tag: Some(clean_tag.clone()),
         asset_name: Some(clean_name.clone()),
-        asset_kind: Some(asset_kind),
+        asset_kind: Some(asset_kind.clone()),
         downloaded_bytes: 0,
         total_bytes: expected_size.unwrap_or(0),
         speed_bytes_per_sec: 0,
@@ -1198,16 +1668,25 @@ pub fn start_update_download(
         saved_path: None,
         error: None,
         can_apply: false,
-        apply_mode: Some(apply_mode),
+        apply_mode: Some(apply_mode.clone()),
     };
     *dl_state().lock() = initial.clone();
+
+    if let Some(ref s) = store {
+        let ov = get_update_overview(s, Some(&data_dir));
+        emit_update_state(&ov);
+    }
 
     #[cfg(windows)]
     std::thread::spawn(move || {
         run_download_worker(
             my_gen,
             data_dir,
+            store,
+            clean_tag,
             clean_name,
+            asset_kind,
+            apply_mode,
             clean_url,
             clean_sum_url,
             expected_size.unwrap_or(0),
@@ -1215,7 +1694,7 @@ pub fn start_update_download(
     });
     #[cfg(not(windows))]
     {
-        let _ = (my_gen, data_dir, clean_url, clean_sum_url);
+        let _ = (my_gen, data_dir, store, clean_url, clean_sum_url);
         let mut st = dl_state().lock();
         st.phase = "failed".into();
         st.error = Some("仅支持 Windows".into());
@@ -1225,10 +1704,15 @@ pub fn start_update_download(
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn run_download_worker(
     my_gen: u64,
     data_dir: PathBuf,
+    store: Option<Arc<Store>>,
+    tag: String,
     file_name: String,
+    asset_kind: String,
+    apply_mode: String,
     download_url: String,
     checksum_url: Option<String>,
     expected_size: u64,
@@ -1240,18 +1724,28 @@ fn run_download_worker(
         DOWNLOAD_CANCEL.load(Ordering::Relaxed) || DOWNLOAD_GEN.load(Ordering::Relaxed) != my_gen
     };
 
+    let notify_store = |s_opt: &Option<Arc<Store>>| {
+        if let Some(ref s) = s_opt {
+            let ov = get_update_overview(s, Some(&data_dir));
+            emit_update_state(&ov);
+        }
+    };
+
     let set_failed = |msg: String| {
         if DOWNLOAD_GEN.load(Ordering::Relaxed) != my_gen {
             return;
         }
-        let mut st = dl_state().lock();
-        if st.phase == "cancelled" {
-            return;
+        {
+            let mut st = dl_state().lock();
+            if st.phase == "cancelled" {
+                return;
+            }
+            st.phase = "failed".into();
+            st.speed_bytes_per_sec = 0;
+            st.can_apply = false;
+            st.error = Some(msg);
         }
-        st.phase = "failed".into();
-        st.speed_bytes_per_sec = 0;
-        st.can_apply = false;
-        st.error = Some(msg);
+        notify_store(&store);
     };
 
     let updates_dir = data_dir.join("updates");
@@ -1449,16 +1943,43 @@ fn run_download_worker(
     if DOWNLOAD_GEN.load(Ordering::Relaxed) != my_gen {
         return;
     }
-    let mut st = dl_state().lock();
-    st.phase = "ready".into();
-    st.downloaded_bytes = downloaded;
-    st.total_bytes = downloaded;
-    st.speed_bytes_per_sec = 0;
-    st.sha256_verified = verified;
-    st.sha256_actual = Some(actual_sha);
-    st.saved_path = Some(final_path.to_string_lossy().into_owned());
-    st.error = None;
-    st.can_apply = true;
+    cleanup_other_update_exes(&updates_dir, &file_name);
+
+    let saved_path_str = final_path.to_string_lossy().into_owned();
+    {
+        let mut st = dl_state().lock();
+        st.phase = "ready".into();
+        st.downloaded_bytes = downloaded;
+        st.total_bytes = downloaded;
+        st.speed_bytes_per_sec = 0;
+        st.sha256_verified = verified;
+        st.sha256_actual = Some(actual_sha.clone());
+        st.saved_path = Some(saved_path_str.clone());
+        st.error = None;
+        st.can_apply = true;
+    }
+
+    if let Some(ref s) = store {
+        let ver = strip_tag_v(&tag).to_string();
+        if compare_versions(current_app_version(), &ver) > 0 {
+            let mut rem = load_reminder_state(s);
+            rem.staged_update = Some(StagedUpdateMeta {
+                tag: tag.clone(),
+                version: ver,
+                asset_name: file_name.clone(),
+                asset_kind: asset_kind.clone(),
+                apply_mode: apply_mode.clone(),
+                saved_path: saved_path_str,
+                total_bytes: downloaded,
+                sha256_verified: verified,
+                sha256_actual: Some(actual_sha),
+                sha256_expected: expected_sha,
+                staged_at_ts: Utc::now().timestamp(),
+            });
+            let _ = save_reminder_state(s, &rem);
+        }
+        notify_store(&store);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1885,5 +2406,96 @@ mod tests {
             parse_github_release_json(sample, "0.3.0", "2026-12-07 19:25:00", "portable").unwrap();
         assert!(!ahead.has_update);
         assert!(ahead.is_ahead);
+    }
+
+    #[test]
+    fn update_reminder_snooze_skip_dismiss_and_staged_lifecycle() {
+        let sample = br#"{
+          "tag_name": "v0.9.0",
+          "name": "WinDeck v0.9.0",
+          "body": "- Smart reminder",
+          "html_url": "https://github.com/Hukerr/windeck/releases/tag/v0.9.0",
+          "assets": [
+            {
+              "name": "WinDeck-0.9.0-x64-portable.exe",
+              "size": 9400000,
+              "browser_download_url": "https://github.com/Hukerr/windeck/releases/download/v0.9.0/WinDeck-0.9.0-x64-portable.exe"
+            }
+          ]
+        }"#;
+        let check =
+            parse_github_release_json(sample, "0.1.14", "2026-12-09 16:00:00", "portable").unwrap();
+        let mut st = UpdateReminderState {
+            last_check_ts: 1_700_000_000,
+            cached_result: Some(check),
+            ..Default::default()
+        };
+        let idle = idle_download_status();
+
+        // 1. Fresh update discovered -> quiet badge + first-time gentle banner shown.
+        let ov1 = build_update_overview(&st, &idle, "0.1.14", "portable", 1_700_000_100, false);
+        assert!(ov1.has_available_update);
+        assert!(!ov1.is_staged_ready);
+        assert!(ov1.should_show_banner);
+
+        // 2. Dismiss banner ("x") -> banner permanently gone for v0.9.0, quiet badge remains.
+        st.banner_seen_tag = Some("v0.9.0".into());
+        let ov2 = build_update_overview(&st, &idle, "0.1.14", "portable", 1_700_000_200, false);
+        assert!(ov2.has_available_update);
+        assert!(!ov2.should_show_banner);
+
+        // 3. Snooze 3 days -> silent during snooze, banner re-appears once expired.
+        st.banner_seen_tag = None;
+        st.snoozed_tag = Some("v0.9.0".into());
+        st.snoozed_until_ts = 1_700_000_000 + 3 * 86_400;
+        let ov3a = build_update_overview(
+            &st,
+            &idle,
+            "0.1.14",
+            "portable",
+            1_700_000_000 + 86_400,
+            false,
+        );
+        assert!(ov3a.has_available_update);
+        assert!(!ov3a.should_show_banner);
+        assert!(ov3a.snoozed_until_ts > 0);
+        let ov3b = build_update_overview(
+            &st,
+            &idle,
+            "0.1.14",
+            "portable",
+            1_700_000_000 + 3 * 86_400 + 10,
+            false,
+        );
+        assert!(ov3b.should_show_banner);
+        assert_eq!(ov3b.snoozed_until_ts, 0);
+
+        // 4. Skip v0.9.0 -> both badge and banner suppressed; newer v0.9.1 resets automatically.
+        st.skipped_tag = Some("v0.9.0".into());
+        let ov4 = build_update_overview(&st, &idle, "0.1.14", "portable", 1_700_500_000, false);
+        assert!(!ov4.has_available_update);
+        assert!(!ov4.should_show_banner);
+
+        st.cached_result.as_mut().unwrap().latest_tag = "v0.9.1".into();
+        st.cached_result.as_mut().unwrap().latest_version = "0.9.1".into();
+        let ov5 = build_update_overview(&st, &idle, "0.1.14", "portable", 1_700_500_000, false);
+        assert!(ov5.has_available_update);
+        assert!(ov5.should_show_banner);
+
+        // 5. Verified staged download ready -> is_staged_ready == true; after upgrade -> cleared.
+        let ready_dl = UpdateDownloadStatus {
+            phase: "ready".into(),
+            tag: Some("v0.9.1".into()),
+            can_apply: true,
+            sha256_verified: true,
+            ..idle_download_status()
+        };
+        let ov6 = build_update_overview(&st, &ready_dl, "0.1.14", "portable", 1_700_500_000, false);
+        assert!(ov6.is_staged_ready);
+
+        let ov7 = build_update_overview(&st, &ready_dl, "0.9.1", "portable", 1_700_500_000, false);
+        assert!(!ov7.has_available_update);
+        assert!(!ov7.is_staged_ready);
+        assert!(!ov7.should_show_banner);
     }
 }

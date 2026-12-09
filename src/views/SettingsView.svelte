@@ -6,6 +6,7 @@
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    Clock,
     Database,
     Download,
     ExternalLink,
@@ -55,7 +56,7 @@
   let lastNotifiedPhase = '';
 
   let currentVersion = $derived(
-    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.14',
+    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.15',
   );
   let installMode = $derived(
     appStore.lastUpdateCheck?.installMode ?? appStore.overview?.appInstallMode ?? 'portable',
@@ -86,6 +87,29 @@
   let isDownloading = $derived(
     !!dlStatus && ['fetching_checksum', 'downloading', 'verifying'].includes(dlStatus.phase),
   );
+  let isStagedReady = $derived(
+    !!appStore.updateStatus?.isStagedReady &&
+      !!updateResult &&
+      appStore.updateStatus.latest?.latestTag === updateResult.latestTag,
+  );
+  let updatePolicyBadge = $derived.by(() => {
+    if (!appStore.settings.autoCheckUpdates) return '仅手动检查';
+    const h = appStore.settings.updateCheckIntervalHours || 24;
+    const freq = h <= 24 ? '每天 1 次' : h <= 72 ? '每 3 天' : '每周 1 次';
+    return appStore.settings.autoPredownloadUpdates
+      ? `${freq} · 后台预下载`
+      : `${freq} · 仅提醒`;
+  });
+  let snoozedUntilLabel = $derived.by(() => {
+    const ts = appStore.updateStatus?.snoozedUntilTs ?? 0;
+    if (ts <= Math.floor(Date.now() / 1000)) return null;
+    const d = new Date(ts * 1000);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${mi}`;
+  });
   let dlPercent = $derived.by(() => {
     if (!dlStatus || dlStatus.totalBytes <= 0) return 0;
     return Math.min(100, Math.round((dlStatus.downloadedBytes / dlStatus.totalBytes) * 100));
@@ -145,6 +169,7 @@
       dlStatus = st.phase === 'idle' ? null : st;
       if (!['fetching_checksum', 'downloading', 'verifying'].includes(st.phase)) {
         stopDlPolling();
+        void appStore.refreshUpdateOverview();
         if (st.phase !== lastNotifiedPhase) {
           lastNotifiedPhase = st.phase;
           if (st.phase === 'ready') {
@@ -217,14 +242,17 @@
   }
 
   async function applyUpdateNow() {
-    if (!appStore.inTauri || applyBusy || !dlStatus?.canApply) return;
+    if (!appStore.inTauri || applyBusy || appStore.updateApplyBusy) return;
+    if (!dlStatus?.canApply && !isStagedReady) return;
     cancelAutoApplyCountdown();
     applyBusy = true;
+    appStore.updateApplyBusy = true;
     try {
       const msg = await api.applyDownloadedUpdate();
       appStore.pushToast('ok', msg);
     } catch (err) {
       applyBusy = false;
+      appStore.updateApplyBusy = false;
       appStore.pushToast('error', formatApiError(err));
     }
   }
@@ -238,12 +266,27 @@
     }
   }
 
+  $effect(() => {
+    const bgDl = appStore.updateStatus?.download;
+    if (!bgDl || bgDl.phase === 'idle') return;
+    if (['fetching_checksum', 'downloading', 'verifying'].includes(bgDl.phase)) {
+      dlStatus = bgDl;
+      if (dlPollTimer === null) {
+        startDlPolling();
+      }
+    } else if (bgDl.phase === 'ready' && (!dlStatus || dlStatus.phase !== 'ready' || dlStatus.tag !== bgDl.tag)) {
+      dlStatus = bgDl;
+      lastNotifiedPhase = 'ready';
+    }
+  });
+
   onMount(() => {
     if (appStore.consumeTabFor('settings') === 'updated') {
       justUpdated = true;
       appStore.pushToast('ok', `已完成更新并重启，当前版本 v${currentVersion}`);
     }
     if (!appStore.inTauri) return;
+    void appStore.refreshUpdateOverview();
     void api
       .getUpdateDownloadStatus()
       .then((st) => {
@@ -275,6 +318,7 @@
     try {
       const res = await api.checkAppUpdate();
       appStore.lastUpdateCheck = res;
+      void appStore.refreshUpdateOverview();
       if (res.hasUpdate) {
         showReleaseNotes = true;
         appStore.pushToast('info', `发现新版本 ${res.latestTag}，可直接应用内下载更新`);
@@ -387,7 +431,7 @@
             {installMode === 'nsis' ? '安装版 · NSIS' : '便携版 · 静默替换重启'}
           </span>
           <span class="rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] font-medium text-accent">
-            {appStore.settings.autoCheckUpdates ? '开窗自动检查' : '仅手动触发'}
+            {updatePolicyBadge}
           </span>
           {#if justUpdated}
             <span class="inline-flex items-center gap-1 rounded-full bg-ok/15 px-2 py-0.5 text-[10.5px] font-medium text-ok">
@@ -424,30 +468,111 @@
       </div>
     </div>
 
-    <!-- Opt-in auto-check toggle (default OFF) -->
-    <div class="flex items-center justify-between gap-4 border-t border-border pt-3">
-      <div>
-        <div class="text-[12.5px] font-medium text-ink">打开主窗口时自动检查新版本</div>
-        <div class="text-[11.5px] text-ink-subtle">
-          默认关闭；开启后仅在打开界面时静默查询一次 GitHub 最新版本，收起至后台托盘时绝不联网。
+    <!-- Quiet cooldown-gated auto-check + background pre-download policy -->
+    <div class="space-y-3 border-t border-border pt-3">
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <div class="text-[12.5px] font-medium text-ink">低频自动检查更新</div>
+          <div class="text-[11.5px] text-ink-subtle">
+            默认开启；仅在打开主窗口后延迟检查，严格按周期限流（同一周期内反复开关窗口零联网），不弹大窗打扰。
+          </div>
         </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={appStore.settings.autoCheckUpdates}
+          aria-label="低频自动检查更新"
+          onclick={() => patch({ autoCheckUpdates: !appStore.settings.autoCheckUpdates })}
+          class="relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full transition-colors cursor-pointer {appStore.settings.autoCheckUpdates
+            ? 'bg-accent'
+            : 'bg-border-strong'}"
+        >
+          <span
+            class="inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform {appStore.settings.autoCheckUpdates
+              ? 'translate-x-5'
+              : 'translate-x-0.5'}"
+          ></span>
+        </button>
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={appStore.settings.autoCheckUpdates}
-        aria-label="打开主窗口时自动检查新版本"
-        onclick={() => patch({ autoCheckUpdates: !appStore.settings.autoCheckUpdates })}
-        class="relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full transition-colors cursor-pointer {appStore.settings.autoCheckUpdates
-          ? 'bg-accent'
-          : 'bg-border-strong'}"
-      >
-        <span
-          class="inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform {appStore.settings.autoCheckUpdates
-            ? 'translate-x-5'
-            : 'translate-x-0.5'}"
-        ></span>
-      </button>
+
+      {#if appStore.settings.autoCheckUpdates}
+        <div class="space-y-2.5 rounded-lg border border-border/80 bg-surface/65 p-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-[12px] font-medium text-ink">检查冷却周期</div>
+              <div class="text-[11px] text-ink-subtle">
+                每个周期内最多静默检查一次；每个新版本仅首次展示轻横幅，关闭后保留顶栏与托盘安静徽章。
+              </div>
+            </div>
+            <div class="wd-seg inline-flex items-center rounded-[8px] p-0.5 text-[11.5px]" role="group" aria-label="检查频率">
+              {#each [
+                { hours: 24, label: '每天 1 次' },
+                { hours: 72, label: '每 3 天' },
+                { hours: 168, label: '每周 1 次' },
+              ] as opt (opt.hours)}
+                <button
+                  type="button"
+                  onclick={() => patch({ updateCheckIntervalHours: opt.hours })}
+                  class="rounded-[6px] px-2.5 py-1 font-medium cursor-pointer {(appStore.settings.updateCheckIntervalHours || 24) === opt.hours
+                    ? 'wd-seg-active text-ink'
+                    : 'text-ink-subtle hover:text-ink'}"
+                >
+                  {opt.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-4 border-t border-border/70 pt-2.5">
+            <div>
+              <div class="text-[12px] font-medium text-ink">后台静默预下载并校验（推荐）</div>
+              <div class="text-[11px] text-ink-subtle">
+                发现新版本后悄悄在后台下载并完成 SHA-256 + PE 校验，绝不强制重启；就绪后点「重启更新」秒生效。
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={appStore.settings.autoPredownloadUpdates}
+              aria-label="后台静默预下载并校验"
+              onclick={() =>
+                patch({ autoPredownloadUpdates: !appStore.settings.autoPredownloadUpdates })}
+              class="relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full transition-colors cursor-pointer {appStore.settings.autoPredownloadUpdates
+                ? 'bg-accent'
+                : 'bg-border-strong'}"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform {appStore.settings.autoPredownloadUpdates
+                  ? 'translate-x-5'
+                  : 'translate-x-0.5'}"
+              ></span>
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if appStore.updateStatus?.skippedTag || snoozedUntilLabel}
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-panel-alt/70 px-3 py-2 text-[11.5px] text-ink-muted">
+          <div class="flex flex-wrap items-center gap-2">
+            <Clock size={13} class="shrink-0 text-ink-subtle" />
+            {#if appStore.updateStatus?.skippedTag}
+              <span>已跳过版本 <span class="font-mono text-ink">{appStore.updateStatus.skippedTag}</span>（新版本发布前不再提示）</span>
+            {:else if snoozedUntilLabel}
+              <span>更新横幅已暂缓提醒至 <span class="font-mono text-ink">{snoozedUntilLabel}</span>（顶栏与托盘徽章仍保留）</span>
+            {/if}
+          </div>
+          <button
+            type="button"
+            onclick={() =>
+              void (appStore.updateStatus?.skippedTag
+                ? appStore.skipUpdateVersion(null)
+                : appStore.clearUpdateSnooze())}
+            class="rounded-md border border-border bg-panel px-2 py-0.5 text-[11px] font-medium text-ink hover:border-accent hover:text-accent cursor-pointer"
+          >
+            恢复提醒
+          </button>
+        </div>
+      {/if}
     </div>
 
     {#if updateError}
@@ -469,13 +594,23 @@
 
     {#if updateResult}
       <div
-        class="space-y-3 rounded-xl border px-4 py-3.5 {updateResult.hasUpdate
-          ? 'border-accent/45 bg-accent-soft/45'
-          : 'border-border bg-panel-alt/70'}"
+        class="space-y-3 rounded-xl border px-4 py-3.5 {isStagedReady
+          ? 'border-ok/45 bg-ok/10'
+          : updateResult.hasUpdate
+            ? 'border-accent/45 bg-accent-soft/45'
+            : 'border-border bg-panel-alt/70'}"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2 text-[13px] font-semibold text-ink">
-            {#if updateResult.hasUpdate}
+            {#if isStagedReady}
+              <ShieldCheck size={16} class="shrink-0 text-ok" />
+              <span>
+                新版本 <span class="font-mono text-ok">{updateResult.latestTag}</span> 已就绪
+              </span>
+              <span class="rounded-full bg-ok px-2 py-0.5 text-[10.5px] font-medium text-white">
+                {dlStatus?.sha256Verified ? '已预下载 · SHA-256 校验通过' : '已预下载'}
+              </span>
+            {:else if updateResult.hasUpdate}
               <ArrowUpCircle size={16} class="shrink-0 text-accent" />
               <span>
                 发现新版本 <span class="font-mono text-accent">{updateResult.latestTag}</span>
@@ -504,7 +639,34 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          {#if updateResult.hasUpdate && recommendedAsset}
+          {#if updateResult.hasUpdate && isStagedReady}
+            <button
+              type="button"
+              onclick={() => void applyUpdateNow()}
+              disabled={applyBusy || appStore.updateApplyBusy}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-ok px-3.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCcw size={13.5} class={applyBusy || appStore.updateApplyBusy ? 'animate-spin' : ''} />
+              <span>
+                {applyBusy || appStore.updateApplyBusy
+                  ? '正在退出并应用更新…'
+                  : dlStatus?.applyMode === 'nsis'
+                    ? '立即启动安装向导'
+                    : '立即替换并重启 WinDeck'}
+              </span>
+            </button>
+            {#if dlStatus?.savedPath}
+              <button
+                type="button"
+                onclick={() => void revealDownloadedFile()}
+                disabled={applyBusy || appStore.updateApplyBusy}
+                class="inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1.5 text-[11.5px] font-medium text-ink-muted hover:border-border-strong hover:text-ink disabled:opacity-50 cursor-pointer"
+              >
+                <FolderOpen size={12.5} />
+                <span>打开文件夹</span>
+              </button>
+            {/if}
+          {:else if updateResult.hasUpdate && recommendedAsset}
             <button
               type="button"
               onclick={() => void beginInAppDownload(recommendedAsset, true)}
@@ -560,6 +722,15 @@
             <ExternalLink size={12.5} />
             <span>发行版页面</span>
           </button>
+          {#if updateResult.hasUpdate && appStore.updateStatus?.skippedTag !== updateResult.latestTag}
+            <button
+              type="button"
+              onclick={() => void appStore.skipUpdateVersion(updateResult.latestTag)}
+              class="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-ink-subtle hover:bg-surface hover:text-ink cursor-pointer"
+            >
+              <span>跳过此版本</span>
+            </button>
+          {/if}
           {#if updateResult.releaseNotes}
             <button
               type="button"
@@ -578,7 +749,11 @@
         </div>
 
         <p class="text-[11.5px] text-ink-subtle">
-          {#if updateResult.hasUpdate}
+          {#if isStagedReady}
+            {dlStatus?.applyMode === 'nsis'
+              ? '安装程序已在后台下载并完成校验，点击上方按钮将退出当前版本并拉起安装向导。'
+              : '新版便携程序已在后台预下载并完成 SHA-256 与 PE 校验，点击上方绿色按钮将在约 1 秒内备份旧程序并替换为新版重启（本地配置与组件布局完整保留）。'}
+          {:else if updateResult.hasUpdate}
             {updateResult.installMode === 'nsis'
               ? '点「一键下载并启动安装」将在校验通过 2 秒后自动退出旧版并拉起安装向导。'
               : '点「一键更新并重启」将在校验通过 2 秒后自动备份旧程序、静默替换为新版并重新打开本页（倒计时期间可随时取消）。'}
@@ -633,7 +808,7 @@
       </div>
     {/if}
 
-    {#if dlStatus && dlStatus.phase !== 'idle'}
+    {#if dlStatus && dlStatus.phase !== 'idle' && !(isStagedReady && dlStatus.phase === 'ready' && autoApplySecs === null)}
       <div
         class="space-y-2.5 rounded-xl border px-4 py-3 text-[12px] {dlStatus.phase === 'ready'
           ? 'border-ok/45 bg-ok/10'
@@ -803,12 +978,11 @@
         </p>
       </button>
     </div>
-    <div class="grid grid-cols-2 gap-2.5 border-t border-border pt-4 lg:grid-cols-4">
+    <div class="grid grid-cols-1 gap-2.5 border-t border-border pt-4 sm:grid-cols-3">
       {#each [
         { id: 'system', label: '跟随系统', desc: '自动匹配 Win11 深浅液态玻璃', swatches: ['#dce6f2', '#3898ff', '#121622'] },
         { id: 'light', label: '浅色液态玻璃', desc: '通透霜白 · 悬浮毛玻璃', swatches: ['#e5ebf3', '#ffffff', '#0071e3'] },
         { id: 'dark', label: '暗色液态玻璃', desc: '深邃护眼 · 可选三色底光', swatches: ['#0d121d', '#1d2230', '#3898ff'] },
-        { id: 'bebop', label: '星际牛仔', desc: '黑胶 Hi-Fi 暗房 · 三原色跳切', swatches: ['#0e0f12', '#f2c12e', '#1a9e96', '#d92b5a'] },
       ] as t}
         <button
           type="button"
@@ -830,9 +1004,8 @@
       {/each}
     </div>
 
-    {#if appStore.settings.theme !== 'bebop'}
-      <div class="grid grid-cols-1 gap-4 border-t border-border pt-4 lg:grid-cols-2">
-        <!-- Dark Liquid Glass Ambient Tint (all 3 preserved) -->
+    <div class="grid grid-cols-1 gap-4 border-t border-border pt-4 lg:grid-cols-2">
+      <!-- Dark Liquid Glass Ambient Tint (all 3 preserved) -->
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2">
             <span class="text-[12.5px] font-medium text-ink">暗色液态玻璃底光</span>
@@ -895,7 +1068,6 @@
           </div>
         </div>
       </div>
-    {/if}
   </section>
 
   <!-- Floating Desktop Status Ball -->

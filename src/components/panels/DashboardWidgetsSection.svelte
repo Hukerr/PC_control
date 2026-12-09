@@ -81,7 +81,6 @@
 
   let { extra, editing, onToggleEdit, onOpenGallery }: Props = $props();
 
-  let isBebop = $derived(appStore.settings.theme === 'bebop');
   let isDark = $derived(appStore.resolvedTheme === 'dark');
   let isWarm = $derived(isDark && appStore.settings.glassTint === 'warm');
   let isSimple = $derived(appStore.settings.uiMode === 'simple');
@@ -320,7 +319,7 @@
   }
 
   function paletteFor(w: DashboardWidgetItem, fallbackSeed: string) {
-    return resolveAccentPalette(w.accent, fallbackSeed, { isBebop, isWarm, isDark });
+    return resolveAccentPalette(w.accent, fallbackSeed, { isWarm, isDark });
   }
 
   function defaultTitleFor(w: DashboardWidgetItem): string {
@@ -892,7 +891,7 @@
                         : 'grid-cols-1'}"
                   >
                     {#each groupList as t (t.id)}
-                      {@const tPal = resolveAccentPalette('auto', t.name, { isBebop, isWarm, isDark })}
+                      {@const tPal = resolveAccentPalette('auto', t.name, { isWarm, isDark })}
                       <button
                         type="button"
                         onclick={() => !editing && void appStore.launchExternalTool(t.id)}

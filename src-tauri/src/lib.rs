@@ -889,6 +889,50 @@ async fn check_app_update(
 }
 
 #[tauri::command]
+fn get_update_overview(state: State<'_, AppState>) -> crate::core::types::UpdateOverviewStatus {
+    state.engine.get_update_overview()
+}
+
+#[tauri::command]
+async fn trigger_auto_update_check(
+    state: State<'_, AppState>,
+) -> AppResult<crate::core::types::UpdateOverviewStatus> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.trigger_auto_update_check())
+        .await
+        .map_err(|e| AppError::System(format!("后台检查更新任务异常: {e}")))
+}
+
+#[tauri::command]
+fn dismiss_update_banner(
+    state: State<'_, AppState>,
+    tag: String,
+) -> AppResult<crate::core::types::UpdateOverviewStatus> {
+    state.engine.dismiss_update_banner(&tag)
+}
+
+#[tauri::command]
+fn snooze_update_reminder(
+    state: State<'_, AppState>,
+    tag: String,
+    days: u32,
+) -> AppResult<crate::core::types::UpdateOverviewStatus> {
+    if days == 0 {
+        state.engine.clear_update_snooze()
+    } else {
+        state.engine.snooze_update_reminder(&tag, days)
+    }
+}
+
+#[tauri::command]
+fn skip_update_version(
+    state: State<'_, AppState>,
+    tag: Option<String>,
+) -> AppResult<crate::core::types::UpdateOverviewStatus> {
+    state.engine.skip_update_version(tag.as_deref())
+}
+
+#[tauri::command]
 fn open_release_url(state: State<'_, AppState>, url: String) -> AppResult<()> {
     state.engine.open_release_url(&url)
 }
@@ -1504,6 +1548,13 @@ pub fn run() {
                         let _ = h_bt.emit("windeck://bt-tick", tick);
                     }
                 }));
+            let h_upd = app.handle().clone();
+            crate::core::updater::set_update_state_callback(Arc::new(move |status| {
+                tray::sync_tray_update_status(&h_upd, status);
+                if h_upd.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+                    let _ = h_upd.emit("windeck://update-state", status);
+                }
+            }));
             if !start_minimized {
                 tray::ensure_main_window(app.handle())?;
             } else {
@@ -1594,6 +1645,11 @@ pub fn run() {
             pick_path_dialog,
             create_desktop_shortcut,
             check_app_update,
+            get_update_overview,
+            trigger_auto_update_check,
+            dismiss_update_banner,
+            snooze_update_reminder,
+            skip_update_version,
             open_release_url,
             start_update_download,
             get_update_download_status,
