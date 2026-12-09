@@ -17,6 +17,7 @@
     Globe,
     History,
     Layers,
+    LayoutGrid,
     Leaf,
     MemoryStick,
     Monitor,
@@ -31,12 +32,17 @@
     Zap,
   } from 'lucide-svelte';
   import ModuleIcon from '../components/ModuleIcon.svelte';
+  import DashboardWidgetModal from '../components/panels/DashboardWidgetModal.svelte';
+  import DashboardWidgetsSection, {
+    type WidgetGalleryTab,
+  } from '../components/panels/DashboardWidgetsSection.svelte';
   import HealthCheckPanel from '../components/panels/HealthCheckPanel.svelte';
   import { api, formatApiError } from '../lib/api';
   import { MODULES } from '../lib/catalog';
   import { formatBytes, formatUptime } from '../lib/format';
   import { appStore } from '../lib/stores/app.svelte';
   import { taskStore } from '../lib/stores/tasks.svelte';
+  import { normalizeDriveLabel, portal } from '../lib/widgets';
   import type {
     CpuGuardConfig,
     DashboardExtra,
@@ -54,6 +60,16 @@
   let createOpen = $state(false);
   let modulesExpanded = $state(false);
   let trimmingMem = $state(false);
+  let widgetGalleryOpen = $state(false);
+  let widgetGalleryTab = $state<WidgetGalleryTab>('external');
+  let widgetGalleryAddTool = $state(false);
+  let widgetEditMode = $state(false);
+
+  function openWidgetGallery(tab: WidgetGalleryTab = 'external', openAddTool = false) {
+    widgetGalleryTab = tab;
+    widgetGalleryAddTool = openAddTool;
+    widgetGalleryOpen = true;
+  }
 
   // Live guard states for Control Center quick toggles (local state only, zero outbound probes)
   let ipCfg = $state<IpGuardConfig | null>(null);
@@ -118,6 +134,28 @@
   let isWarm = $derived(isDark && appStore.settings.glassTint === 'warm');
   let ov = $derived(appStore.overview);
   let allModules = $derived(MODULES.filter((m) => m.id !== 'overview' && m.id !== 'settings'));
+  let dashLayout = $derived(appStore.dashboardLayout);
+  let visibleSections = $derived(
+    dashLayout.sectionOrder.filter((id) => !dashLayout.hiddenSections.includes(id)),
+  );
+  let widgetsSectionVisible = $derived(!dashLayout.hiddenSections.includes('widgets'));
+  let hasAllExtToolsWidget = $derived(
+    widgetsSectionVisible &&
+      dashLayout.widgets.some((w) => w.kind === 'ext_tools_group' && w.target === ''),
+  );
+  let hasFavoritesWidget = $derived(
+    widgetsSectionVisible && dashLayout.widgets.some((w) => w.kind === 'favorites_grid'),
+  );
+  let hasAnyRenderedMainSection = $derived(
+    visibleSections.some(
+      (id) =>
+        id !== 'widgets' &&
+        (id !== 'recent' ||
+          appStore.history.length > 0 ||
+          (appStore.externalTools.length > 0 && !hasAllExtToolsWidget)),
+    ) ||
+      (widgetsSectionVisible && (dashLayout.widgets.length > 0 || widgetEditMode)),
+  );
 
   let liveRamPct = $derived(
     appStore.memTick?.current.loadPercent ?? ov?.memoryLoadPercent ?? null,
@@ -552,6 +590,22 @@
       </button>
       <button
         type="button"
+        onclick={() => openWidgetGallery('external')}
+        title="添加自定义组件卡片或调整首页区块顺序"
+        class="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium cursor-pointer {widgetEditMode
+          ? 'border-accent/60 bg-accent-soft text-accent'
+          : 'border-border-strong bg-panel-alt text-ink hover:bg-panel'}"
+      >
+        <LayoutGrid size={13} class={dashLayout.widgets.length > 0 ? 'text-accent' : ''} />
+        <span>自定义</span>
+        {#if dashLayout.widgets.length > 0}
+          <span class="rounded-full bg-accent-soft px-1.5 py-[0.5px] font-mono text-[10px] text-accent">
+            {dashLayout.widgets.length}
+          </span>
+        {/if}
+      </button>
+      <button
+        type="button"
         onclick={() => appStore.navigate('network', 'speed', '一键宽带测速')}
         class="inline-flex h-8 items-center gap-1.5 rounded-full border border-border-strong bg-panel-alt px-3.5 text-[12px] font-medium text-ink hover:bg-panel cursor-pointer"
       >
@@ -586,6 +640,7 @@
     <HealthCheckPanel />
   {/if}
 
+  {#snippet secTelemetry()}
   <!-- Row 1: Asymmetric 12-Col Liquid Glass Bento (Performance + Dual IP + Storage) -->
   <div class="grid grid-cols-1 gap-3 lg:grid-cols-12">
     <!-- Left 6 cols: Performance & Memory Waveform -->
@@ -757,7 +812,7 @@
     <div class="wd-glass-card rounded-2xl p-4 lg:col-span-3 flex flex-col justify-between">
       <div class="flex items-center justify-between gap-2">
         <span class="text-[13px] font-semibold text-ink">
-          {activeDisk ? `磁盘 ${activeDisk.drive}:` : '系统盘'}
+          {activeDisk ? `磁盘 ${normalizeDriveLabel(activeDisk.drive)}` : '系统盘'}
         </span>
         {#if extra && extra.telemetry.disks.length > 1}
           <div class="flex items-center gap-1">
@@ -838,7 +893,9 @@
       </div>
     </div>
   </div>
+  {/snippet}
 
+  {#snippet secGuards()}
   <!-- Row 2: 4 Tactile Control Center Live Guard Tiles -->
   <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
     <!-- IP Guard Tile -->
@@ -993,7 +1050,9 @@
       </button>
     </div>
   </div>
+  {/snippet}
 
+  {#snippet secScenes()}
   <!-- Row 3: Direct-Click Focus-Style Scenario Tiles (zero nested card-in-card or repeated buttons!) -->
   <div>
     <div class="mb-2 flex items-center justify-between gap-2 px-0.5">
@@ -1097,7 +1156,9 @@
       </div>
     {/if}
   </div>
+  {/snippet}
 
+  {#snippet secKeepAwake()}
   <!-- Compact Keep-Awake (Caffeine) inline strip -->
   <div class="wd-glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
     <div class="flex items-center gap-2 text-[12.5px]">
@@ -1124,9 +1185,11 @@
       {/each}
     </div>
   </div>
+  {/snippet}
 
+  {#snippet secRecent()}
   <!-- Quiet Recent Visits & External Portable Tools Bar -->
-  {#if appStore.history.length > 0 || appStore.externalTools.length > 0}
+  {#if appStore.history.length > 0 || (appStore.externalTools.length > 0 && !hasAllExtToolsWidget)}
     <div class="flex flex-wrap items-center justify-between gap-3 px-0.5 text-[11.5px]">
       {#if appStore.history.length > 0}
         <div class="flex flex-wrap items-center gap-1.5">
@@ -1143,7 +1206,7 @@
         </div>
       {/if}
 
-      {#if appStore.externalTools.length > 0}
+      {#if appStore.externalTools.length > 0 && !hasAllExtToolsWidget}
         <div class="flex flex-wrap items-center gap-1.5">
           {#each appStore.externalTools.slice(0, 4) as t (t.id)}
             <button
@@ -1158,6 +1221,14 @@
           {/each}
           <button
             type="button"
+            onclick={() => openWidgetGallery('external')}
+            class="text-accent hover:underline cursor-pointer"
+          >
+            固定为卡片
+          </button>
+          <span class="text-border-strong">·</span>
+          <button
+            type="button"
             onclick={() => appStore.navigate('toolbox', 'external', '我的便携工具')}
             class="text-ink-subtle hover:text-accent cursor-pointer"
           >
@@ -1167,9 +1238,57 @@
       {/if}
     </div>
   {/if}
+  {/snippet}
 
-  <!-- Pinned Favorites (shown only when user has starred pages) -->
-  {#if appStore.favorites.length > 0}
+  <!-- User-ordered Overview Sections -->
+  {#each visibleSections as secId (secId)}
+    {#if secId === 'telemetry'}
+      {@render secTelemetry()}
+    {:else if secId === 'guards'}
+      {@render secGuards()}
+    {:else if secId === 'widgets'}
+      <DashboardWidgetsSection
+        {extra}
+        editing={widgetEditMode}
+        onToggleEdit={() => (widgetEditMode = !widgetEditMode)}
+        onOpenGallery={openWidgetGallery}
+      />
+    {:else if secId === 'scenes'}
+      {@render secScenes()}
+    {:else if secId === 'keep_awake'}
+      {@render secKeepAwake()}
+    {:else if secId === 'recent'}
+      {@render secRecent()}
+    {/if}
+  {/each}
+
+  {#if !hasAnyRenderedMainSection}
+    <div class="wd-glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border-dashed px-5 py-6">
+      <div>
+        <div class="text-[13.5px] font-semibold text-ink">当前首页区块已全部隐藏</div>
+        <div class="mt-0.5 text-[12px] text-ink-subtle">可以添加自定义组件，或在「区块布局」中恢复内置区块。</div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          onclick={() => openWidgetGallery('external')}
+          class="wd-btn-glass-pri rounded-full px-3.5 py-1.5 text-[12px] font-medium cursor-pointer"
+        >
+          添加组件
+        </button>
+        <button
+          type="button"
+          onclick={() => openWidgetGallery('layout')}
+          class="rounded-full border border-border-strong bg-panel-alt px-3.5 py-1.5 text-[12px] text-ink hover:bg-panel cursor-pointer"
+        >
+          区块布局
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Pinned Favorites (shown only when user has starred pages and not already shown in a favorites widget) -->
+  {#if appStore.favorites.length > 0 && !hasFavoritesWidget}
     <div class="space-y-2 pt-1">
       <div class="flex items-center justify-between px-0.5">
         <span class="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-muted">
@@ -1329,10 +1448,20 @@
   </div>
 </div>
 
+<!-- Custom Dashboard Widgets Gallery & Layout Modal -->
+<DashboardWidgetModal
+  open={widgetGalleryOpen}
+  initialTab={widgetGalleryTab}
+  openAddToolInitially={widgetGalleryAddTool}
+  onClose={() => (widgetGalleryOpen = false)}
+  onEnterEditMode={() => (widgetEditMode = true)}
+/>
+
 <!-- Create Custom Scene Profile Modal (100% preserved) -->
 {#if createOpen}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
+    use:portal
     class="fixed inset-0 z-50 flex items-center justify-center bg-black/48 p-4 backdrop-blur-sm"
     onclick={(e) => {
       if (e.target === e.currentTarget) createOpen = false;

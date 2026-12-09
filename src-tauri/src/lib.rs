@@ -663,6 +663,19 @@ fn save_favorites(
 }
 
 #[tauri::command]
+fn get_dashboard_layout(state: State<'_, AppState>) -> crate::core::types::DashboardLayoutConfig {
+    state.engine.get_dashboard_layout()
+}
+
+#[tauri::command]
+fn save_dashboard_layout(
+    state: State<'_, AppState>,
+    layout: crate::core::types::DashboardLayoutConfig,
+) -> AppResult<crate::core::types::DashboardLayoutConfig> {
+    state.engine.save_dashboard_layout(layout)
+}
+
+#[tauri::command]
 fn list_history(state: State<'_, AppState>) -> Vec<crate::core::types::HistoryItem> {
     state.engine.list_history()
 }
@@ -1559,6 +1572,8 @@ pub fn run() {
             launch_external_tool,
             list_favorites,
             save_favorites,
+            get_dashboard_layout,
+            save_dashboard_layout,
             list_history,
             record_history,
             export_config_bundle,

@@ -1896,6 +1896,65 @@ pub struct HistoryItem {
     pub visited_at: String,
 }
 
+fn default_dashboard_widget_size() -> String {
+    "sm".into()
+}
+
+fn default_dashboard_widget_accent() -> String {
+    "auto".into()
+}
+
+pub fn default_dashboard_section_order() -> Vec<String> {
+    vec![
+        "telemetry".into(),
+        "guards".into(),
+        "widgets".into(),
+        "scenes".into(),
+        "keep_awake".into(),
+        "recent".into(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardWidgetItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default = "default_dashboard_widget_size")]
+    pub size: String,
+    #[serde(default = "default_dashboard_widget_accent")]
+    pub accent: String,
+    #[serde(default)]
+    pub custom_title: Option<String>,
+    #[serde(default)]
+    pub note_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardLayoutConfig {
+    #[serde(default = "default_dashboard_section_order")]
+    pub section_order: Vec<String>,
+    #[serde(default)]
+    pub hidden_sections: Vec<String>,
+    #[serde(default)]
+    pub widgets: Vec<DashboardWidgetItem>,
+}
+
+impl Default for DashboardLayoutConfig {
+    fn default() -> Self {
+        Self {
+            section_order: default_dashboard_section_order(),
+            hidden_sections: Vec::new(),
+            widgets: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigImportSummary {

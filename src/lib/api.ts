@@ -30,6 +30,7 @@ import type {
   CursorUnlockResult,
   CursorWindowMatch,
   DashboardExtra,
+  DashboardLayoutConfig,
   DefenderInfo,
   DisallowedCertInfo,
   DiskHealthSnapshot,
@@ -295,6 +296,9 @@ export const api = {
     invoke<string>('launch_external_tool', { id, forceAdmin: forceAdmin ?? null }),
   listFavorites: () => invoke<FavoriteItem[]>('list_favorites'),
   saveFavorites: (items: FavoriteItem[]) => invoke<FavoriteItem[]>('save_favorites', { items }),
+  getDashboardLayout: () => invoke<DashboardLayoutConfig>('get_dashboard_layout'),
+  saveDashboardLayout: (layout: DashboardLayoutConfig) =>
+    invoke<DashboardLayoutConfig>('save_dashboard_layout', { layout }),
   listHistory: () => invoke<HistoryItem[]>('list_history'),
   recordHistory: (route: string, tab: string | null, label: string) =>
     invoke<HistoryItem[]>('record_history', { route, tab, label }),

@@ -264,9 +264,7 @@
   }
 
   onMount(async () => {
-    if (appStore.inTauri) {
-      void api.setBluetoothPanelActive(true).catch(() => {});
-    }
+    appStore.acquireBtHotplug();
     await load(false);
     if (!appStore.inTauri) return;
     unlistenTick = await listen<BluetoothGuardTick>('windeck://bt-tick', (e) => {
@@ -288,9 +286,7 @@
   });
 
   onDestroy(() => {
-    if (appStore.inTauri) {
-      void api.setBluetoothPanelActive(false).catch(() => {});
-    }
+    appStore.releaseBtHotplug();
     unlistenTick?.();
     unlistenCfg?.();
     if (copyTimer) clearTimeout(copyTimer);

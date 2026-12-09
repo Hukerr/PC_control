@@ -12,15 +12,17 @@ use crate::core::ecoqos::ECOQOS_WHITELIST_KEY;
 use crate::core::error::{AppError, AppResult};
 use crate::core::store::Store;
 use crate::core::types::{
-    ActionPreview, ActionSpec, AppSettings, ConfigImportSummary, ElevatedCommand, ExeMetaPreview,
-    ExternalToolEntry, FavoriteItem, FileLockHolder, FileLockReport, HistoryItem,
-    ManagedWindowInfo, RiskLevel, SceneProfile, WindowManagerSnapshot,
+    default_dashboard_section_order, ActionPreview, ActionSpec, AppSettings, ConfigImportSummary,
+    DashboardLayoutConfig, DashboardWidgetItem, ElevatedCommand, ExeMetaPreview, ExternalToolEntry,
+    FavoriteItem, FileLockHolder, FileLockReport, HistoryItem, ManagedWindowInfo, RiskLevel,
+    SceneProfile, WindowManagerSnapshot,
 };
 use crate::core::win_util::{self, is_protected_process_name};
 
 pub const EXTERNAL_TOOLS_KEY: &str = "external_tools";
 pub const FAVORITES_KEY: &str = "favorite_tools";
 pub const HISTORY_KEY: &str = "launch_history";
+pub const DASHBOARD_LAYOUT_KEY: &str = "dashboard_widgets";
 
 // ==================== File Locksmith (Win32 Restart Manager) ====================
 
@@ -1086,6 +1088,129 @@ pub fn save_favorites(store: &Store, items: Vec<FavoriteItem>) -> AppResult<Vec<
     Ok(items)
 }
 
+const VALID_DASHBOARD_WIDGET_KINDS: &[&str] = &[
+    "ext_tool",
+    "ext_tools_group",
+    "sub_tool",
+    "native_tool",
+    "peripheral_battery",
+    "cursor_guard",
+    "quick_tools",
+    "all_disks",
+    "power_actions",
+    "system_brief",
+    "favorites_grid",
+    "note",
+];
+
+const VALID_DASHBOARD_WIDGET_SIZES: &[&str] = &["sm", "md", "lg"];
+
+const VALID_DASHBOARD_WIDGET_ACCENTS: &[&str] = &[
+    "auto", "blue", "green", "purple", "amber", "teal", "rose",
+];
+
+const MAX_DASHBOARD_WIDGETS: usize = 48;
+
+fn cap_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn normalize_dashboard_layout(mut cfg: DashboardLayoutConfig) -> DashboardLayoutConfig {
+    let known = default_dashboard_section_order();
+    let mut order = Vec::with_capacity(known.len());
+    for sec in cfg.section_order.drain(..) {
+        let s = sec.trim();
+        if known.iter().any(|k| k == s) && !order.iter().any(|o| o == s) {
+            order.push(s.to_string());
+        }
+    }
+    for k in &known {
+        if !order.iter().any(|o| o == k) {
+            order.push(k.clone());
+        }
+    }
+
+    let mut hidden = Vec::new();
+    for sec in cfg.hidden_sections.drain(..) {
+        let s = sec.trim();
+        if known.iter().any(|k| k == s) && !hidden.iter().any(|h| h == s) {
+            hidden.push(s.to_string());
+        }
+    }
+
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut widgets = Vec::with_capacity(cfg.widgets.len().min(MAX_DASHBOARD_WIDGETS));
+    for w in cfg.widgets.into_iter().take(MAX_DASHBOARD_WIDGETS) {
+        let kind = w.kind.trim().to_string();
+        if !VALID_DASHBOARD_WIDGET_KINDS.contains(&kind.as_str()) {
+            continue;
+        }
+        let mut id = cap_chars(w.id.trim(), 64);
+        if id.is_empty() || !seen_ids.insert(id.clone()) {
+            id = format!("dw_{}", Uuid::new_v4().simple());
+            seen_ids.insert(id.clone());
+        }
+        let target = cap_chars(w.target.trim(), 160);
+        let size = if VALID_DASHBOARD_WIDGET_SIZES.contains(&w.size.trim()) {
+            w.size.trim().to_string()
+        } else {
+            "sm".into()
+        };
+        let accent = if VALID_DASHBOARD_WIDGET_ACCENTS.contains(&w.accent.trim()) {
+            w.accent.trim().to_string()
+        } else {
+            "auto".into()
+        };
+        let custom_title = w
+            .custom_title
+            .map(|t| cap_chars(t.trim(), 60))
+            .filter(|t| !t.is_empty());
+        let note_text = w
+            .note_text
+            .map(|t| cap_chars(t.trim_end(), 2000))
+            .filter(|t| !t.trim().is_empty() || kind == "note");
+        widgets.push(DashboardWidgetItem {
+            id,
+            kind,
+            target,
+            size,
+            accent,
+            custom_title,
+            note_text,
+        });
+    }
+
+    DashboardLayoutConfig {
+        section_order: order,
+        hidden_sections: hidden,
+        widgets,
+    }
+}
+
+pub fn get_dashboard_layout(store: &Store) -> DashboardLayoutConfig {
+    let raw: DashboardLayoutConfig = store
+        .get_kv(DASHBOARD_LAYOUT_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    normalize_dashboard_layout(raw)
+}
+
+pub fn save_dashboard_layout(
+    store: &Store,
+    layout: DashboardLayoutConfig,
+) -> AppResult<DashboardLayoutConfig> {
+    if layout.widgets.len() > MAX_DASHBOARD_WIDGETS {
+        return Err(AppError::InvalidInput(format!(
+            "首页自定义组件数量不能超过 {MAX_DASHBOARD_WIDGETS} 项"
+        )));
+    }
+    let normalized = normalize_dashboard_layout(layout);
+    store.set_kv(DASHBOARD_LAYOUT_KEY, &serde_json::to_string(&normalized)?)?;
+    Ok(normalized)
+}
+
 pub fn list_history(store: &Store) -> Vec<HistoryItem> {
     store
         .get_kv(HISTORY_KEY)
@@ -1123,6 +1248,7 @@ pub fn record_history(
 const BACKUP_KV_KEYS: &[&str] = &[
     FAVORITES_KEY,
     EXTERNAL_TOOLS_KEY,
+    DASHBOARD_LAYOUT_KEY,
     ECOQOS_WHITELIST_KEY,
     "wol_saved_targets",
     "display_layout_presets",
@@ -1196,6 +1322,7 @@ pub fn import_config_bundle(store: &Store, raw_json: &str) -> AppResult<ConfigIm
                 let label = match allowed {
                     FAVORITES_KEY => "常用收藏",
                     EXTERNAL_TOOLS_KEY => "外部绿色工具",
+                    DASHBOARD_LAYOUT_KEY => "首页自定义组件与布局",
                     ECOQOS_WHITELIST_KEY => "效率模式白名单",
                     "wol_saved_targets" => "WOL 唤醒目标",
                     "display_layout_presets" => "显示器布局预设",
@@ -1301,6 +1428,23 @@ mod tests {
             }],
         )
         .unwrap();
+        save_dashboard_layout(
+            &store,
+            DashboardLayoutConfig {
+                section_order: vec!["widgets".into(), "telemetry".into()],
+                hidden_sections: vec!["recent".into()],
+                widgets: vec![DashboardWidgetItem {
+                    id: "w1".into(),
+                    kind: "ext_tool".into(),
+                    target: "ext_123".into(),
+                    size: "md".into(),
+                    accent: "teal".into(),
+                    custom_title: Some("绿色工具".into()),
+                    note_text: None,
+                }],
+            },
+        )
+        .unwrap();
         let exported = export_config_bundle(&store).unwrap();
 
         let store2 = Store::open_in_memory().unwrap();
@@ -1308,7 +1452,95 @@ mod tests {
         assert!(!sum.imported_keys.is_empty());
         assert_eq!(list_favorites(&store2).len(), 1);
         assert_eq!(list_favorites(&store2)[0].route, "power");
+        let restored = get_dashboard_layout(&store2);
+        assert_eq!(restored.section_order[0], "widgets");
+        assert_eq!(restored.hidden_sections, vec!["recent".to_string()]);
+        assert_eq!(restored.widgets.len(), 1);
+        assert_eq!(restored.widgets[0].target, "ext_123");
 
         assert!(import_config_bundle(&store2, r#"{"schema":"wrong"}"#).is_err());
+    }
+
+    #[test]
+    fn dashboard_layout_defaults_and_normalization() {
+        let store = Store::open_in_memory().unwrap();
+        let def = get_dashboard_layout(&store);
+        assert_eq!(def.section_order, default_dashboard_section_order());
+        assert!(def.hidden_sections.is_empty());
+        assert!(def.widgets.is_empty());
+
+        // Partial legacy JSON deserializes cleanly via #[serde(default)]
+        store.set_kv(DASHBOARD_LAYOUT_KEY, "{}").unwrap();
+        let legacy = get_dashboard_layout(&store);
+        assert_eq!(legacy.section_order, default_dashboard_section_order());
+
+        // Normalization strips unknown kinds/sections, deduplicates ids, repairs sizes/accents
+        let saved = save_dashboard_layout(
+            &store,
+            DashboardLayoutConfig {
+                section_order: vec!["widgets".into(), "bogus".into(), "widgets".into()],
+                hidden_sections: vec!["keep_awake".into(), "bogus".into()],
+                widgets: vec![
+                    DashboardWidgetItem {
+                        id: "dup".into(),
+                        kind: "ext_tool".into(),
+                        target: "ext_a".into(),
+                        size: "xl".into(),
+                        accent: "neon".into(),
+                        custom_title: Some("  测试工具  ".into()),
+                        note_text: None,
+                    },
+                    DashboardWidgetItem {
+                        id: "dup".into(),
+                        kind: "note".into(),
+                        target: String::new(),
+                        size: "lg".into(),
+                        accent: "amber".into(),
+                        custom_title: Some("便签".into()),
+                        note_text: Some("第一行\n第二行".into()),
+                    },
+                    DashboardWidgetItem {
+                        id: "bad".into(),
+                        kind: "unknown_kind".into(),
+                        target: String::new(),
+                        size: "sm".into(),
+                        accent: "auto".into(),
+                        custom_title: None,
+                        note_text: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.section_order.len(), default_dashboard_section_order().len());
+        assert_eq!(saved.section_order[0], "widgets");
+        assert_eq!(saved.hidden_sections, vec!["keep_awake".to_string()]);
+        assert_eq!(saved.widgets.len(), 2);
+        assert_eq!(saved.widgets[0].size, "sm");
+        assert_eq!(saved.widgets[0].accent, "auto");
+        assert_eq!(saved.widgets[0].custom_title.as_deref(), Some("测试工具"));
+        assert_ne!(saved.widgets[0].id, saved.widgets[1].id);
+        assert_eq!(saved.widgets[1].size, "lg");
+
+        // Enforce upper bound
+        let too_many = (0..=MAX_DASHBOARD_WIDGETS)
+            .map(|i| DashboardWidgetItem {
+                id: format!("w_{i}"),
+                kind: "note".into(),
+                target: String::new(),
+                size: "sm".into(),
+                accent: "auto".into(),
+                custom_title: None,
+                note_text: None,
+            })
+            .collect();
+        assert!(save_dashboard_layout(
+            &store,
+            DashboardLayoutConfig {
+                widgets: too_many,
+                ..Default::default()
+            }
+        )
+        .is_err());
     }
 }

@@ -1,6 +1,10 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { api, formatApiError, isTauriRuntime } from '../api';
 import { getModuleMeta, MODULES } from '../catalog';
+import {
+  createDefaultDashboardLayout,
+  DEFAULT_DASHBOARD_SECTION_ORDER,
+} from '../widgets';
 import type {
   ActionSpec,
   AppSettings,
@@ -9,6 +13,12 @@ import type {
   CpuGuardConfig,
   CpuGuardTick,
   CursorGuardTick,
+  DashboardLayoutConfig,
+  DashboardSectionId,
+  DashboardWidgetAccent,
+  DashboardWidgetItem,
+  DashboardWidgetKind,
+  DashboardWidgetSize,
   ElevationStatus,
   ExternalToolEntry,
   FavoriteItem,
@@ -72,6 +82,7 @@ class AppStore {
   actions = $state<ActionSpec[]>([]);
   audits = $state<AuditEntry[]>([]);
   favorites = $state<FavoriteItem[]>([]);
+  dashboardLayout = $state<DashboardLayoutConfig>(createDefaultDashboardLayout());
   history = $state<HistoryItem[]>([]);
   externalTools = $state<ExternalToolEntry[]>([]);
   toasts = $state<ToastItem[]>([]);
@@ -80,9 +91,15 @@ class AppStore {
   memTick = $state<MemoryGuardTick | null>(null);
   cpuTick = $state<CpuGuardTick | null>(null);
   cpuCfg = $state<CpuGuardConfig | null>(null);
+  cursorTick = $state<CursorGuardTick | null>(null);
+  btTick = $state<BluetoothGuardTick | null>(null);
   ipTick = $state<IpGuardTick | null>(null);
   nativeBackdropActive = $state(false);
   resolvedTheme = $state<'light' | 'dark' | 'bebop'>('dark');
+
+  private btHotplugConsumers = 0;
+  private btHotplugTimer: ReturnType<typeof setTimeout> | null = null;
+  private widgetSaveSeq = 0;
 
   private toastSeq = 0;
   private autoUpdateCheckedOnce = false;
@@ -193,6 +210,218 @@ class AppStore {
     }
   }
 
+  private normalizeLocalLayout(raw: Partial<DashboardLayoutConfig> | null | undefined): DashboardLayoutConfig {
+    const known = DEFAULT_DASHBOARD_SECTION_ORDER;
+    const order: DashboardSectionId[] = [];
+    for (const s of raw?.sectionOrder ?? []) {
+      if (known.includes(s) && !order.includes(s)) order.push(s);
+    }
+    for (const s of known) {
+      if (!order.includes(s)) order.push(s);
+    }
+    const hidden: DashboardSectionId[] = [];
+    for (const s of raw?.hiddenSections ?? []) {
+      if (known.includes(s) && !hidden.includes(s)) hidden.push(s);
+    }
+    return {
+      sectionOrder: order,
+      hiddenSections: hidden,
+      widgets: Array.isArray(raw?.widgets) ? raw.widgets : [],
+    };
+  }
+
+  async refreshDashboardLayout() {
+    if (!this.inTauri) return;
+    try {
+      const layout = await api.getDashboardLayout();
+      this.dashboardLayout = this.normalizeLocalLayout(layout);
+    } catch {
+      // ignore
+    }
+  }
+
+  async saveDashboardLayout(next: DashboardLayoutConfig, silent = true): Promise<boolean> {
+    const normalized = this.normalizeLocalLayout(next);
+    this.dashboardLayout = normalized;
+    if (!this.inTauri) {
+      if (!silent) this.pushToast('ok', '首页布局已更新');
+      return true;
+    }
+    const seq = ++this.widgetSaveSeq;
+    try {
+      const saved = await api.saveDashboardLayout(normalized);
+      if (seq === this.widgetSaveSeq) {
+        this.dashboardLayout = this.normalizeLocalLayout(saved);
+      }
+      if (!silent) this.pushToast('ok', '首页自定义布局已保存');
+      return true;
+    } catch (err) {
+      this.pushToast('error', `保存首页布局失败：${formatApiError(err)}`);
+      return false;
+    }
+  }
+
+  private nextWidgetId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `dw_${crypto.randomUUID().replace(/-/g, '')}`;
+    }
+    return `dw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  async addDashboardWidget(input: {
+    kind: DashboardWidgetKind;
+    target?: string;
+    size?: DashboardWidgetSize;
+    accent?: DashboardWidgetAccent;
+    customTitle?: string | null;
+    noteText?: string | null;
+    toastLabel?: string;
+  }): Promise<boolean> {
+    if (this.dashboardLayout.widgets.length >= 48) {
+      this.pushToast('warn', '首页自定义组件最多支持 48 个');
+      return false;
+    }
+    const item: DashboardWidgetItem = {
+      id: this.nextWidgetId(),
+      kind: input.kind,
+      target: (input.target ?? '').trim(),
+      size: input.size ?? 'sm',
+      accent: input.accent ?? 'auto',
+      customTitle: input.customTitle?.trim() || null,
+      noteText: input.noteText ?? (input.kind === 'note' ? '' : null),
+    };
+    const hiddenSections = this.dashboardLayout.hiddenSections.filter((s) => s !== 'widgets');
+    const ok = await this.saveDashboardLayout(
+      {
+        ...this.dashboardLayout,
+        hiddenSections,
+        widgets: [...this.dashboardLayout.widgets, item],
+      },
+      true,
+    );
+    if (ok && input.toastLabel) {
+      this.pushToast('ok', `已将「${input.toastLabel}」添加到首页`);
+    }
+    return ok;
+  }
+
+  async removeDashboardWidget(id: string, toastLabel?: string) {
+    const nextWidgets = this.dashboardLayout.widgets.filter((w) => w.id !== id);
+    const ok = await this.saveDashboardLayout(
+      { ...this.dashboardLayout, widgets: nextWidgets },
+      true,
+    );
+    if (ok && toastLabel) {
+      this.pushToast('info', `已从首页移除「${toastLabel}」`);
+    }
+  }
+
+  async updateDashboardWidget(
+    id: string,
+    patch: Partial<Omit<DashboardWidgetItem, 'id' | 'kind'>>,
+  ) {
+    const nextWidgets = this.dashboardLayout.widgets.map((w) =>
+      w.id === id ? { ...w, ...patch } : w,
+    );
+    await this.saveDashboardLayout({ ...this.dashboardLayout, widgets: nextWidgets }, true);
+  }
+
+  async moveDashboardWidget(fromIndex: number, toIndex: number) {
+    const list = this.dashboardLayout.widgets;
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= list.length ||
+      toIndex >= list.length
+    ) {
+      return;
+    }
+    const copy = [...list];
+    const [moved] = copy.splice(fromIndex, 1);
+    copy.splice(toIndex, 0, moved);
+    await this.saveDashboardLayout({ ...this.dashboardLayout, widgets: copy }, true);
+  }
+
+  isExternalToolPinned(toolId: string): boolean {
+    return this.dashboardLayout.widgets.some(
+      (w) => w.kind === 'ext_tool' && w.target === toolId,
+    );
+  }
+
+  async togglePinExternalTool(tool: ExternalToolEntry) {
+    const existing = this.dashboardLayout.widgets.find(
+      (w) => w.kind === 'ext_tool' && w.target === tool.id,
+    );
+    if (existing) {
+      await this.removeDashboardWidget(existing.id, tool.name);
+    } else {
+      await this.addDashboardWidget({
+        kind: 'ext_tool',
+        target: tool.id,
+        size: 'sm',
+        accent: 'auto',
+        toastLabel: tool.name,
+      });
+    }
+  }
+
+  async moveDashboardSection(id: DashboardSectionId, delta: -1 | 1) {
+    const order = [...this.dashboardLayout.sectionOrder];
+    const idx = order.indexOf(id);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= order.length) return;
+    const [moved] = order.splice(idx, 1);
+    order.splice(target, 0, moved);
+    await this.saveDashboardLayout({ ...this.dashboardLayout, sectionOrder: order }, true);
+  }
+
+  async toggleDashboardSection(id: DashboardSectionId) {
+    const exists = this.dashboardLayout.hiddenSections.includes(id);
+    const hiddenSections = exists
+      ? this.dashboardLayout.hiddenSections.filter((s) => s !== id)
+      : [...this.dashboardLayout.hiddenSections, id];
+    await this.saveDashboardLayout({ ...this.dashboardLayout, hiddenSections }, true);
+  }
+
+  async resetDashboardLayout(clearWidgets = false) {
+    const base = createDefaultDashboardLayout();
+    const ok = await this.saveDashboardLayout(
+      {
+        ...base,
+        widgets: clearWidgets ? [] : this.dashboardLayout.widgets,
+      },
+      true,
+    );
+    if (ok) {
+      this.pushToast('info', clearWidgets ? '已清空首页自定义组件并恢复默认布局' : '已恢复默认区块顺序与显示状态');
+    }
+  }
+
+  acquireBtHotplug() {
+    this.btHotplugConsumers += 1;
+    if (this.btHotplugTimer) {
+      clearTimeout(this.btHotplugTimer);
+      this.btHotplugTimer = null;
+    }
+    if (this.inTauri && this.btHotplugConsumers === 1) {
+      void api.setBluetoothPanelActive(true).catch(() => {});
+    }
+  }
+
+  releaseBtHotplug() {
+    this.btHotplugConsumers = Math.max(0, this.btHotplugConsumers - 1);
+    if (!this.inTauri || this.btHotplugConsumers > 0) return;
+    if (this.btHotplugTimer) clearTimeout(this.btHotplugTimer);
+    // Defer deactivation briefly so route transitions between Overview and BluetoothPanel never race.
+    this.btHotplugTimer = setTimeout(() => {
+      this.btHotplugTimer = null;
+      if (this.btHotplugConsumers === 0 && this.inTauri) {
+        void api.setBluetoothPanelActive(false).catch(() => {});
+      }
+    }, 120);
+  }
+
   async launchExternalTool(id: string, forceAdmin?: boolean) {
     if (!this.inTauri) return;
     try {
@@ -267,17 +496,27 @@ class AppStore {
     this.loading = true;
     try {
       // Lean startup: skip eager 80-row audit JSON & unused action catalog until needed.
-      const [settings, overview, elevation, favorites, history, externalTools, pending, nativeBg] =
-        await Promise.all([
-          api.getSettings(),
-          api.getOverview(),
-          api.getElevationStatus(),
-          api.listFavorites(),
-          api.listHistory(),
-          api.listExternalTools(),
-          api.takePendingOpenRoute(),
-          api.getNativeBackdropActive().catch(() => false),
-        ]);
+      const [
+        settings,
+        overview,
+        elevation,
+        favorites,
+        dashboardLayout,
+        history,
+        externalTools,
+        pending,
+        nativeBg,
+      ] = await Promise.all([
+        api.getSettings(),
+        api.getOverview(),
+        api.getElevationStatus(),
+        api.listFavorites(),
+        api.getDashboardLayout().catch(() => createDefaultDashboardLayout()),
+        api.listHistory(),
+        api.listExternalTools(),
+        api.takePendingOpenRoute(),
+        api.getNativeBackdropActive().catch(() => false),
+      ]);
       this.settings = {
         ...DEFAULT_SETTINGS,
         ...settings,
@@ -291,6 +530,7 @@ class AppStore {
       this.overview = overview;
       this.elevation = elevation;
       this.favorites = favorites;
+      this.dashboardLayout = this.normalizeLocalLayout(dashboardLayout);
       this.history = history;
       this.externalTools = externalTools;
       this.syncCountdownTimer();
@@ -403,6 +643,7 @@ class AppStore {
         this.unlistenCursorTick();
       }
       this.unlistenCursorTick = await listen<CursorGuardTick>('windeck://cursor-tick', (event) => {
+        if (event.payload) this.cursorTick = event.payload;
         const ev = event.payload?.newEvent;
         if (ev && ev.id !== this.lastCursorEventId) {
           this.lastCursorEventId = ev.id;
@@ -417,6 +658,7 @@ class AppStore {
         this.unlistenBtTick();
       }
       this.unlistenBtTick = await listen<BluetoothGuardTick>('windeck://bt-tick', (event) => {
+        if (event.payload) this.btTick = event.payload;
         const list = event.payload?.newEvents ?? [];
         const newest = list[0];
         if (newest && newest.id !== this.lastBtEventId) {
@@ -708,6 +950,10 @@ class AppStore {
   }
 
   destroy() {
+    if (this.btHotplugTimer) {
+      clearTimeout(this.btHotplugTimer);
+      this.btHotplugTimer = null;
+    }
     if (this.countdownTimer) {
       clearInterval(this.countdownTimer);
       this.countdownTimer = null;

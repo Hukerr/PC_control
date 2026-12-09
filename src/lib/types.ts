@@ -1209,6 +1209,55 @@ export interface HistoryItem {
   visitedAt: string;
 }
 
+export type DashboardSectionId =
+  | 'telemetry'
+  | 'guards'
+  | 'widgets'
+  | 'scenes'
+  | 'keep_awake'
+  | 'recent';
+
+export type DashboardWidgetKind =
+  | 'ext_tool'
+  | 'ext_tools_group'
+  | 'sub_tool'
+  | 'native_tool'
+  | 'peripheral_battery'
+  | 'cursor_guard'
+  | 'quick_tools'
+  | 'all_disks'
+  | 'power_actions'
+  | 'system_brief'
+  | 'favorites_grid'
+  | 'note';
+
+export type DashboardWidgetSize = 'sm' | 'md' | 'lg';
+
+export type DashboardWidgetAccent =
+  | 'auto'
+  | 'blue'
+  | 'green'
+  | 'purple'
+  | 'amber'
+  | 'teal'
+  | 'rose';
+
+export interface DashboardWidgetItem {
+  id: string;
+  kind: DashboardWidgetKind;
+  target: string;
+  size: DashboardWidgetSize;
+  accent: DashboardWidgetAccent;
+  customTitle: string | null;
+  noteText: string | null;
+}
+
+export interface DashboardLayoutConfig {
+  sectionOrder: DashboardSectionId[];
+  hiddenSections: DashboardSectionId[];
+  widgets: DashboardWidgetItem[];
+}
+
 export interface ConfigImportSummary {
   importedKeys: string[];
   profilesCount: number;

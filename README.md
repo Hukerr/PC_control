@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/TAURI%20v2-RUST%201.93-d97706?style=flat-square&labelColor=0f1624" alt="Tauri v2 + Rust" />
   <img src="https://img.shields.io/badge/UI-SVELTE%205%20%C2%B7%20TS-6d5dfc?style=flat-square&labelColor=0f1624" alt="Svelte 5 + TypeScript" />
   <img src="https://img.shields.io/badge/TRAY-~0.95%20MB%20WS-0ea5e9?style=flat-square&labelColor=0f1624" alt="Tray ~0.95 MB" />
-  <img src="https://img.shields.io/badge/TESTS-116%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="116 Unit Tests Passed" />
+  <img src="https://img.shields.io/badge/TESTS-117%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="117 Unit Tests Passed" />
   <a href="https://github.com/Hukerr/windeck/releases"><img src="https://img.shields.io/github/downloads/Hukerr/windeck/total?style=flat-square&label=DOWNLOADS&color=475569&labelColor=0f1624" alt="Total Downloads" /></a>
 </p>
 
@@ -128,7 +128,7 @@
 
 | 分组 | 模块 | 代号 | 核心能力摘要 |
 | --- | --- | :---: | --- |
-| **核心控制** | **总览与场景** | `I` | 12 列 Bento 实时仪表盘、4 大守护快捷开关（IP / 内存 / CPU / 悬浮球）、场景方案一键切换、一键综合体检、常用收藏 |
+| **核心控制** | **总览与场景** | `I` | 12 列 Bento 实时仪表盘、**自定义首页组件与区块布局（12 类卡片 / 绿色工具直启 / 拖拽调序改宽）**、4 大守护快捷开关、场景方案一键切换、一键综合体检 |
 | | **开机自启动** | `A` | 7 大来源聚合（注册表 / 启动目录 / 计划任务 / MSIX & UWP）、`StartupApproved` 同步、软禁用回滚、延迟/管理员自启 |
 | | **电源与休眠唤醒** | `B` | 电源方案与卓越性能解锁、AC 超时 / 休眠 / 快速启动、单设备唤醒防误触、临时防休眠（咖啡因）、Win11 **EcoQoS** 效率模式 |
 | | **定时开关机与唤醒** | `C` | 倒计时电源动作、一键直进 UEFI BIOS、周期托管任务（进程白名单顺延）、S3/S4 定时唤醒、**NTP 校时与延迟探测** |
@@ -158,7 +158,7 @@
 <br />
 
 - **零监听端口 & 零静默外联**：无内嵌后台 HTTP 监听；`auto_check_updates` 与 `ip_guard` 默认关闭，所有外网动作（公网 IP、测速、NTP、更新检查）严格 Opt-In，固定 HTTPS-443 域名白名单防 SSRF。
-- **零任意 Shell 透传**：全部变更经由 `118` 个强类型 IPC、`91` 个 `ActionHandler`、`39` 个 `ElevatedCommand` 白名单分发，按 `read → diff → snapshot → apply → audit` 管线落盘 SQLite WAL。
+- **零任意 Shell 透传**：全部变更经由 `120` 个强类型 IPC、`91` 个 `ActionHandler`、`39` 个 `ElevatedCommand` 白名单分发，按 `read → diff → snapshot → apply → audit` 管线落盘 SQLite WAL。
 - **按需 UAC 短时提权通道**：无头 `--elevated-worker` + 受 SDDL / 父 PID 校验 / 一次性焚毁令牌 / 常量时间比较（`subtle`）保护的本地命名管道，后台守护线程**绝不静默弹出 UAC**。
 - **多层只读与硬锁保护**：关键内核进程、微软核心服务、活动驱动、系统核心 UWP、微信/QQ 聊天记录、Ollama / LM Studio 模型权重、WSL `.vhdx` 虚拟磁盘、整盘根目录 Defender 排除均设防误删硬锁。
 
@@ -176,12 +176,12 @@
 
 ## 下载与快速上手
 
-前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.12`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
+前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.13`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
 
-| 分发包 | 说明 | 体积 (`v0.1.12`) | 推荐人群 |
+| 分发包 | 说明 | 体积 (`v0.1.13`) | 推荐人群 |
 | --- | --- | ---: | --- |
-| **`WinDeck-0.1.12-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `10.91 MB` | 首次安装 / 常规桌面用户 |
-| **`WinDeck-0.1.12-x64-portable.exe`** | 单文件便携版（支持应用内 SHA-256 校验自更新） | `18.29 MB` | 便携绿软 / 固定任务栏用户 |
+| **`WinDeck-0.1.13-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `3.08 MB` | 首次安装 / 常规桌面用户 |
+| **`WinDeck-0.1.13-x64-portable.exe`** | 单文件便携版（支持应用内 SHA-256 校验自更新） | `8.98 MB` | 便携绿软 / 固定任务栏用户 |
 | **`SHA256SUMS.txt`** | 上述构建产物的 SHA-256 校验清单 | `193 B` | 完整性校验 |
 
 ### 命令行快捷启动与深链
@@ -215,7 +215,7 @@ pnpm install
 # 2. 启动热重载桌面开发模式
 pnpm tauri dev
 
-# 3. 质量门禁（类型检查 + 前端构建 + 116 项 Rust 单元测试）
+# 3. 质量门禁（类型检查 + 前端构建 + 117 项 Rust 单元测试）
 pnpm check
 pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -243,7 +243,7 @@ src/                              # Svelte 5 前端（按路由动态 import() �
 └── views/                        # 14 个按需拆分主视图
 src-tauri/src/
 ├── main.rs                       # 最先拦截 --elevated-worker，无头模式零 WebView2 初始化
-├── lib.rs                        # Tauri 入口、单实例深链转发、118 个 IPC 命令与事件桥接
+├── lib.rs                        # Tauri 入口、单实例深链转发、120 个 IPC 命令与事件桥接
 ├── tray.rs                       # 纯 Rust 托盘菜单、精简 WebView2 参数、关窗销毁与退出还原
 ├── elevation/                    # 按需 UAC 提权通道（SDDL + 父 PID + 焚毁令牌 + 常量时间校验）
 └── core/                         # 零 tauri::* 依赖的纯 Rust 核心层

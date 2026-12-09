@@ -493,6 +493,17 @@ impl ActionEngine {
         crate::core::toolbox::save_favorites(&self.store, items)
     }
 
+    pub fn get_dashboard_layout(&self) -> crate::core::types::DashboardLayoutConfig {
+        crate::core::toolbox::get_dashboard_layout(&self.store)
+    }
+
+    pub fn save_dashboard_layout(
+        &self,
+        layout: crate::core::types::DashboardLayoutConfig,
+    ) -> AppResult<crate::core::types::DashboardLayoutConfig> {
+        crate::core::toolbox::save_dashboard_layout(&self.store, layout)
+    }
+
     pub fn list_history(&self) -> Vec<crate::core::types::HistoryItem> {
         crate::core::toolbox::list_history(&self.store)
     }

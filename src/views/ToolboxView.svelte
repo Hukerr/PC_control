@@ -755,6 +755,24 @@
                 <div class="flex items-center gap-1.5">
                   <button
                     type="button"
+                    onclick={() => void appStore.togglePinExternalTool(t)}
+                    title={appStore.isExternalToolPinned(t.id)
+                      ? '从「总览与场景」移除该工具卡片'
+                      : '作为自定义组件卡片固定到「总览与场景」首页'}
+                    class="inline-flex items-center gap-1 rounded px-2 py-1 text-[11.5px] cursor-pointer {appStore.isExternalToolPinned(t.id)
+                      ? 'bg-accent-soft text-accent font-medium'
+                      : 'text-ink-muted hover:bg-panel hover:text-ink'}"
+                  >
+                    {#if appStore.isExternalToolPinned(t.id)}
+                      <PinOff size={11.5} />
+                      <span>已在首页</span>
+                    {:else}
+                      <Pin size={11.5} />
+                      <span>上首页</span>
+                    {/if}
+                  </button>
+                  <button
+                    type="button"
                     onclick={() => openEditToolForm(t)}
                     class="rounded px-2 py-1 text-[11.5px] text-ink-muted hover:bg-panel hover:text-ink cursor-pointer"
                   >

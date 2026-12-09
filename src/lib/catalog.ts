@@ -41,7 +41,7 @@ export const MODULES: ModuleMeta[] = [
     shortDesc: '实时硬件状态、一键综合体检、场景方案切换与常用控制入口',
     phase: 'Phase 0',
     ready: true,
-    keywords: ['总览', '仪表盘', '场景', '体检', '健康检查', 'dashboard', 'profile', '内存', '咖啡因', '状态'],
+    keywords: ['总览', '仪表盘', '场景', '体检', '健康检查', 'dashboard', 'profile', '内存', '咖啡因', '状态', '自定义组件', '组件', '卡片', 'widget', 'bento', '首页布局'],
     scatteredEntries: ['任务管理器', '设置 → 系统', '电源选项'],
     plannedFeatures: [],
     nativeTools: [
