@@ -2117,6 +2117,8 @@ export interface BluetoothGuardConfig {
   notifyToast: boolean;
   includeWireless24g: boolean;
   ignoredIds: string[];
+  hiddenIds?: string[];
+  hiddenLabels?: Record<string, string>;
 }
 
 export interface BluetoothAlertEvent {

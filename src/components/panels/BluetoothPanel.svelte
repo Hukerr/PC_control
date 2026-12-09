@@ -14,6 +14,7 @@
     ChevronDown,
     ChevronRight,
     Copy,
+    EyeOff,
     Gamepad2,
     Headphones,
     Info,
@@ -21,6 +22,7 @@
     Mouse,
     Radio,
     RefreshCw,
+    RotateCcw,
     Smartphone,
     Trash2,
     Usb,
@@ -53,6 +55,7 @@
   let loading = $state(false);
   let saving = $state(false);
   let showNoBattery = $state(false);
+  let showHidden = $state(false);
   let showProtocolInfo = $state(false);
   let filter = $state<TransportFilter>('all');
   let copiedId = $state<string | null>(null);
@@ -71,6 +74,8 @@
   }
 
   let cfg = $derived(status?.config ?? null);
+  let hiddenIds = $derived(cfg?.hiddenIds ?? []);
+  let hiddenLabels = $derived(cfg?.hiddenLabels ?? {});
   let withBattery = $derived(devices.filter((d) => d.batteryPercent !== null));
   let withoutBattery = $derived(devices.filter((d) => d.batteryPercent === null));
   let wireless24gWithBat = $derived(withBattery.filter(is24gOrUsb).length);
@@ -233,6 +238,13 @@
       status = st;
       devices = st.devices ?? devices;
       events = st.events ?? events;
+      appStore.btTick = {
+        running: st.running,
+        sampledAt: st.sampledAt,
+        devices: st.devices ?? devices,
+        lowCount: st.lowCount,
+        newEvents: [],
+      };
       if (toastMsg) appStore.pushToast('ok', toastMsg);
     } catch (err) {
       appStore.pushToast('error', `保存低电量提醒配置失败：${formatApiError(err)}`);
@@ -250,6 +262,42 @@
       { ignoredIds: next },
       exists ? `已恢复「${dev.name}」低电量提醒` : `已静默「${dev.name}」低电量提醒`,
     );
+  }
+
+  async function hideDevice(dev: BluetoothDeviceInfo) {
+    if (!cfg || saving) return;
+    const id = dev.id.toLowerCase();
+    const curHidden = cfg.hiddenIds ?? [];
+    if (curHidden.includes(id)) return;
+    const nextHidden = [...curHidden, id];
+    const nextLabels = { ...(cfg.hiddenLabels ?? {}), [id]: dev.name };
+    await savePatch(
+      { hiddenIds: nextHidden, hiddenLabels: nextLabels },
+      `已隐藏「${dev.name}」并清除本地电量缓存（不影响系统蓝牙配对，可在底部恢复）`,
+    );
+  }
+
+  async function restoreHiddenDevice(id: string) {
+    if (!cfg || saving) return;
+    const label = (cfg.hiddenLabels ?? {})[id] || id;
+    const nextHidden = (cfg.hiddenIds ?? []).filter((x) => x !== id);
+    const nextLabels = { ...(cfg.hiddenLabels ?? {}) };
+    delete nextLabels[id];
+    await savePatch(
+      { hiddenIds: nextHidden, hiddenLabels: nextLabels },
+      `已恢复显示「${label}」`,
+    );
+    if (nextHidden.length === 0) showHidden = false;
+  }
+
+  async function restoreAllHidden() {
+    if (!cfg || saving || hiddenIds.length === 0) return;
+    const count = hiddenIds.length;
+    await savePatch(
+      { hiddenIds: [], hiddenLabels: {} },
+      `已恢复全部 ${count} 台已隐藏设备`,
+    );
+    showHidden = false;
   }
 
   async function clearEvents() {
@@ -600,18 +648,31 @@
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onclick={() => void toggleIgnore(dev)}
-                title={dev.ignored ? '点击恢复低电量提醒' : '点击静默此设备低电量提醒'}
-                class="rounded-md border border-border bg-panel p-1.5 text-ink-subtle hover:text-ink cursor-pointer shrink-0"
-              >
-                {#if dev.ignored}
-                  <BellOff size={12.5} class="text-warn" />
-                {:else}
-                  <Bell size={12.5} />
-                {/if}
-              </button>
+              <div class="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onclick={() => void toggleIgnore(dev)}
+                  disabled={saving}
+                  title={dev.ignored ? '点击恢复低电量提醒' : '点击静默此设备低电量提醒'}
+                  class="rounded-md border border-border bg-panel p-1.5 text-ink-subtle hover:text-ink disabled:opacity-45 cursor-pointer"
+                >
+                  {#if dev.ignored}
+                    <BellOff size={12.5} class="text-warn" />
+                  {:else}
+                    <Bell size={12.5} />
+                  {/if}
+                </button>
+                <button
+                  type="button"
+                  onclick={() => void hideDevice(dev)}
+                  disabled={saving}
+                  title="从列表隐藏并清除本地缓存（不影响系统蓝牙配对，可在底部随时恢复）"
+                  aria-label={`隐藏设备 ${dev.name}`}
+                  class="rounded-md border border-border bg-panel p-1.5 text-ink-subtle hover:border-danger/40 hover:text-danger disabled:opacity-45 cursor-pointer"
+                >
+                  <Trash2 size={12.5} />
+                </button>
+              </div>
             </div>
 
             <div class="space-y-1">
@@ -695,11 +756,23 @@
                   </div>
                 </div>
                 <div class="flex shrink-0 flex-col items-end gap-1">
-                  <span class="rounded px-1.5 py-0.5 text-[10px] {dev.connected
-                    ? 'bg-ok/15 text-ok'
-                    : 'bg-surface text-ink-subtle'}">
-                    {dev.connected ? '在线' : '离线'}
-                  </span>
+                  <div class="flex items-center gap-1">
+                    <span class="rounded px-1.5 py-0.5 text-[10px] {dev.connected
+                      ? 'bg-ok/15 text-ok'
+                      : 'bg-surface text-ink-subtle'}">
+                      {dev.connected ? '在线' : '离线'}
+                    </span>
+                    <button
+                      type="button"
+                      onclick={() => void hideDevice(dev)}
+                      disabled={saving}
+                      title="从列表隐藏（不影响系统配对，可在底部随时恢复）"
+                      aria-label={`隐藏设备 ${dev.name}`}
+                      class="rounded border border-border bg-surface p-1 text-ink-subtle hover:border-danger/40 hover:text-danger disabled:opacity-45 cursor-pointer"
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  </div>
                   {#if dev.vidPid}
                     <button
                       type="button"
@@ -716,6 +789,59 @@
                     </button>
                   {/if}
                 </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    <!-- Hidden devices drawer (reversible, local-only hide + cache purge) -->
+    {#if hiddenIds.length > 0}
+      <div class="rounded-lg border border-border bg-surface/35">
+        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+          <button
+            type="button"
+            onclick={() => (showHidden = !showHidden)}
+            class="inline-flex items-center gap-1.5 text-[12px] text-ink-muted hover:text-ink cursor-pointer"
+          >
+            {#if showHidden}<ChevronDown size={13.5} />{:else}<ChevronRight size={13.5} />{/if}
+            <EyeOff size={12.5} class="text-ink-subtle" />
+            <span>已隐藏设备（{hiddenIds.length} 台）</span>
+          </button>
+          <div class="flex items-center gap-2.5 text-[10.5px]">
+            <span class="hidden text-ink-subtle sm:inline">已清本地缓存 · 不影响 Windows 系统配对</span>
+            <button
+              type="button"
+              onclick={() => void restoreAllHidden()}
+              disabled={saving}
+              class="inline-flex items-center gap-1 rounded border border-border bg-panel px-2 py-0.5 text-[11px] text-ink-muted hover:border-accent hover:text-accent disabled:opacity-45 cursor-pointer"
+            >
+              <RotateCcw size={10.5} />
+              <span>全部恢复</span>
+            </button>
+          </div>
+        </div>
+        {#if showHidden}
+          <div class="grid gap-2 border-t border-border/60 p-3 sm:grid-cols-2 lg:grid-cols-3">
+            {#each hiddenIds as hid (hid)}
+              {@const hName = hiddenLabels[hid] || hid}
+              <div class="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-panel/70 px-3 py-2 text-[11.5px]">
+                <div class="min-w-0">
+                  <div class="truncate font-medium text-ink" title={hName}>{hName}</div>
+                  {#if !isSimple && hiddenLabels[hid]}
+                    <div class="truncate font-mono text-[9.5px] text-ink-subtle" title={hid}>{hid}</div>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  onclick={() => void restoreHiddenDevice(hid)}
+                  disabled={saving}
+                  class="shrink-0 inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[10.5px] text-ink-muted hover:border-accent hover:text-accent disabled:opacity-45 cursor-pointer"
+                >
+                  <RotateCcw size={10} />
+                  <span>恢复</span>
+                </button>
               </div>
             {/each}
           </div>

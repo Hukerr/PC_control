@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/TAURI%20v2-RUST%201.93-d97706?style=flat-square&labelColor=0f1624" alt="Tauri v2 + Rust" />
   <img src="https://img.shields.io/badge/UI-SVELTE%205%20%C2%B7%20TS-6d5dfc?style=flat-square&labelColor=0f1624" alt="Svelte 5 + TypeScript" />
   <img src="https://img.shields.io/badge/TRAY-~0.95%20MB%20WS-0ea5e9?style=flat-square&labelColor=0f1624" alt="Tray ~0.95 MB" />
-  <img src="https://img.shields.io/badge/TESTS-117%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="117 Unit Tests Passed" />
+  <img src="https://img.shields.io/badge/TESTS-118%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="118 Unit Tests Passed" />
   <a href="https://github.com/Hukerr/windeck/releases"><img src="https://img.shields.io/github/downloads/Hukerr/windeck/total?style=flat-square&label=DOWNLOADS&color=475569&labelColor=0f1624" alt="Total Downloads" /></a>
 </p>
 
@@ -176,12 +176,12 @@
 
 ## 下载与快速上手
 
-前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.13`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
+前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.14`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
 
-| 分发包 | 说明 | 体积 (`v0.1.13`) | 推荐人群 |
+| 分发包 | 说明 | 体积 (`v0.1.14`) | 推荐人群 |
 | --- | --- | ---: | --- |
-| **`WinDeck-0.1.13-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `3.08 MB` | 首次安装 / 常规桌面用户 |
-| **`WinDeck-0.1.13-x64-portable.exe`** | 单文件便携版（支持应用内 SHA-256 校验自更新） | `8.98 MB` | 便携绿软 / 固定任务栏用户 |
+| **`WinDeck-0.1.14-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `3.08 MB` | 首次安装 / 常规桌面用户 |
+| **`WinDeck-0.1.14-x64-portable.exe`** | 单文件便携版（支持应用内 SHA-256 校验自更新） | `9.00 MB` | 便携绿软 / 固定任务栏用户 |
 | **`SHA256SUMS.txt`** | 上述构建产物的 SHA-256 校验清单 | `193 B` | 完整性校验 |
 
 ### 命令行快捷启动与深链
@@ -215,7 +215,7 @@ pnpm install
 # 2. 启动热重载桌面开发模式
 pnpm tauri dev
 
-# 3. 质量门禁（类型检查 + 前端构建 + 117 项 Rust 单元测试）
+# 3. 质量门禁（类型检查 + 前端构建 + 118 项 Rust 单元测试）
 pnpm check
 pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml

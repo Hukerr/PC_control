@@ -3417,6 +3417,10 @@ pub struct BluetoothGuardConfig {
     pub include_wireless_24g: bool,
     #[serde(default)]
     pub ignored_ids: Vec<String>,
+    #[serde(default)]
+    pub hidden_ids: Vec<String>,
+    #[serde(default)]
+    pub hidden_labels: std::collections::HashMap<String, String>,
 }
 
 impl Default for BluetoothGuardConfig {
@@ -3430,6 +3434,8 @@ impl Default for BluetoothGuardConfig {
             notify_toast: true,
             include_wireless_24g: true,
             ignored_ids: Vec::new(),
+            hidden_ids: Vec::new(),
+            hidden_labels: std::collections::HashMap::new(),
         }
     }
 }

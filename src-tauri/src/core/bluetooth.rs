@@ -30,6 +30,7 @@ const BT_LAST_CACHE_KEY: &str = "bt_last_battery_cache";
 
 const MAX_EVENTS: usize = 25;
 const MAX_IGNORED: usize = 64;
+const MAX_HIDDEN: usize = 128;
 const MAX_CACHE_ENTRIES: usize = 64;
 const ALERT_COOLDOWN_SECS: u64 = 30 * 60;
 const HYSTERESIS_RECOVERY_PCT: u8 = 10;
@@ -49,25 +50,66 @@ struct CachedBattery {
 
 pub type BluetoothTickCallback = Arc<dyn Fn(&BluetoothGuardTick) + Send + Sync + 'static>;
 
-pub fn sanitize_config(mut cfg: BluetoothGuardConfig) -> BluetoothGuardConfig {
-    cfg.interval_secs = cfg.interval_secs.clamp(60, 1_800);
-    cfg.low_threshold_pct = cfg.low_threshold_pct.clamp(5, 50);
+fn sanitize_id_list(ids: Vec<String>, max_len: usize) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for id in cfg.ignored_ids {
+    for id in ids {
         let s = id.trim().to_ascii_lowercase();
         if s.is_empty() || s.len() > 128 || s.chars().any(char::is_control) {
             continue;
         }
         if seen.insert(s.clone()) {
             out.push(s);
-            if out.len() >= MAX_IGNORED {
+            if out.len() >= max_len {
                 break;
             }
         }
     }
-    cfg.ignored_ids = out;
+    out
+}
+
+pub fn sanitize_config(mut cfg: BluetoothGuardConfig) -> BluetoothGuardConfig {
+    cfg.interval_secs = cfg.interval_secs.clamp(60, 1_800);
+    cfg.low_threshold_pct = cfg.low_threshold_pct.clamp(5, 50);
+    cfg.ignored_ids = sanitize_id_list(cfg.ignored_ids, MAX_IGNORED);
+    cfg.hidden_ids = sanitize_id_list(cfg.hidden_ids, MAX_HIDDEN);
+    let hidden_set: HashSet<&str> = cfg.hidden_ids.iter().map(String::as_str).collect();
+    let mut labels = HashMap::new();
+    for (k, v) in cfg.hidden_labels {
+        let lk = k.trim().to_ascii_lowercase();
+        if !hidden_set.contains(lk.as_str()) {
+            continue;
+        }
+        let cleaned: String = v
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(96)
+            .collect();
+        if !cleaned.is_empty() {
+            labels.insert(lk, cleaned);
+        }
+    }
+    cfg.hidden_labels = labels;
     cfg
+}
+
+fn filter_hidden_devices(devices: &mut Vec<BluetoothDeviceInfo>, hidden_ids: &[String]) {
+    if hidden_ids.is_empty() {
+        return;
+    }
+    let hidden_set: HashSet<&str> = hidden_ids.iter().map(String::as_str).collect();
+    devices.retain(|d| !hidden_set.contains(d.id.to_ascii_lowercase().as_str()));
+}
+
+fn purge_hidden_cache(cache: &mut HashMap<String, CachedBattery>, hidden_ids: &[String]) -> bool {
+    if hidden_ids.is_empty() || cache.is_empty() {
+        return false;
+    }
+    let hidden_set: HashSet<&str> = hidden_ids.iter().map(String::as_str).collect();
+    let before = cache.len();
+    cache.retain(|k, _| !hidden_set.contains(k.to_ascii_lowercase().as_str()));
+    cache.len() != before
 }
 
 pub fn load_config(store: &Store) -> BluetoothGuardConfig {
@@ -1164,6 +1206,10 @@ impl BluetoothGuard {
             }
         }
 
+        // Filter user-hidden peripherals after BT/HID enrichment so neither side leaks into
+        // battery cache, UI lists, homepage widgets, or low-battery alerts.
+        filter_hidden_devices(&mut devices, &cfg.hidden_ids);
+
         let now_local = Local::now();
         let sampled_at = now_local.format("%H:%M:%S").to_string();
         let seen_stamp = now_local.format("%m-%d %H:%M").to_string();
@@ -1282,6 +1328,15 @@ impl BluetoothGuard {
                 || g.config.only_connected != saved.only_connected
             {
                 g.alerted.clear();
+            }
+            if purge_hidden_cache(&mut g.battery_cache, &saved.hidden_ids) {
+                persist_battery_cache(&self.inner.store, &g.battery_cache);
+            }
+            if !saved.hidden_ids.is_empty() {
+                let hidden_set: HashSet<&str> =
+                    saved.hidden_ids.iter().map(String::as_str).collect();
+                g.alerted
+                    .retain(|k, _| !hidden_set.contains(k.to_ascii_lowercase().as_str()));
             }
             g.config = saved.clone();
         }
@@ -1422,6 +1477,9 @@ mod tests {
 
     #[test]
     fn sanitize_bt_config_bounds() {
+        let mut labels = HashMap::new();
+        labels.insert(" HIDPP:G304 ".into(), "  G304\nMouse  ".into());
+        labels.insert("orphan".into(), "Should drop".into());
         let c = sanitize_config(BluetoothGuardConfig {
             enabled: true,
             interval_secs: 5,
@@ -1431,11 +1489,91 @@ mod tests {
             notify_toast: true,
             include_wireless_24g: true,
             ignored_ids: vec![" ABC ".into(), "abc".into(), "".into()],
+            hidden_ids: vec![" HIDPP:G304 ".into(), "hidpp:g304".into(), "bad\nid".into()],
+            hidden_labels: labels,
         });
         assert_eq!(c.interval_secs, 60);
         assert_eq!(c.low_threshold_pct, 50);
         assert!(c.include_wireless_24g);
         assert_eq!(c.ignored_ids, vec!["abc".to_string()]);
+        assert_eq!(c.hidden_ids, vec!["hidpp:g304".to_string()]);
+        assert_eq!(c.hidden_labels.len(), 1);
+        assert_eq!(
+            c.hidden_labels.get("hidpp:g304").map(String::as_str),
+            Some("G304Mouse")
+        );
+    }
+
+    #[test]
+    fn hidden_devices_filtered_and_cache_purged() {
+        let mut cache = HashMap::new();
+        cache.insert(
+            "hidpp:demo:s01".into(),
+            CachedBattery {
+                battery_percent: 85,
+                seen_at: "12-09 12:00".into(),
+                name: "Old Mouse".into(),
+                rechargeable: Some(false),
+            },
+        );
+        cache.insert(
+            "hidpp:keep:s01".into(),
+            CachedBattery {
+                battery_percent: 60,
+                seen_at: "12-09 12:00".into(),
+                name: "Active Mouse".into(),
+                rechargeable: Some(true),
+            },
+        );
+        let hidden = vec!["hidpp:demo:s01".to_string()];
+        assert!(purge_hidden_cache(&mut cache, &hidden));
+        assert!(!cache.contains_key("hidpp:demo:s01"));
+        assert!(cache.contains_key("hidpp:keep:s01"));
+        assert!(!purge_hidden_cache(&mut cache, &hidden));
+
+        let mut list = vec![
+            BluetoothDeviceInfo {
+                id: "HIDPP:DEMO:S01".into(),
+                name: "Old Mouse".into(),
+                kind: "mouse".into(),
+                connected: false,
+                battery_percent: Some(85),
+                is_ble: false,
+                last_connected: None,
+                is_low: false,
+                ignored: false,
+                transport: "2.4g".into(),
+                protocol: "Logitech HID++".into(),
+                charging_status: "unknown".into(),
+                rechargeable: Some(false),
+                voltage_mv: None,
+                is_approximate: true,
+                vid_pid: None,
+                battery_note: None,
+            },
+            BluetoothDeviceInfo {
+                id: "hidpp:keep:s01".into(),
+                name: "Active Mouse".into(),
+                kind: "mouse".into(),
+                connected: true,
+                battery_percent: Some(60),
+                is_ble: false,
+                last_connected: None,
+                is_low: false,
+                ignored: false,
+                transport: "2.4g".into(),
+                protocol: "Logitech HID++".into(),
+                charging_status: "discharging".into(),
+                rechargeable: Some(true),
+                voltage_mv: None,
+                is_approximate: false,
+                vid_pid: None,
+                battery_note: None,
+            },
+        ];
+        filter_hidden_devices(&mut list, &hidden);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "hidpp:keep:s01");
     }
 
     #[test]
