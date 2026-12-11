@@ -628,6 +628,14 @@ export interface PathEntry {
 
 export interface AppearanceTweaks {
   classicContextMenu: boolean;
+  classicContextMenuPartial?: boolean;
+  win1126h2MenuEngine?: boolean;
+  classicTerminalMenu?: boolean;
+  windowsTerminalInstalled?: boolean;
+  modernMenuDemoteTopBar?: boolean;
+  modernMenuMoveProperties?: boolean;
+  modernMenuShowMore?: boolean;
+  modernMenuShowSendto?: boolean;
   showFileExtensions: boolean;
   showHiddenFiles: boolean;
   appLightTheme: boolean;

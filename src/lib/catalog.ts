@@ -246,11 +246,11 @@ export const MODULES: ModuleMeta[] = [
     shortDesc: 'SFC/DISM 一键修复、Win11 外观与游戏微调、右键菜单、环境变量与 WSL2',
     phase: 'Phase 3',
     ready: true,
-    keywords: ['修复', 'sfc', 'dism', 'winsxs', '图标缓存', '白纸', '更新重置', 'hags', 'mpo', '游戏模式', 'vbs', '环境变量', 'env', 'path', '右键', '菜单', 'sendto', 'winx', '扩展名', '主题', '存储', '清理', '虚拟内存', 'wsl', 'wslconfig', '系统工具'],
+    keywords: ['修复', 'sfc', 'dism', 'winsxs', '图标缓存', '白纸', '更新重置', 'hags', 'mpo', '游戏模式', 'vbs', '环境变量', 'env', 'path', '右键', '菜单', '经典右键', '26h2', '终端', '在终端中打开', 'sendto', 'winx', '扩展名', '主题', '存储', '清理', '虚拟内存', 'wsl', 'wslconfig', '系统工具'],
     scatteredEntries: ['sysdm.cpl 环境变量', '资源管理器选项', '注册表外观项', '%USERPROFILE%\\.wslconfig', '设置 → 存储'],
     plannedFeatures: [
       { title: '环境变量 PATH 可视化编辑', detail: '按行拆分、去重、无效路径标红，改前自动生成回滚快照', risk: 'elevated' },
-      { title: 'Win11 常用外观偏好', detail: '经典右键菜单、文件扩展名、隐藏文件、任务栏与深浅色定时切换', risk: 'safe' },
+      { title: 'Win11 常用外观偏好', detail: '经典右键菜单（兼容 Win11 26H2 双引擎）、右键在终端中打开、文件扩展名、隐藏文件、任务栏与深浅色切换', risk: 'safe' },
       { title: '存储与缓存清理', detail: '页面文件/休眠文件体积查看，%TEMP% / 更新缓存 / 回收站一键清理', risk: 'elevated' },
       { title: 'WSL2 快捷控制面板', detail: '查看运行中发行版、一键 wsl --shutdown 释放内存、可视化编辑 .wslconfig', risk: 'safe' },
     ],

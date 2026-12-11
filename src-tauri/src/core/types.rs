@@ -1184,6 +1184,22 @@ pub struct PathEntry {
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceTweaks {
     pub classic_context_menu: bool,
+    #[serde(default)]
+    pub classic_context_menu_partial: bool,
+    #[serde(default)]
+    pub win11_26h2_menu_engine: bool,
+    #[serde(default)]
+    pub classic_terminal_menu: bool,
+    #[serde(default)]
+    pub windows_terminal_installed: bool,
+    #[serde(default)]
+    pub modern_menu_demote_top_bar: bool,
+    #[serde(default)]
+    pub modern_menu_move_properties: bool,
+    #[serde(default)]
+    pub modern_menu_show_more: bool,
+    #[serde(default)]
+    pub modern_menu_show_sendto: bool,
     pub show_file_extensions: bool,
     pub show_hidden_files: bool,
     pub app_light_theme: bool,

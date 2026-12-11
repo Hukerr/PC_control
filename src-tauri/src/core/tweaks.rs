@@ -17,6 +17,21 @@ const CLASSIC_MENU_CLSID: &str =
     r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
 const CLASSIC_MENU_INPROC: &str =
     r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32";
+/// Windows 11 26H2 (Build 26300+, Feature 60813048) introduced a second COM CLSID in
+/// `Windows.UI.FileExplorer.dll` for the redesigned customizable context menu. Both CLSIDs must
+/// be overridden with an empty `InprocServer32` default value so Explorer falls back cleanly to
+/// the classic Win10 right-click menu on 21H2 through 26H2+.
+const CLASSIC_MENU_26H2_CLSID: &str =
+    r"Software\Classes\CLSID\{51668040-5e31-4023-bbe3-149163bd80f1}";
+const CLASSIC_MENU_26H2_INPROC: &str =
+    r"Software\Classes\CLSID\{51668040-5e31-4023-bbe3-149163bd80f1}\InprocServer32";
+const CONTEXT_MENU_PREFS_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\ContextMenu\Preferences";
+const CLASSIC_TERMINAL_VERB_KEYS: &[&str] = &[
+    r"Software\Classes\Directory\Background\shell\WinDeckOpenTerminal",
+    r"Software\Classes\Directory\shell\WinDeckOpenTerminal",
+    r"Software\Classes\Drive\shell\WinDeckOpenTerminal",
+];
 const EXPLORER_ADV_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const TASKBAR_DEV_KEY: &str =
@@ -99,11 +114,259 @@ pub fn set_system_path_direct(value: &str) -> AppResult<Value> {
     }
 }
 
+/// Pure helper evaluating classic context-menu effective state across Win11 21H2–26H2.
+/// Returns `(fully_enabled, partial_only_legacy)`.
+pub(crate) fn evaluate_classic_menu_state(
+    has_26h2_engine: bool,
+    legacy_overridden: bool,
+    modern_26h2_overridden: bool,
+) -> (bool, bool) {
+    if has_26h2_engine {
+        let full = legacy_overridden && modern_26h2_overridden;
+        let partial = legacy_overridden ^ modern_26h2_overridden;
+        (full, partial)
+    } else {
+        (legacy_overridden, false)
+    }
+}
+
+/// Builds the command line for opening Windows Terminal in a folder or drive root.
+/// Using `"%V."` prevents a trailing backslash (e.g. `C:\`) from escaping the closing quote.
+pub(crate) fn build_classic_terminal_command() -> String {
+    r#""%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe" -d "%V.""#.to_string()
+}
+
+#[cfg(windows)]
+fn is_windows_terminal_installed() -> bool {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let wt = Path::new(&local)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if wt.exists() {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn resolve_windows_terminal_icon() -> String {
+    use crate::core::win_util::reg;
+    const PKG_REPO: &str =
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    // Works both standard-user and elevated without requiring WindowsApps folder listing permissions.
+    for pkg in reg::enum_subkeys(RegHive::Hkcu, PKG_REPO, false) {
+        if pkg.starts_with("Microsoft.WindowsTerminal_") {
+            let sub = format!(r"{PKG_REPO}\{pkg}");
+            if let Some((root, _)) = reg::read_string(RegHive::Hkcu, &sub, "PackageRootFolder", false) {
+                let exe = Path::new(&root).join("WindowsTerminal.exe");
+                if exe.exists() {
+                    return exe.display().to_string();
+                }
+            }
+        }
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        let apps = Path::new(&pf).join("WindowsApps");
+        if let Ok(rd) = std::fs::read_dir(&apps) {
+            let mut candidates: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.starts_with("Microsoft.WindowsTerminal_"))
+                })
+                .collect();
+            candidates.sort();
+            if let Some(exe) = candidates
+                .into_iter()
+                .rev()
+                .map(|d| d.join("WindowsTerminal.exe"))
+                .find(|p| p.exists())
+            {
+                return exe.display().to_string();
+            }
+        }
+    }
+    r"%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe".to_string()
+}
+
+#[cfg(windows)]
+fn has_empty_inproc_override(inproc_subkey: &str) -> bool {
+    use crate::core::win_util::reg;
+    reg::read_string(RegHive::Hkcu, inproc_subkey, "", false)
+        .is_some_and(|(val, _)| val.trim().is_empty())
+}
+
+#[cfg(windows)]
+fn read_context_menu_pref(rel_subkey: &str, fallback_default: bool) -> bool {
+    use crate::core::win_util::reg;
+    let subkey = format!(r"{CONTEXT_MENU_PREFS_KEY}\{rel_subkey}");
+    if let Some(v) = reg::read_dword(RegHive::Hkcu, &subkey, "Enabled", false) {
+        return v != 0;
+    }
+    if let Some(v) = reg::read_dword(RegHive::Hklm, &subkey, "DefaultEnabled", false) {
+        return v != 0;
+    }
+    fallback_default
+}
+
+#[cfg(windows)]
+fn write_context_menu_pref(rel_subkey: &str, enabled: bool) -> AppResult<()> {
+    use crate::core::win_util::reg;
+    let subkey = format!(r"{CONTEXT_MENU_PREFS_KEY}\{rel_subkey}");
+    reg::write_dword(
+        RegHive::Hkcu,
+        &subkey,
+        "Enabled",
+        if enabled { 1 } else { 0 },
+        false,
+    )?;
+    broadcast_setting_change("ShellState");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn sync_explorer_shell_state(show_extensions: Option<bool>, show_hidden: Option<bool>) {
+    use windows::Win32::UI::Shell::{
+        SHChangeNotify, SHGetSetSettings, SHELLSTATEA, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+        SSF_MASK, SSF_SHOWALLOBJECTS, SSF_SHOWEXTENSIONS,
+    };
+    let mut mask = SSF_MASK(0);
+    if show_hidden.is_some() {
+        mask.0 |= SSF_SHOWALLOBJECTS.0;
+    }
+    if show_extensions.is_some() {
+        mask.0 |= SSF_SHOWEXTENSIONS.0;
+    }
+    if mask.0 != 0 {
+        let mut state = SHELLSTATEA::default();
+        unsafe {
+            SHGetSetSettings(Some(&mut state), mask, false);
+            if let Some(sh) = show_hidden {
+                if sh {
+                    state._bitfield1 |= 1 << 0;
+                } else {
+                    state._bitfield1 &= !(1 << 0);
+                }
+            }
+            if let Some(ext) = show_extensions {
+                if ext {
+                    state._bitfield1 |= 1 << 1;
+                } else {
+                    state._bitfield1 &= !(1 << 1);
+                }
+            }
+            SHGetSetSettings(Some(&mut state), mask, true);
+        }
+    }
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+    broadcast_setting_change("ShellState");
+}
+
+#[cfg(windows)]
+fn write_classic_terminal_menu(enabled: bool) -> AppResult<()> {
+    use crate::core::win_util::reg;
+    if enabled {
+        if !is_windows_terminal_installed() {
+            return Err(AppError::System(
+                "未在本机检测到 Windows 终端 (wt.exe)，请先从 Microsoft Store 安装 Windows Terminal"
+                    .into(),
+            ));
+        }
+        let icon = resolve_windows_terminal_icon();
+        let cmd = build_classic_terminal_command();
+        for &base in CLASSIC_TERMINAL_VERB_KEYS {
+            reg::write_string(RegHive::Hkcu, base, "", "在终端中打开", false, false)?;
+            reg::write_string(RegHive::Hkcu, base, "Icon", &icon, true, false)?;
+            let cmd_key = format!(r"{base}\command");
+            reg::write_string(RegHive::Hkcu, &cmd_key, "", &cmd, true, false)?;
+        }
+    } else {
+        for &base in CLASSIC_TERMINAL_VERB_KEYS {
+            let _ = reg::delete_tree(RegHive::Hkcu, base);
+        }
+    }
+    unsafe {
+        use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+    Ok(())
+}
+
+/// Safely restarts `explorer.exe` without ever launching an elevated desktop shell when WinDeck
+/// itself is running as Administrator: waits for Winlogon's `AutoRestartShell` to recreate the
+/// standard Medium-integrity `Shell_TrayWnd` first, and only falls back to spawning `explorer.exe`
+/// if no Explorer process returns within 3 seconds.
+pub fn restart_explorer_safely() -> AppResult<()> {
+    #[cfg(windows)]
+    {
+        use std::collections::HashSet;
+        use std::time::{Duration, Instant};
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+        let old_pids: HashSet<u32> = crate::core::win_util::list_processes_basic(false)
+            .into_iter()
+            .filter(|p| p.name.eq_ignore_ascii_case("explorer.exe"))
+            .map(|p| p.pid)
+            .collect();
+
+        let _ = run_hidden_oem("taskkill.exe", &["/F", "/IM", "explorer.exe"]);
+
+        let tray_cls = crate::core::win_util::to_wide("Shell_TrayWnd");
+        let deadline = Instant::now() + Duration::from_millis(3_000);
+        let mut restarted = false;
+
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(150));
+            let has_new_proc = crate::core::win_util::list_processes_basic(false)
+                .into_iter()
+                .any(|p| p.name.eq_ignore_ascii_case("explorer.exe") && !old_pids.contains(&p.pid));
+            let tray_ready = unsafe { FindWindowW(PCWSTR(tray_cls.as_ptr()), PCWSTR::null()) }
+                .is_ok_and(|h| !h.0.is_null());
+            if has_new_proc && tray_ready {
+                restarted = true;
+                break;
+            }
+        }
+
+        if !restarted {
+            // Only spawn manually when Winlogon AutoRestartShell is disabled.
+            let _ = std::process::Command::new("explorer.exe").spawn();
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(AppError::System("仅支持 Windows".into()))
+    }
+}
+
 pub fn read_appearance_tweaks() -> AppearanceTweaks {
     #[cfg(windows)]
     {
         use crate::core::win_util::reg;
-        let classic = reg::key_exists(RegHive::Hkcu, CLASSIC_MENU_INPROC, false);
+        let has_26h2_engine = reg::key_exists(RegHive::Hklm, CLASSIC_MENU_26H2_CLSID, false);
+        let legacy_classic = has_empty_inproc_override(CLASSIC_MENU_INPROC);
+        let modern_26h2_classic = has_empty_inproc_override(CLASSIC_MENU_26H2_INPROC);
+        let (classic, classic_partial) =
+            evaluate_classic_menu_state(has_26h2_engine, legacy_classic, modern_26h2_classic);
+        let classic_terminal_menu = CLASSIC_TERMINAL_VERB_KEYS
+            .iter()
+            .take(2)
+            .all(|k| reg::key_exists(RegHive::Hkcu, k, false));
+        let windows_terminal_installed = is_windows_terminal_installed();
+        let modern_menu_demote_top_bar = read_context_menu_pref("DemoteTopBar", false);
+        let modern_menu_move_properties = read_context_menu_pref("MoveProperties", false);
+        let modern_menu_show_more = read_context_menu_pref("ShowMore", false);
+        let modern_menu_show_sendto = read_context_menu_pref(r"verbs\sendto", false);
+
         let hide_ext = reg::read_dword(RegHive::Hkcu, EXPLORER_ADV_KEY, "HideFileExt", false).unwrap_or(1);
         let hidden = reg::read_dword(RegHive::Hkcu, EXPLORER_ADV_KEY, "Hidden", false).unwrap_or(2);
         let app_light = reg::read_dword(RegHive::Hkcu, PERSONALIZE_KEY, "AppsUseLightTheme", false).unwrap_or(1);
@@ -115,6 +378,14 @@ pub fn read_appearance_tweaks() -> AppearanceTweaks {
         let game_mode = reg::read_dword(RegHive::Hkcu, GAMEBAR_KEY, "AutoGameModeEnabled", false).unwrap_or(1);
         AppearanceTweaks {
             classic_context_menu: classic,
+            classic_context_menu_partial: classic_partial,
+            win11_26h2_menu_engine: has_26h2_engine,
+            classic_terminal_menu,
+            windows_terminal_installed,
+            modern_menu_demote_top_bar,
+            modern_menu_move_properties,
+            modern_menu_show_more,
+            modern_menu_show_sendto,
             show_file_extensions: hide_ext == 0,
             show_hidden_files: hidden == 1,
             app_light_theme: app_light != 0,
@@ -130,6 +401,14 @@ pub fn read_appearance_tweaks() -> AppearanceTweaks {
     {
         AppearanceTweaks {
             classic_context_menu: false,
+            classic_context_menu_partial: false,
+            win11_26h2_menu_engine: false,
+            classic_terminal_menu: false,
+            windows_terminal_installed: false,
+            modern_menu_demote_top_bar: false,
+            modern_menu_move_properties: false,
+            modern_menu_show_more: false,
+            modern_menu_show_sendto: false,
             show_file_extensions: false,
             show_hidden_files: false,
             app_light_theme: true,
@@ -218,10 +497,39 @@ pub fn write_appearance_tweak(key: &str, enabled: bool) -> AppResult<&'static st
             "classicContextMenu" => {
                 if enabled {
                     reg::write_string(RegHive::Hkcu, CLASSIC_MENU_INPROC, "", "", false, false)?;
+                    reg::write_string(
+                        RegHive::Hkcu,
+                        CLASSIC_MENU_26H2_INPROC,
+                        "",
+                        "",
+                        false,
+                        false,
+                    )?;
                 } else {
                     reg::delete_tree(RegHive::Hkcu, CLASSIC_MENU_CLSID)?;
+                    reg::delete_tree(RegHive::Hkcu, CLASSIC_MENU_26H2_CLSID)?;
                 }
-                "Win11 经典完整右键菜单（重启资源管理器后生效）"
+                "Win10 经典完整右键菜单（兼容 Win11 21H2–26H2 双引擎）"
+            }
+            "classicTerminalMenu" => {
+                write_classic_terminal_menu(enabled)?;
+                "右键固定显示「在终端中打开 (Windows Terminal)」"
+            }
+            "modernMenuDemoteTopBar" => {
+                write_context_menu_pref("DemoteTopBar", enabled)?;
+                "Win11 26H2 右键顶部图标栏改为常规文字项"
+            }
+            "modernMenuMoveProperties" => {
+                write_context_menu_pref("MoveProperties", enabled)?;
+                "Win11 26H2 右键「属性」固定在菜单底部"
+            }
+            "modernMenuShowMore" => {
+                write_context_menu_pref("ShowMore", enabled)?;
+                "Win11 26H2 右键保留「显示更多选项」入口"
+            }
+            "modernMenuShowSendTo" => {
+                write_context_menu_pref(r"verbs\sendto", enabled)?;
+                "Win11 26H2 右键一级菜单直接显示「发送到」"
             }
             "showFileExtensions" => {
                 reg::write_dword(
@@ -231,7 +539,7 @@ pub fn write_appearance_tweak(key: &str, enabled: bool) -> AppResult<&'static st
                     if enabled { 0 } else { 1 },
                     false,
                 )?;
-                broadcast_setting_change("ShellState");
+                sync_explorer_shell_state(Some(enabled), None);
                 "显示已知文件扩展名"
             }
             "showHiddenFiles" => {
@@ -242,7 +550,7 @@ pub fn write_appearance_tweak(key: &str, enabled: bool) -> AppResult<&'static st
                     if enabled { 1 } else { 2 },
                     false,
                 )?;
-                broadcast_setting_change("ShellState");
+                sync_explorer_shell_state(None, Some(enabled));
                 "显示隐藏的文件和文件夹"
             }
             "appLightTheme" => {
@@ -304,7 +612,7 @@ pub fn write_appearance_tweak(key: &str, enabled: bool) -> AppResult<&'static st
                     if enabled { 1 } else { 2 },
                     false,
                 )?;
-                broadcast_setting_change("ShellState");
+                sync_explorer_shell_state(None, None);
                 "打开资源管理器默认进入「此电脑」"
             }
             "explorerFullPath" => {
@@ -315,7 +623,7 @@ pub fn write_appearance_tweak(key: &str, enabled: bool) -> AppResult<&'static st
                     if enabled { 1 } else { 0 },
                     false,
                 )?;
-                broadcast_setting_change("ShellState");
+                sync_explorer_shell_state(None, None);
                 "资源管理器标题栏显示完整路径"
             }
             "gameModeEnabled" => {
@@ -823,6 +1131,11 @@ impl ActionHandler for TweaksAppearanceSetAction {
         let cur = read_appearance_tweaks();
         let prev = match key {
             "classicContextMenu" => cur.classic_context_menu,
+            "classicTerminalMenu" => cur.classic_terminal_menu,
+            "modernMenuDemoteTopBar" => cur.modern_menu_demote_top_bar,
+            "modernMenuMoveProperties" => cur.modern_menu_move_properties,
+            "modernMenuShowMore" => cur.modern_menu_show_more,
+            "modernMenuShowSendTo" => cur.modern_menu_show_sendto,
             "showFileExtensions" => cur.show_file_extensions,
             "showHiddenFiles" => cur.show_hidden_files,
             "appLightTheme" => cur.app_light_theme,
@@ -835,13 +1148,14 @@ impl ActionHandler for TweaksAppearanceSetAction {
             "gameModeEnabled" => cur.game_mode_enabled,
             _ => return Err(AppError::InvalidInput(format!("不支持的外观项: {key}"))),
         };
+        let force_repair = key == "classicContextMenu" && enabled && cur.classic_context_menu_partial;
         Ok(ActionPreview {
             action_id: self.spec().id,
             title: self.spec().title,
             summary: format!("{} {key}", if enabled { "开启" } else { "关闭" }),
             risk: RiskLevel::Safe,
             requires_elevation: false,
-            changed: prev != enabled,
+            changed: prev != enabled || force_repair,
             before: json!({ "key": key, "enabled": prev, "appLight": cur.app_light_theme, "sysLight": cur.system_light_theme }),
             after: json!({ "key": key, "enabled": enabled }),
         })
@@ -849,10 +1163,17 @@ impl ActionHandler for TweaksAppearanceSetAction {
     fn apply(&self, input: &Value, _ctx: &ExecutionContext<'_>) -> AppResult<(String, Value, bool)> {
         let key = input["key"].as_str().unwrap_or("");
         let enabled = input["enabled"].as_bool().unwrap_or(false);
+        let restart_explorer = input["restartExplorer"].as_bool().unwrap_or(false);
         let label = write_appearance_tweak(key, enabled)?;
+        let suffix = if restart_explorer {
+            restart_explorer_safely()?;
+            "并已自动刷新桌面"
+        } else {
+            ""
+        };
         Ok((
-            format!("已{}「{label}」", if enabled { "开启" } else { "关闭" }),
-            json!({ "key": key, "enabled": enabled }),
+            format!("已{}「{label}」{suffix}", if enabled { "开启" } else { "关闭" }),
+            json!({ "key": key, "enabled": enabled, "restartedExplorer": restart_explorer }),
             false,
         ))
     }
@@ -967,10 +1288,8 @@ impl ActionHandler for TweaksExplorerRestartAction {
         })
     }
     fn apply(&self, _input: &Value, _ctx: &ExecutionContext<'_>) -> AppResult<(String, Value, bool)> {
-        let _ = run_hidden_oem("taskkill.exe", &["/F", "/IM", "explorer.exe"]);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let _ = std::process::Command::new("explorer.exe").spawn();
-        Ok(("已重启桌面与资源管理器".into(), json!({ "restarted": true }), false))
+        restart_explorer_safely()?;
+        Ok(("已安全重启桌面与资源管理器".into(), json!({ "restarted": true }), false))
     }
 }
 
@@ -1166,8 +1485,7 @@ impl ActionHandler for TweaksWslConfigSaveAction {
         let p = wslconfig_path();
         if snap["existed"].as_bool().unwrap_or(false) {
             let prev = snap["content"].as_str().unwrap_or("");
-            std::fs::write(&p, prev.as_bytes())
-                .map_err(|e| AppError::System(format!("还原 .wslconfig 失败: {e}")))?;
+            crate::core::win_util::atomic_write_str(&p, prev)?;
         } else if p.exists() {
             let _ = std::fs::remove_file(&p);
         }
@@ -1201,5 +1519,24 @@ mod tests {
         let again = parse_wslconfig(&rendered);
         assert_eq!(again.memory, "8GB");
         assert_eq!(again.auto_memory_reclaim, "gradual");
+    }
+
+    #[test]
+    fn classic_menu_state_detects_win11_26h2_partial_override() {
+        // Legacy Win11 (21H2–25H2): single CLSID suffices
+        assert_eq!(evaluate_classic_menu_state(false, true, false), (true, false));
+        assert_eq!(evaluate_classic_menu_state(false, false, false), (false, false));
+        // Win11 26H2 (Build 26300+): requires BOTH 86ca1aa0 and 51668040
+        assert_eq!(evaluate_classic_menu_state(true, true, false), (false, true));
+        assert_eq!(evaluate_classic_menu_state(true, false, true), (false, true));
+        assert_eq!(evaluate_classic_menu_state(true, true, true), (true, false));
+        assert_eq!(evaluate_classic_menu_state(true, false, false), (false, false));
+    }
+
+    #[test]
+    fn classic_terminal_command_guards_drive_root_backslash() {
+        let cmd = build_classic_terminal_command();
+        assert!(cmd.contains("wt.exe"));
+        assert!(cmd.contains(r#"-d "%V.""#));
     }
 }

@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/TAURI%20v2-RUST%201.93-d97706?style=flat-square&labelColor=0f1624" alt="Tauri v2 + Rust" />
   <img src="https://img.shields.io/badge/UI-SVELTE%205%20%C2%B7%20TS-6d5dfc?style=flat-square&labelColor=0f1624" alt="Svelte 5 + TypeScript" />
   <img src="https://img.shields.io/badge/TRAY-~0.95%20MB%20WS-0ea5e9?style=flat-square&labelColor=0f1624" alt="Tray ~0.95 MB" />
-  <img src="https://img.shields.io/badge/TESTS-119%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="119 Unit Tests Passed" />
+  <img src="https://img.shields.io/badge/TESTS-121%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="121 Unit Tests Passed" />
   <a href="https://github.com/Hukerr/windeck/releases"><img src="https://img.shields.io/github/downloads/Hukerr/windeck/total?style=flat-square&label=DOWNLOADS&color=475569&labelColor=0f1624" alt="Total Downloads" /></a>
 </p>
 
@@ -138,7 +138,7 @@
 | | **软件、驱动与组件** | `K` | WinGet 批量升级 / 搜索安装 / JSON 装机迁移、**Win11 预装 UWP 分级精简**、DriverStore 旧驱动清理与一键备份、运行库检测 |
 | **进阶调优** | **硬件、磁盘与清理** | `L` | **CPU 防卡顿守护 & 卡顿真凶诊断**、**Cargo 并发核数**、**连续内存守护**、免管理员 NVMe SMART IOCTL & TRIM、大文件分析、缓存清理 |
 | | **实用工具箱** | `M` | 文件占用解锁（File Locksmith）、窗口置顶/透明/无边框/穿透、**鼠标锁定抓凶与解锁 (`ClipCursor` + 全局热键)**、**屏幕取色器 / 系统字体预览 / 剪贴板急救**、外部绿色工具收录 |
-| | **系统偏好与修复** | `H` | **DISM / SFC / WinSxS 一键修复**、图标缓存与更新重置、全量环境变量 & PATH 去重、右键菜单软禁用、HAGS/MPO/WSL2 `.wslconfig` |
+| | **系统偏好与修复** | `H` | **Win10 经典右键菜单（兼容 Win11 21H2–26H2 双引擎）与 26H2 原生菜单微调**、右键固定「在终端中打开」、**DISM / SFC / WinSxS 一键修复**、环境变量 & PATH 去重、HAGS/MPO/WSL2 `.wslconfig` |
 | | **安全与更新策略** | `G` | UAC 等级、暂停更新与防重启、**Defender 编译白名单（一键发现开发目录）**、AI / Copilot / Recall / 广告去噪、流氓证书拦截 |
 | **安全底座** | **审计、回滚与蓝屏** | `J` | SQLite WAL 全量操作审计与**一键回滚**、系统还原点创建、**BSOD Minidump 与事件日志中文停机码解读** |
 | | **软件设置** | `⚙` | Liquid Glass 主题与透底材质、关窗销毁 WebView2 策略、UAC 短时授权窗（60–1800s）、低频无打扰更新与后台预下载、配置备份导入 |
@@ -176,12 +176,12 @@
 
 ## 下载与快速上手
 
-前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.15`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
+前往 [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest) 获取最新构建（**`v0.1.16`**，需 **Windows 11 x64**，复用系统内置 WebView2）：
 
-| 分发包 | 说明 | 体积 (`v0.1.15`) | 推荐人群 |
+| 分发包 | 说明 | 体积 (`v0.1.16`) | 推荐人群 |
 | --- | --- | ---: | --- |
-| **`WinDeck-0.1.15-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `3.10 MB` | 首次安装 / 常规桌面用户 |
-| **`WinDeck-0.1.15-x64-portable.exe`** | 单文件便携版（支持后台预下载与 SHA-256 校验自更新） | `9.08 MB` | 便携绿软 / 固定任务栏用户 |
+| **`WinDeck-0.1.16-x64-setup.exe`** | 标准 NSIS 安装包（含卸载项与快捷方式） | `3.10 MB` | 首次安装 / 常规桌面用户 |
+| **`WinDeck-0.1.16-x64-portable.exe`** | 单文件便携版（支持后台预下载与 SHA-256 校验自更新） | `9.09 MB` | 便携绿软 / 固定任务栏用户 |
 | **`SHA256SUMS.txt`** | 上述构建产物的 SHA-256 校验清单 | `193 B` | 完整性校验 |
 
 ### 命令行快捷启动与深链
@@ -215,7 +215,7 @@ pnpm install
 # 2. 启动热重载桌面开发模式
 pnpm tauri dev
 
-# 3. 质量门禁（类型检查 + 前端构建 + 119 项 Rust 单元测试）
+# 3. 质量门禁（类型检查 + 前端构建 + 121 项 Rust 单元测试）
 pnpm check
 pnpm build
 cargo test --manifest-path src-tauri/Cargo.toml

@@ -1,6 +1,6 @@
 [package]
 name = "windeck"
-version = "0.1.15"
+version = "0.1.16"
 description = "Lightweight unified Windows 11 system control center"
 authors = ["Local Owner"]
 edition = "2021"

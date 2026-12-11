@@ -58,28 +58,35 @@
     desc: string;
     badge?: string;
     field: keyof TweaksSnapshot['appearance'];
-    needsExplorer?: boolean;
+    autoRestartExplorer?: boolean;
     expertOnly?: boolean;
   }[] = [
     {
       key: 'classicContextMenu',
       title: '恢复 Win10 经典完整右键菜单',
-      desc: '右键文件时直接显示全部选项，不用每次再多点一次「显示更多选项」。',
-      badge: '热门',
+      desc: '右键文件/空白处直接展开全部选项，兼容 Win11 21H2–26H2 (Build 26300+) 双右键引擎，切换后自动安全刷新桌面立刻生效。',
+      badge: '热门 · 兼容 26H2',
       field: 'classicContextMenu',
-      needsExplorer: true,
+      autoRestartExplorer: true,
+    },
+    {
+      key: 'classicTerminalMenu',
+      title: '右键固定显示「在终端中打开 (Windows Terminal)」',
+      desc: '在文件夹、空白处与磁盘右键固定写入 Windows 终端入口，防止 Win11 更新或切回经典菜单后找不到终端（纯当前用户写入，随时可关闭）。',
+      badge: '实用',
+      field: 'classicTerminalMenu',
     },
     {
       key: 'showFileExtensions',
       title: '显示文件后缀名（如 .exe / .jpg）',
-      desc: '一眼看清文件真实格式，既方便改后缀也能防止点到伪装成文档的病毒程序。',
+      desc: '一眼看清文件真实格式，既方便改后缀也能防止点到伪装成文档的病毒程序，切换后立即同步刷新已打开窗口。',
       badge: '推荐',
       field: 'showFileExtensions',
     },
     {
       key: 'showHiddenFiles',
       title: '显示隐藏的文件和文件夹',
-      desc: '方便查找 AppData、.git 等系统默认隐藏的配置目录。',
+      desc: '方便查找 AppData、.git 等系统默认隐藏的配置目录，切换后立即同步刷新已打开窗口。',
       field: 'showHiddenFiles',
     },
     {
@@ -130,11 +137,43 @@
     },
   ];
 
-  async function refresh() {
+  const modern26h2MenuItems: {
+    key: string;
+    title: string;
+    desc: string;
+    field: keyof TweaksSnapshot['appearance'];
+  }[] = [
+    {
+      key: 'modernMenuDemoteTopBar',
+      title: '顶部剪切/复制/删除图标栏改为常规文字列表',
+      desc: '取消 Win11 顶部那排容易点错的小图标栏，让复制、粘贴、重命名、删除回到熟悉的文字行。',
+      field: 'modernMenuDemoteTopBar',
+    },
+    {
+      key: 'modernMenuMoveProperties',
+      title: '将「属性」固定在菜单最底部',
+      desc: '还原经典的底部「属性」位置，右键完顺手直达底部不用四处找。',
+      field: 'modernMenuMoveProperties',
+    },
+    {
+      key: 'modernMenuShowMore',
+      title: '保留「显示更多选项」入口',
+      desc: '在新版菜单底部始终保留传统扩展二级菜单入口，方便调出旧软件插件。',
+      field: 'modernMenuShowMore',
+    },
+    {
+      key: 'modernMenuShowSendTo',
+      title: '一级菜单直接显示「发送到 (SendTo)」',
+      desc: '无需展开更多选项，直接在一级右键菜单里使用「发送到桌面快捷方式」等目标。',
+      field: 'modernMenuShowSendto',
+    },
+  ];
+
+  async function refresh(force = false) {
     if (!appStore.inTauri) return;
     loading = true;
     try {
-      const snap = await api.getTweaksSnapshot();
+      const snap = await api.getTweaksSnapshot(force);
       twData = snap;
       pathLines = (pathScope === 'user' ? snap.userPath : snap.systemPath).map((e) => e.raw);
       wslDraft = { ...snap.wsl.config };
@@ -154,13 +193,24 @@
     }
   }
 
-  async function toggleAppearance(key: string, enabled: boolean) {
+  async function toggleAppearance(key: string, enabled: boolean, restartExplorer = false) {
+    if (restartExplorer) {
+      appStore.busyLabel = '正在应用右键菜单设置并安全刷新桌面…';
+    }
     try {
-      const res = await api.executeAction('tweaks.appearance.set', { key, enabled });
-      await refresh();
+      const res = await api.executeAction('tweaks.appearance.set', {
+        key,
+        enabled,
+        restartExplorer,
+      });
+      await refresh(true);
       appStore.pushToast('ok', res.message);
     } catch (err) {
       appStore.pushToast('warn', formatApiError(err));
+    } finally {
+      if (restartExplorer) {
+        appStore.busyLabel = null;
+      }
     }
   }
 
@@ -406,19 +456,46 @@
       {/if}
 
       <section class="overflow-hidden rounded-xl border border-border bg-panel">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
-          <div>
+        <div class="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+          <div class="min-w-0 flex-1">
             <h3 class="text-[14px] font-semibold text-ink">资源管理器与任务栏常用开关</h3>
-            <p class="text-[11.5px] text-ink-subtle">改完「经典右键菜单」后，点右侧按钮刷新一下桌面即可立刻生效（不会关闭已打开的软件）。</p>
+            <p class="text-[11.5px] text-ink-subtle">
+              切换「经典完整右键菜单」会自动安全刷新桌面；个别窗口未同步时也可点右侧按钮重载（不会关闭已打开软件）。
+            </p>
           </div>
-          <button type="button" onclick={() => void restartExplorer()} disabled={!!appStore.busyLabel} class="flex items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent/50 cursor-pointer">
+          <button type="button" onclick={() => void restartExplorer()} disabled={!!appStore.busyLabel} class="flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent/50 cursor-pointer">
             <RotateCcw size={13} /><span>刷新桌面 / 资源管理器</span>
           </button>
         </div>
 
+        {#if twData.appearance.classicContextMenuPartial}
+          <div class="flex items-center justify-between gap-3 border-b border-warn/30 bg-warn/10 px-5 py-3 text-[12px]">
+            <div class="flex min-w-0 flex-1 items-start gap-2 text-ink">
+              <AlertTriangle size={15} class="mt-0.5 shrink-0 text-warn" />
+              <div class="min-w-0">
+                <div class="font-semibold text-warn">检测到 Win11 26H2 新版右键引擎，旧版单键配置已失效</div>
+                <div class="mt-0.5 text-ink-muted">
+                  当前仅存在旧版 <code class="font-mono text-[11px]">{'{86ca1aa0-...}'}</code>，缺少 26H2 新增的 <code class="font-mono text-[11px]">{'{51668040-...}'}</code>，因此仍会弹出新版右键菜单。
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!!appStore.busyLabel}
+              onclick={() => void toggleAppearance('classicContextMenu', true, true)}
+              class="shrink-0 rounded-lg border border-warn/50 bg-warn/20 px-3 py-1.5 text-[12px] font-semibold text-warn hover:bg-warn/30 disabled:opacity-50 cursor-pointer transition-colors"
+            >
+              一键补全 26H2 双键并刷新桌面
+            </button>
+          </div>
+        {/if}
+
         <div class="divide-y divide-border">
           {#each appearanceItems.filter((it) => !isSimple || !it.expertOnly) as it (it.key)}
-            {@const checked = twData.appearance[it.field]}
+            {@const checked = Boolean(twData.appearance[it.field])}
+            {@const disabledSwitch =
+              !!appStore.busyLabel ||
+              (it.key === 'classicTerminalMenu' && !checked && twData.appearance.windowsTerminalInstalled === false)}
             <div class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-panel-alt/60">
               <div class="space-y-0.5">
                 <div class="flex flex-wrap items-center gap-1.5">
@@ -426,19 +503,26 @@
                   {#if it.badge}
                     <span class="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent">{it.badge}</span>
                   {/if}
-                  {#if it.needsExplorer}
-                    <span class="rounded bg-surface px-1.5 py-0.5 text-[10px] text-ink-subtle ring-1 ring-border">需刷新桌面</span>
+                  {#if it.autoRestartExplorer}
+                    <span class="rounded bg-surface px-1.5 py-0.5 text-[10px] text-ink-subtle ring-1 ring-border">切换时自动刷新桌面</span>
+                  {/if}
+                  {#if it.key === 'classicContextMenu' && twData.appearance.win1126h2MenuEngine && checked}
+                    <span class="rounded-full bg-ok/15 px-2 py-0.5 text-[10px] font-medium text-ok">26H2 双引擎已接管</span>
                   {/if}
                 </div>
                 <p class="text-[12px] text-ink-muted">{it.desc}</p>
+                {#if it.key === 'classicTerminalMenu' && twData.appearance.windowsTerminalInstalled === false}
+                  <p class="text-[11px] text-warn">未在本机检测到 Windows 终端 (wt.exe)，请先在 Microsoft Store 安装 Windows Terminal。</p>
+                {/if}
               </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={checked}
                 aria-label={it.title}
-                onclick={() => void toggleAppearance(it.key, !checked)}
-                class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer {checked ? 'bg-accent' : 'bg-border-strong'}"
+                disabled={disabledSwitch}
+                onclick={() => void toggleAppearance(it.key, !checked, Boolean(it.autoRestartExplorer))}
+                class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 cursor-pointer {checked ? 'bg-accent' : 'bg-border-strong'}"
               >
                 <span class="inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform {checked ? 'translate-x-5.5' : 'translate-x-0.5'}"></span>
               </button>
@@ -446,6 +530,46 @@
           {/each}
         </div>
       </section>
+
+      {#if twData.appearance.win1126h2MenuEngine && (!twData.appearance.classicContextMenu || !isSimple)}
+        <section class="overflow-hidden rounded-xl border border-border bg-panel">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
+            <div>
+              <div class="flex items-center gap-2">
+                <h3 class="text-[14px] font-semibold text-ink">Win11 26H2 原生右键菜单微调</h3>
+                <span class="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent">
+                  {twData.appearance.classicContextMenu ? '关闭经典菜单后生效' : '当前生效中'}
+                </span>
+              </div>
+              <p class="text-[11.5px] text-ink-subtle">
+                如果你选择保留 Win11 26H2 现代圆角右键菜单，可直接在这里微调最让人不习惯的几处布局（修改后刷新桌面即可生效）。
+              </p>
+            </div>
+          </div>
+          <div class="divide-y divide-border">
+            {#each modern26h2MenuItems as item (item.key)}
+              {@const checked = Boolean(twData.appearance[item.field])}
+              <div class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-panel-alt/60">
+                <div class="space-y-0.5">
+                  <div class="text-[13.5px] font-semibold text-ink">{item.title}</div>
+                  <p class="text-[12px] text-ink-muted">{item.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={checked}
+                  aria-label={item.title}
+                  disabled={!!appStore.busyLabel}
+                  onclick={() => void toggleAppearance(item.key, !checked)}
+                  class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 cursor-pointer {checked ? 'bg-accent' : 'bg-border-strong'}"
+                >
+                  <span class="inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform {checked ? 'translate-x-5.5' : 'translate-x-0.5'}"></span>
+                </button>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
 
       <!-- Graphics / Gaming Hardware Tweaks (Elevated, rollbackable) -->
       <section class="overflow-hidden rounded-xl border border-border bg-panel">
