@@ -19,6 +19,7 @@ use crate::core::error::{AppError, AppResult};
 use crate::core::float_ball::{FloatBallEvent, FloatBallManager};
 use crate::core::ip_guard::IpGuard;
 use crate::core::mem_guard::MemoryGuard;
+use crate::core::proxy_traffic::ProxyTrafficGuard;
 use crate::core::store::Store;
 use crate::core::system_info;
 use crate::core::types::{
@@ -28,7 +29,8 @@ use crate::core::types::{
     CursorSnapshot, CursorUnlockResult, CursorWindowMatch, DashboardExtra, DefenderInfo,
     DisplayAudioSnapshot, ElevatedCommand, ElevationStatus, FloatBallConfig, FloatBallStatus,
     IpGuardConfig, IpGuardStatus, MemoryGuardConfig, MemoryGuardStatus, NativeToolId,
-    NetworkSnapshot, PingProbeResult, PowerStateSnapshot, RecommendedDefenderExclusion,
+    NetworkSnapshot, PingProbeResult, PowerStateSnapshot, ProxyControllerTestResult,
+    ProxyTrafficConfig, ProxyTrafficReport, ProxyTrafficStatus, RecommendedDefenderExclusion,
     ScheduleStateSnapshot, SecuritySnapshot, ServicesSnapshot, StartupInventory,
     StutterDiagnosisSnapshot, SystemFontEntry, SystemOverview, TracerouteResult, TweaksSnapshot,
 };
@@ -44,6 +46,7 @@ pub struct AppState {
     pub cursor_guard: Arc<CursorGuard>,
     pub bt_guard: Arc<BluetoothGuard>,
     pub ip_guard: Arc<IpGuard>,
+    pub proxy_traffic: Arc<ProxyTrafficGuard>,
     pub float_ball: Arc<FloatBallManager>,
     pub health_runner: Arc<crate::core::specs::HealthCheckRunner>,
     pub quitting: AtomicBool,
@@ -1313,6 +1316,70 @@ fn clipboard_quick_action(mode: String) -> AppResult<ClipboardActionResult> {
 }
 
 #[tauri::command]
+async fn get_proxy_traffic_status(
+    state: State<'_, AppState>,
+) -> AppResult<ProxyTrafficStatus> {
+    let pt = state.proxy_traffic.clone();
+    tauri::async_runtime::spawn_blocking(move || pt.status())
+        .await
+        .map_err(|e| AppError::System(format!("读取梯子流量监控状态失败: {e}")))
+}
+
+#[tauri::command]
+async fn save_proxy_traffic_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: ProxyTrafficConfig,
+) -> AppResult<ProxyTrafficStatus> {
+    let pt = state.proxy_traffic.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || pt.save_config(config))
+        .await
+        .map_err(|e| AppError::System(format!("保存梯子流量监控配置失败: {e}")))??;
+    if let Some(handles) = app.state::<AppState>().tray.lock().as_ref() {
+        handles.sync_proxy_traffic(status.config.enabled);
+    }
+    if app.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+        let _ = app.emit("windeck://proxy-traffic-config", &status.config);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn get_proxy_traffic_report(
+    state: State<'_, AppState>,
+    range: Option<String>,
+) -> AppResult<ProxyTrafficReport> {
+    let pt = state.proxy_traffic.clone();
+    let r = range.unwrap_or_else(|| "today".into());
+    tauri::async_runtime::spawn_blocking(move || pt.query_report(&r))
+        .await
+        .map_err(|e| AppError::System(format!("查询梯子流量统计记录失败: {e}")))?
+}
+
+#[tauri::command]
+async fn test_proxy_controller(
+    url: String,
+    secret: Option<String>,
+) -> AppResult<ProxyControllerTestResult> {
+    let sec = secret.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::proxy_traffic::test_proxy_controller(&url, &sec)
+    })
+    .await
+    .map_err(|e| AppError::System(format!("测试本地控制器连接异常: {e}")))?
+}
+
+#[tauri::command]
+async fn clear_proxy_traffic_history(
+    state: State<'_, AppState>,
+) -> AppResult<ProxyTrafficStatus> {
+    let pt = state.proxy_traffic.clone();
+    tauri::async_runtime::spawn_blocking(move || pt.clear_history())
+        .await
+        .map_err(|e| AppError::System(format!("清空梯子流量历史记录失败: {e}")))?
+}
+
+#[tauri::command]
 fn restart_as_admin(app: AppHandle, open_route: Option<String>) -> AppResult<String> {
     if system_info::is_current_process_elevated() {
         return Ok("当前已处于管理员权限运行".into());
@@ -1430,6 +1497,7 @@ pub fn run() {
     let cursor_guard = CursorGuard::new(store.clone());
     let bt_guard = BluetoothGuard::new(store.clone());
     let ip_guard = IpGuard::new(store.clone());
+    let proxy_traffic = ProxyTrafficGuard::new(store.clone());
     let float_ball = FloatBallManager::new(store, initial_theme, ip_guard.snapshot_only());
     let health_runner = Arc::new(crate::core::specs::HealthCheckRunner::new());
 
@@ -1441,6 +1509,7 @@ pub fn run() {
         cursor_guard,
         bt_guard,
         ip_guard,
+        proxy_traffic,
         float_ball,
         health_runner,
         quitting: AtomicBool::new(false),
@@ -1546,6 +1615,14 @@ pub fn run() {
                 .set_tick_callback(Arc::new(move |tick| {
                     if h_bt.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
                         let _ = h_bt.emit("windeck://bt-tick", tick);
+                    }
+                }));
+            let h_pt = app.handle().clone();
+            app.state::<AppState>()
+                .proxy_traffic
+                .set_tick_callback(Arc::new(move |tick, _quota_alert| {
+                    if h_pt.get_webview_window(tray::MAIN_WINDOW_LABEL).is_some() {
+                        let _ = h_pt.emit("windeck://proxy-traffic-tick", tick);
                     }
                 }));
             let h_upd = app.handle().clone();
@@ -1691,6 +1768,11 @@ pub fn run() {
             sample_cursor_color,
             list_system_fonts,
             clipboard_quick_action,
+            get_proxy_traffic_status,
+            save_proxy_traffic_config,
+            get_proxy_traffic_report,
+            test_proxy_controller,
+            clear_proxy_traffic_history,
             restart_as_admin,
             minimize_to_tray_only,
             quit_app,

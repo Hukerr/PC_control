@@ -2,6 +2,7 @@
   import {
     ArrowDown,
     ArrowUp,
+    BarChart3,
     BatteryFull,
     Box,
     Check,
@@ -607,6 +608,8 @@
                   >
                     {#if item.kind === 'peripheral_battery'}
                       <BatteryFull size={15} />
+                    {:else if item.kind === 'proxy_traffic'}
+                      <BarChart3 size={15} />
                     {:else if item.kind === 'cursor_guard'}
                       <Crosshair size={15} />
                     {:else if item.kind === 'all_disks'}

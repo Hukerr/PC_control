@@ -34,7 +34,7 @@
     <div class="flex min-w-0 items-baseline gap-1.5 pointer-events-none">
       <span class="truncate text-[13.5px] font-semibold tracking-tight text-ink">WinDeck</span>
       <span class="font-mono text-[11px] text-ink-subtle">
-        v{appStore.overview?.appVersion ?? '0.1.16'}
+        v{appStore.overview?.appVersion ?? '0.1.17'}
       </span>
     </div>
   </div>

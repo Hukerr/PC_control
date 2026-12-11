@@ -59,6 +59,14 @@ export const LIVE_WIDGET_CATALOG: LiveWidgetMeta[] = [
     defaultAccent: 'green',
   },
   {
+    kind: 'proxy_traffic',
+    label: '梯子流量统计',
+    desc: '实时查看今日/本月走梯子消耗流量、当前速率与 Top 3 消耗软件排行，支持一键启停监控',
+    defaultSize: 'md',
+    badge: '实时统计',
+    defaultAccent: 'teal',
+  },
+  {
     kind: 'cursor_guard',
     label: '鼠标锁定守护',
     desc: '实时显示 ClipCursor 监控开关、拦截统计与「一键解除锁定」急救按钮',

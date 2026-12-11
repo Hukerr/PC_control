@@ -71,6 +71,7 @@ pub struct TrayHandles {
     cpu_guard: CheckMenuItem<Wry>,
     cursor_guard: CheckMenuItem<Wry>,
     ip_monitor: CheckMenuItem<Wry>,
+    proxy_traffic: CheckMenuItem<Wry>,
     float_ball: CheckMenuItem<Wry>,
     last_tooltip: parking_lot::Mutex<String>,
     last_update_label: parking_lot::Mutex<String>,
@@ -99,6 +100,10 @@ impl TrayHandles {
 
     pub fn sync_ip_monitor(&self, enabled: bool) {
         let _ = self.ip_monitor.set_checked(enabled);
+    }
+
+    pub fn sync_proxy_traffic(&self, enabled: bool) {
+        let _ = self.proxy_traffic.set_checked(enabled);
     }
 
     pub fn sync_float_ball(&self, enabled: bool) {
@@ -227,6 +232,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let open_cpu = MenuItem::with_id(app, "open_cpu", "打开 CPU 防卡顿与诊断", true, None::<&str>)?;
     let open_cursor = MenuItem::with_id(app, "open_cursor", "打开鼠标锁定抓凶与解锁", true, None::<&str>)?;
     let open_ip = MenuItem::with_id(app, "open_ip", "打开 IP 变更监控", true, None::<&str>)?;
+    let open_proxy_traffic =
+        MenuItem::with_id(app, "open_proxy_traffic", "打开梯子流量统计", true, None::<&str>)?;
     let mem_monitor_enabled = app.state::<AppState>().mem_guard.status().config.monitor_enabled;
     let mem_monitor = CheckMenuItem::with_id(
         app,
@@ -284,6 +291,15 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         true,
         None::<&str>,
     )?;
+    let proxy_traffic_enabled = app.state::<AppState>().proxy_traffic.config().enabled;
+    let proxy_traffic = CheckMenuItem::with_id(
+        app,
+        "proxy_traffic_toggle",
+        "后台统计梯子流量",
+        true,
+        proxy_traffic_enabled,
+        None::<&str>,
+    )?;
     let fb_enabled = app.state::<AppState>().float_ball.config_snapshot().enabled;
     let float_ball = CheckMenuItem::with_id(
         app,
@@ -321,6 +337,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
             &open_cpu,
             &open_cursor,
             &open_ip,
+            &open_proxy_traffic,
             &release_item,
             &sep1,
             &mem_monitor,
@@ -330,6 +347,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
             &cursor_unlock_now,
             &ip_monitor,
             &ip_check_now,
+            &proxy_traffic,
             &float_ball,
             &float_ball_reset,
             &sep_mem,
@@ -470,6 +488,28 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
                     let _ = app_clone.state::<AppState>().ip_guard.check_now(true);
                 });
             }
+            "open_proxy_traffic" => {
+                *app.state::<AppState>().pending_open_route.lock() =
+                    Some("network:traffic".to_string());
+                let _ = ensure_main_window(app);
+                let _ = app.emit("windeck://navigate", "network:traffic");
+            }
+            "proxy_traffic_toggle" => {
+                let app_clone = app.clone();
+                std::thread::spawn(move || {
+                    let state = app_clone.state::<AppState>();
+                    let mut cfg = state.proxy_traffic.config();
+                    cfg.enabled = !cfg.enabled;
+                    if let Ok(st) = state.proxy_traffic.save_config(cfg) {
+                        if let Some(handles) = state.tray.lock().as_ref() {
+                            handles.sync_proxy_traffic(st.config.enabled);
+                        }
+                        if app_clone.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
+                            let _ = app_clone.emit("windeck://proxy-traffic-config", &st.config);
+                        }
+                    }
+                });
+            }
             "mem_monitor_toggle" => {
                 let state = app.state::<AppState>();
                 let next = !state.mem_guard.status().config.monitor_enabled;
@@ -542,6 +582,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         cpu_guard,
         cursor_guard,
         ip_monitor,
+        proxy_traffic,
         float_ball,
         last_tooltip: parking_lot::Mutex::new(
             "WinDeck — 系统控制中心（低占用托盘常驻）".to_string(),
@@ -753,6 +794,7 @@ pub fn request_full_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.quitting.store(true, Ordering::SeqCst);
     state.float_ball.stop();
+    state.proxy_traffic.stop();
     state.ip_guard.stop();
     state.bt_guard.stop();
     state.cursor_guard.stop();

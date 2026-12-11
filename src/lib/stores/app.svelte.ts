@@ -29,6 +29,8 @@ import type {
   KeepAwakeMode,
   MemoryGuardTick,
   NativeToolId,
+  ProxyTrafficConfig,
+  ProxyTrafficTick,
   RouteId,
   SystemOverview,
   UiMode,
@@ -99,6 +101,8 @@ class AppStore {
   cursorTick = $state<CursorGuardTick | null>(null);
   btTick = $state<BluetoothGuardTick | null>(null);
   ipTick = $state<IpGuardTick | null>(null);
+  proxyTrafficTick = $state<ProxyTrafficTick | null>(null);
+  proxyTrafficCfg = $state<ProxyTrafficConfig | null>(null);
   nativeBackdropActive = $state(false);
   resolvedTheme = $state<'light' | 'dark'>('dark');
 
@@ -117,12 +121,15 @@ class AppStore {
   private unlistenBtTick: UnlistenFn | null = null;
   private unlistenIpTick: UnlistenFn | null = null;
   private unlistenIpCfg: UnlistenFn | null = null;
+  private unlistenProxyTrafficTick: UnlistenFn | null = null;
+  private unlistenProxyTrafficCfg: UnlistenFn | null = null;
   private unlistenUpdateState: UnlistenFn | null = null;
   private autoUpdateTimer: ReturnType<typeof setTimeout> | null = null;
   private lastMemEventId = '';
   private lastIpEventId = '';
   private lastCursorEventId = '';
   private lastBtEventId = '';
+  private lastProxyQuotaAlert = '';
   private ipNotifyToast = true;
 
   navigate(route: RouteId, tab: string | null = null, labelOverride?: string) {
@@ -675,6 +682,30 @@ class AppStore {
           this.pushToast('warn', newest.summary);
         }
       });
+      if (this.unlistenProxyTrafficTick) {
+        this.unlistenProxyTrafficTick();
+      }
+      this.unlistenProxyTrafficTick = await listen<ProxyTrafficTick>(
+        'windeck://proxy-traffic-tick',
+        (event) => {
+          const tick = event.payload;
+          if (!tick) return;
+          this.proxyTrafficTick = tick;
+          if (tick.quotaAlert && tick.quotaAlert !== this.lastProxyQuotaAlert) {
+            this.lastProxyQuotaAlert = tick.quotaAlert;
+            this.pushToast('warn', tick.quotaAlert);
+          }
+        },
+      );
+      if (this.unlistenProxyTrafficCfg) {
+        this.unlistenProxyTrafficCfg();
+      }
+      this.unlistenProxyTrafficCfg = await listen<ProxyTrafficConfig>(
+        'windeck://proxy-traffic-config',
+        (event) => {
+          if (event.payload) this.proxyTrafficCfg = event.payload;
+        },
+      );
       void api
         .getCpuGuardStatus()
         .then((st) => {
@@ -1091,6 +1122,14 @@ class AppStore {
     if (this.unlistenIpCfg) {
       this.unlistenIpCfg();
       this.unlistenIpCfg = null;
+    }
+    if (this.unlistenProxyTrafficTick) {
+      this.unlistenProxyTrafficTick();
+      this.unlistenProxyTrafficTick = null;
+    }
+    if (this.unlistenProxyTrafficCfg) {
+      this.unlistenProxyTrafficCfg();
+      this.unlistenProxyTrafficCfg = null;
     }
     if (this.unlistenUpdateState) {
       this.unlistenUpdateState();

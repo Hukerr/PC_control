@@ -24,6 +24,7 @@
   import IpMonitorPanel from '../components/panels/IpMonitorPanel.svelte';
   import NetworkExtraPanels from '../components/panels/NetworkExtraPanels.svelte';
   import PingMonitorPanel from '../components/panels/PingMonitorPanel.svelte';
+  import ProxyTrafficPanel from '../components/panels/ProxyTrafficPanel.svelte';
   import { api, formatApiError } from '../lib/api';
   import { appStore } from '../lib/stores/app.svelte';
   import type { HostsGroup, NetAdapterInfo, NetworkSnapshot, PortEntry } from '../lib/types';
@@ -422,10 +423,10 @@
     {#each [
       { id: 'basic', label: isSimple ? '网卡、DNS 与代理' : '网卡 / DNS / 代理', icon: 'wifi' },
       { id: 'ip', label: isSimple ? 'IP 变更监控' : 'IP 实时监控与历史', icon: 'globe' },
+      { id: 'traffic', label: isSimple ? '梯子流量统计' : '梯子流量与软件排行', icon: 'act' },
       { id: 'wifi', label: 'Wi-Fi 密码', icon: 'key' },
       { id: 'diag', label: isSimple ? '宽带 / DNS 测速与修复' : '宽带测速 / DNS / IP / 修复', icon: 'gauge' },
       { id: 'ping', label: isSimple ? 'Ping / 路由抖动' : '连续 Ping / Traceroute', icon: 'route' },
-      { id: 'traffic', label: isSimple ? '实时网速监控' : '实时流量与连接', icon: 'act' },
       { id: 'remote', label: isSimple ? '远程桌面与远程开机' : 'RDP / 防火墙 / WOL', icon: 'shield' },
       { id: 'hosts', label: isSimple ? '网址跳转 (Hosts)' : 'Hosts 分组编辑', icon: 'file' },
       { id: 'ports', label: isSimple ? '查哪个软件占了端口' : `端口占用 (${netData?.ports.length ?? 0})`, icon: 'net' },
@@ -451,6 +452,8 @@
           <span class="rounded-full bg-danger px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none text-white tabular-nums">
             {appStore.ipTick?.snapshot.unreadChanges}
           </span>
+        {:else if tab.id === 'traffic' && appStore.proxyTrafficTick?.running}
+          <span class="inline-block h-1.5 w-1.5 rounded-full bg-ok"></span>
         {/if}
       </button>
     {/each}
@@ -472,7 +475,7 @@
   {:else if activeTab === 'ping'}
     <PingMonitorPanel {isSimple} adapters={netData?.adapters ?? []} />
   {:else if activeTab === 'traffic'}
-    <NetworkExtraPanels mode="traffic" />
+    <ProxyTrafficPanel {isSimple} />
   {:else if !netData}
     <div class="rounded-xl border border-border bg-panel py-14 text-center text-[13px] text-ink-subtle">正在读取本机网络信息…</div>
 

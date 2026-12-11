@@ -63,6 +63,11 @@ import type {
   NtpProbeResult,
   PingProbeResult,
   PowerStateSnapshot,
+  ProxyControllerTestResult,
+  ProxyTrafficConfig,
+  ProxyTrafficRange,
+  ProxyTrafficReport,
+  ProxyTrafficStatus,
   PublicIpInfo,
   RecommendedDefenderExclusion,
   ScheduleStateSnapshot,
@@ -466,6 +471,14 @@ export const api = {
     ),
   clipboardQuickAction: (mode: 'plain' | 'clear') =>
     invoke<ClipboardActionResult>('clipboard_quick_action', { mode }),
+  getProxyTrafficStatus: () => invoke<ProxyTrafficStatus>('get_proxy_traffic_status'),
+  saveProxyTrafficConfig: (config: ProxyTrafficConfig) =>
+    invoke<ProxyTrafficStatus>('save_proxy_traffic_config', { config }),
+  getProxyTrafficReport: (range: ProxyTrafficRange | string = 'today') =>
+    invoke<ProxyTrafficReport>('get_proxy_traffic_report', { range }),
+  testProxyController: (url: string, secret = '') =>
+    invoke<ProxyControllerTestResult>('test_proxy_controller', { url, secret }),
+  clearProxyTrafficHistory: () => invoke<ProxyTrafficStatus>('clear_proxy_traffic_history'),
   restartAsAdmin: (openRoute?: string | null) =>
     invoke<string>('restart_as_admin', { openRoute: openRoute ?? null }),
   minimizeToTrayOnly: () => {

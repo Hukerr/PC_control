@@ -822,7 +822,7 @@ fn elapsed_since_iso(iso: Option<&str>, now: DateTime<Local>) -> Option<u64> {
 /// Fires a native Windows balloon/toast notification via `Shell_NotifyIconW` (`NIF_INFO`) on a
 /// detached short-lived thread so it works even after the main WebView2 window is destroyed.
 #[cfg(windows)]
-fn send_windows_balloon(title: &str, body: &str, warning: bool, play_sound: bool) {
+pub(crate) fn send_windows_balloon(title: &str, body: &str, warning: bool, play_sound: bool) {
     let title_s = title.to_string();
     let body_s = body.to_string();
     let _ = std::thread::Builder::new()
@@ -902,7 +902,7 @@ fn send_windows_balloon(title: &str, body: &str, warning: bool, play_sound: bool
 }
 
 #[cfg(not(windows))]
-fn send_windows_balloon(_title: &str, _body: &str, _warning: bool, _play_sound: bool) {}
+pub(crate) fn send_windows_balloon(_title: &str, _body: &str, _warning: bool, _play_sound: bool) {}
 
 fn format_notification_body(ev: &IpChangeEvent) -> (String, String, bool) {
     let kind_label = match ev.kind.as_str() {

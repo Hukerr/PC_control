@@ -1,15 +1,42 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::core::error::{AppError, AppResult};
 use crate::core::types::{
-    AppSettings, AuditEntry, DbStats, RiskLevel, SceneProfile, SnapshotRecord,
+    AppSettings, AuditEntry, DbStats, ProxyTrafficAppStat, ProxyTrafficBucket, ProxyTrafficReport,
+    ProxyTrafficSummary, RiskLevel, SceneProfile, SnapshotRecord,
 };
+
+#[derive(Debug, Clone, Default)]
+pub struct ProxyTrafficAppDelta {
+    pub day: String,
+    pub app_key: String,
+    pub app_name: String,
+    pub app_path: String,
+    pub proxy_rx: u64,
+    pub proxy_tx: u64,
+    pub direct_rx: u64,
+    pub direct_tx: u64,
+    pub lan_rx: u64,
+    pub lan_tx: u64,
+    pub last_seen_at: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProxyTrafficHourlyDelta {
+    pub hour_key: String,
+    pub proxy_rx: u64,
+    pub proxy_tx: u64,
+    pub direct_rx: u64,
+    pub direct_tx: u64,
+    pub core_rx: u64,
+    pub core_tx: u64,
+}
 
 const SETTINGS_KEY: &str = "app_settings";
 const SANDBOX_NOTE_KEY: &str = "sandbox_note";
@@ -108,6 +135,33 @@ impl Store {
             CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp DESC);
             CREATE INDEX IF NOT EXISTS idx_audit_module ON audit_logs(module);
             CREATE INDEX IF NOT EXISTS idx_snapshots_created ON snapshots(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS proxy_traffic_daily (
+                day TEXT NOT NULL,
+                app_key TEXT NOT NULL,
+                app_name TEXT NOT NULL,
+                app_path TEXT NOT NULL DEFAULT '',
+                proxy_rx INTEGER NOT NULL DEFAULT 0,
+                proxy_tx INTEGER NOT NULL DEFAULT 0,
+                direct_rx INTEGER NOT NULL DEFAULT 0,
+                direct_tx INTEGER NOT NULL DEFAULT 0,
+                lan_rx INTEGER NOT NULL DEFAULT 0,
+                lan_tx INTEGER NOT NULL DEFAULT 0,
+                last_seen_at TEXT NOT NULL,
+                PRIMARY KEY (day, app_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_proxy_traffic_day ON proxy_traffic_daily(day DESC);
+
+            CREATE TABLE IF NOT EXISTS proxy_traffic_hourly (
+                hour_key TEXT NOT NULL PRIMARY KEY,
+                proxy_rx INTEGER NOT NULL DEFAULT 0,
+                proxy_tx INTEGER NOT NULL DEFAULT 0,
+                direct_rx INTEGER NOT NULL DEFAULT 0,
+                direct_tx INTEGER NOT NULL DEFAULT 0,
+                core_rx INTEGER NOT NULL DEFAULT 0,
+                core_tx INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_proxy_traffic_hour ON proxy_traffic_hourly(hour_key DESC);
 
             INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '1');
             "#,
@@ -478,6 +532,410 @@ impl Store {
         let n = conn.execute("DELETE FROM profiles WHERE id = ?1", params![id])?;
         Ok(n > 0)
     }
+
+    /// Atomically flushes accumulated per-app daily deltas and hourly rollup deltas into SQLite.
+    pub fn record_proxy_traffic_deltas(
+        &self,
+        app_deltas: &[ProxyTrafficAppDelta],
+        hourly_deltas: &[ProxyTrafficHourlyDelta],
+    ) -> AppResult<()> {
+        if app_deltas.is_empty() && hourly_deltas.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut app_stmt = tx.prepare_cached(
+                r#"
+                INSERT INTO proxy_traffic_daily(
+                    day, app_key, app_name, app_path,
+                    proxy_rx, proxy_tx, direct_rx, direct_tx, lan_rx, lan_tx, last_seen_at
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                ON CONFLICT(day, app_key) DO UPDATE SET
+                    app_name = CASE WHEN excluded.app_name != '' THEN excluded.app_name ELSE proxy_traffic_daily.app_name END,
+                    app_path = CASE WHEN excluded.app_path != '' THEN excluded.app_path ELSE proxy_traffic_daily.app_path END,
+                    proxy_rx = proxy_traffic_daily.proxy_rx + excluded.proxy_rx,
+                    proxy_tx = proxy_traffic_daily.proxy_tx + excluded.proxy_tx,
+                    direct_rx = proxy_traffic_daily.direct_rx + excluded.direct_rx,
+                    direct_tx = proxy_traffic_daily.direct_tx + excluded.direct_tx,
+                    lan_rx = proxy_traffic_daily.lan_rx + excluded.lan_rx,
+                    lan_tx = proxy_traffic_daily.lan_tx + excluded.lan_tx,
+                    last_seen_at = excluded.last_seen_at
+                "#,
+            )?;
+            for d in app_deltas {
+                if d.proxy_rx == 0
+                    && d.proxy_tx == 0
+                    && d.direct_rx == 0
+                    && d.direct_tx == 0
+                    && d.lan_rx == 0
+                    && d.lan_tx == 0
+                {
+                    continue;
+                }
+                app_stmt.execute(params![
+                    d.day,
+                    d.app_key,
+                    d.app_name,
+                    d.app_path,
+                    d.proxy_rx as i64,
+                    d.proxy_tx as i64,
+                    d.direct_rx as i64,
+                    d.direct_tx as i64,
+                    d.lan_rx as i64,
+                    d.lan_tx as i64,
+                    d.last_seen_at,
+                ])?;
+            }
+
+            let mut hour_stmt = tx.prepare_cached(
+                r#"
+                INSERT INTO proxy_traffic_hourly(
+                    hour_key, proxy_rx, proxy_tx, direct_rx, direct_tx, core_rx, core_tx
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ON CONFLICT(hour_key) DO UPDATE SET
+                    proxy_rx = proxy_traffic_hourly.proxy_rx + excluded.proxy_rx,
+                    proxy_tx = proxy_traffic_hourly.proxy_tx + excluded.proxy_tx,
+                    direct_rx = proxy_traffic_hourly.direct_rx + excluded.direct_rx,
+                    direct_tx = proxy_traffic_hourly.direct_tx + excluded.direct_tx,
+                    core_rx = proxy_traffic_hourly.core_rx + excluded.core_rx,
+                    core_tx = proxy_traffic_hourly.core_tx + excluded.core_tx
+                "#,
+            )?;
+            for h in hourly_deltas {
+                if h.proxy_rx == 0
+                    && h.proxy_tx == 0
+                    && h.direct_rx == 0
+                    && h.direct_tx == 0
+                    && h.core_rx == 0
+                    && h.core_tx == 0
+                {
+                    continue;
+                }
+                hour_stmt.execute(params![
+                    h.hour_key,
+                    h.proxy_rx as i64,
+                    h.proxy_tx as i64,
+                    h.direct_rx as i64,
+                    h.direct_tx as i64,
+                    h.core_rx as i64,
+                    h.core_tx as i64,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn query_proxy_traffic_summary(
+        &self,
+        from_day: &str,
+        to_day: &str,
+    ) -> AppResult<ProxyTrafficSummary> {
+        let conn = self.conn.lock();
+        let (app_prx, app_ptx, app_drx, app_dtx, app_cnt): (i64, i64, i64, i64, i64) = conn
+            .query_row(
+                r#"
+                SELECT
+                    COALESCE(SUM(proxy_rx), 0),
+                    COALESCE(SUM(proxy_tx), 0),
+                    COALESCE(SUM(direct_rx), 0),
+                    COALESCE(SUM(direct_tx), 0),
+                    COUNT(DISTINCT CASE WHEN (proxy_rx + proxy_tx + direct_rx + direct_tx) > 0 THEN app_key END)
+                FROM proxy_traffic_daily
+                WHERE day >= ?1 AND day <= ?2
+                "#,
+                params![from_day, to_day],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+        let from_hour = format!("{from_day} 00:00");
+        let to_hour = format!("{to_day} 23:59");
+        let (h_prx, h_ptx, h_drx, h_dtx, core_rx, core_tx): (i64, i64, i64, i64, i64, i64) = conn
+            .query_row(
+                r#"
+                SELECT
+                    COALESCE(SUM(proxy_rx), 0),
+                    COALESCE(SUM(proxy_tx), 0),
+                    COALESCE(SUM(direct_rx), 0),
+                    COALESCE(SUM(direct_tx), 0),
+                    COALESCE(SUM(core_rx), 0),
+                    COALESCE(SUM(core_tx), 0)
+                FROM proxy_traffic_hourly
+                WHERE hour_key >= ?1 AND hour_key <= ?2
+                "#,
+                params![from_hour, to_hour],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+        // When fallback NIC mode records hourly totals without per-app ETW rows, preserve hourly totals.
+        let proxy_rx = app_prx.max(h_prx).max(0) as u64;
+        let proxy_tx = app_ptx.max(h_ptx).max(0) as u64;
+        let direct_rx = app_drx.max(h_drx).max(0) as u64;
+        let direct_tx = app_dtx.max(h_dtx).max(0) as u64;
+        Ok(ProxyTrafficSummary {
+            proxy_rx,
+            proxy_tx,
+            direct_rx,
+            direct_tx,
+            core_rx: core_rx.max(0) as u64,
+            core_tx: core_tx.max(0) as u64,
+            app_count: app_cnt.max(0) as usize,
+        })
+    }
+
+    pub fn query_proxy_traffic_report(&self, range: &str) -> AppResult<ProxyTrafficReport> {
+        let today_date = Local::now().date_naive();
+        let norm_range = match range.trim().to_ascii_lowercase().as_str() {
+            "yesterday" => "yesterday",
+            "7d" => "7d",
+            "30d" => "30d",
+            "month" => "month",
+            "all" => "all",
+            _ => "today",
+        };
+        let (from_date, to_date, is_hourly) = match norm_range {
+            "yesterday" => {
+                let y = today_date - ChronoDuration::days(1);
+                (y, y, true)
+            }
+            "7d" => (today_date - ChronoDuration::days(6), today_date, false),
+            "30d" => (today_date - ChronoDuration::days(29), today_date, false),
+            "month" => {
+                let first = NaiveDate::from_ymd_opt(today_date.year(), today_date.month(), 1)
+                    .unwrap_or(today_date);
+                (first, today_date, false)
+            }
+            "all" => (
+                NaiveDate::from_ymd_opt(2000, 1, 1).unwrap_or(today_date),
+                today_date,
+                false,
+            ),
+            _ => (today_date, today_date, true),
+        };
+        let from_day = from_date.format("%Y-%m-%d").to_string();
+        let to_day = to_date.format("%Y-%m-%d").to_string();
+
+        let summary = self.query_proxy_traffic_summary(&from_day, &to_day)?;
+        let conn = self.conn.lock();
+
+        let mut app_stmt = conn.prepare(
+            r#"
+            SELECT
+                app_key,
+                MAX(app_name) AS app_name,
+                MAX(app_path) AS app_path,
+                COALESCE(SUM(proxy_rx), 0) AS proxy_rx,
+                COALESCE(SUM(proxy_tx), 0) AS proxy_tx,
+                COALESCE(SUM(direct_rx), 0) AS direct_rx,
+                COALESCE(SUM(direct_tx), 0) AS direct_tx,
+                COALESCE(SUM(lan_rx), 0) AS lan_rx,
+                COALESCE(SUM(lan_tx), 0) AS lan_tx,
+                MAX(last_seen_at) AS last_seen_at
+            FROM proxy_traffic_daily
+            WHERE day >= ?1 AND day <= ?2
+            GROUP BY app_key
+            ORDER BY (SUM(proxy_rx) + SUM(proxy_tx)) DESC, (SUM(direct_rx) + SUM(direct_tx)) DESC
+            LIMIT 200
+            "#,
+        )?;
+        let apps: Vec<ProxyTrafficAppStat> = app_stmt
+            .query_map(params![from_day, to_day], |r| {
+                Ok(ProxyTrafficAppStat {
+                    app_key: r.get(0)?,
+                    app_name: r.get(1)?,
+                    app_path: r.get(2)?,
+                    proxy_rx: r.get::<_, i64>(3)?.max(0) as u64,
+                    proxy_tx: r.get::<_, i64>(4)?.max(0) as u64,
+                    direct_rx: r.get::<_, i64>(5)?.max(0) as u64,
+                    direct_tx: r.get::<_, i64>(6)?.max(0) as u64,
+                    lan_rx: r.get::<_, i64>(7)?.max(0) as u64,
+                    lan_tx: r.get::<_, i64>(8)?.max(0) as u64,
+                    live_proxy_rx_bps: 0,
+                    live_proxy_tx_bps: 0,
+                    live_direct_rx_bps: 0,
+                    live_direct_tx_bps: 0,
+                    active_conns: 0,
+                    top_nodes: Vec::new(),
+                    last_seen_at: r.get(9)?,
+                })
+            })?
+            .filter_map(Result::ok)
+            .collect();
+
+        let series = if is_hourly {
+            let mut by_hour = std::collections::HashMap::<String, (u64, u64, u64, u64, u64, u64)>::new();
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT hour_key, proxy_rx, proxy_tx, direct_rx, direct_tx, core_rx, core_tx
+                FROM proxy_traffic_hourly
+                WHERE hour_key >= ?1 AND hour_key <= ?2
+                ORDER BY hour_key ASC
+                "#,
+            )?;
+            let rows = stmt.query_map(
+                params![format!("{from_day} 00:00"), format!("{to_day} 23:59")],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?.max(0) as u64,
+                        r.get::<_, i64>(2)?.max(0) as u64,
+                        r.get::<_, i64>(3)?.max(0) as u64,
+                        r.get::<_, i64>(4)?.max(0) as u64,
+                        r.get::<_, i64>(5)?.max(0) as u64,
+                        r.get::<_, i64>(6)?.max(0) as u64,
+                    ))
+                },
+            )?;
+            for row in rows.flatten() {
+                by_hour.insert(row.0, (row.1, row.2, row.3, row.4, row.5, row.6));
+            }
+            (0..24u32)
+                .map(|h| {
+                    let key = format!("{from_day} {h:02}:00");
+                    let (prx, ptx, drx, dtx, crx, ctx) =
+                        by_hour.get(&key).copied().unwrap_or_default();
+                    ProxyTrafficBucket {
+                        label: format!("{h:02}时"),
+                        key,
+                        proxy_rx: prx,
+                        proxy_tx: ptx,
+                        direct_rx: drx,
+                        direct_tx: dtx,
+                        core_rx: crx,
+                        core_tx: ctx,
+                    }
+                })
+                .collect()
+        } else if norm_range == "all" {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT
+                    substr(hour_key, 1, 10) AS day_key,
+                    COALESCE(SUM(proxy_rx), 0),
+                    COALESCE(SUM(proxy_tx), 0),
+                    COALESCE(SUM(direct_rx), 0),
+                    COALESCE(SUM(direct_tx), 0),
+                    COALESCE(SUM(core_rx), 0),
+                    COALESCE(SUM(core_tx), 0)
+                FROM proxy_traffic_hourly
+                GROUP BY day_key
+                ORDER BY day_key ASC
+                LIMIT 366
+                "#,
+            )?;
+            let rows: Vec<ProxyTrafficBucket> = stmt
+                .query_map([], |r| {
+                    let key: String = r.get(0)?;
+                    let label = if key.len() >= 10 {
+                        key[5..10].to_string()
+                    } else {
+                        key.clone()
+                    };
+                    Ok(ProxyTrafficBucket {
+                        label,
+                        key,
+                        proxy_rx: r.get::<_, i64>(1)?.max(0) as u64,
+                        proxy_tx: r.get::<_, i64>(2)?.max(0) as u64,
+                        direct_rx: r.get::<_, i64>(3)?.max(0) as u64,
+                        direct_tx: r.get::<_, i64>(4)?.max(0) as u64,
+                        core_rx: r.get::<_, i64>(5)?.max(0) as u64,
+                        core_tx: r.get::<_, i64>(6)?.max(0) as u64,
+                    })
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            rows
+        } else {
+            let mut by_day = std::collections::HashMap::<String, (u64, u64, u64, u64, u64, u64)>::new();
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT
+                    substr(hour_key, 1, 10) AS day_key,
+                    COALESCE(SUM(proxy_rx), 0),
+                    COALESCE(SUM(proxy_tx), 0),
+                    COALESCE(SUM(direct_rx), 0),
+                    COALESCE(SUM(direct_tx), 0),
+                    COALESCE(SUM(core_rx), 0),
+                    COALESCE(SUM(core_tx), 0)
+                FROM proxy_traffic_hourly
+                WHERE hour_key >= ?1 AND hour_key <= ?2
+                GROUP BY day_key
+                ORDER BY day_key ASC
+                "#,
+            )?;
+            let rows = stmt.query_map(
+                params![format!("{from_day} 00:00"), format!("{to_day} 23:59")],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?.max(0) as u64,
+                        r.get::<_, i64>(2)?.max(0) as u64,
+                        r.get::<_, i64>(3)?.max(0) as u64,
+                        r.get::<_, i64>(4)?.max(0) as u64,
+                        r.get::<_, i64>(5)?.max(0) as u64,
+                        r.get::<_, i64>(6)?.max(0) as u64,
+                    ))
+                },
+            )?;
+            for row in rows.flatten() {
+                by_day.insert(row.0, (row.1, row.2, row.3, row.4, row.5, row.6));
+            }
+            let mut out = Vec::new();
+            let mut cur = from_date;
+            while cur <= to_date {
+                let key = cur.format("%Y-%m-%d").to_string();
+                let (prx, ptx, drx, dtx, crx, ctx) =
+                    by_day.get(&key).copied().unwrap_or_default();
+                out.push(ProxyTrafficBucket {
+                    label: cur.format("%m-%d").to_string(),
+                    key,
+                    proxy_rx: prx,
+                    proxy_tx: ptx,
+                    direct_rx: drx,
+                    direct_tx: dtx,
+                    core_rx: crx,
+                    core_tx: ctx,
+                });
+                cur += ChronoDuration::days(1);
+            }
+            out
+        };
+
+        Ok(ProxyTrafficReport {
+            range: norm_range.to_string(),
+            from_day,
+            to_day,
+            summary,
+            apps,
+            series,
+        })
+    }
+
+    pub fn prune_proxy_traffic_older_than(&self, retention_days: u32) -> AppResult<usize> {
+        let keep = retention_days.clamp(7, 365) as i64;
+        let cutoff_date = Local::now().date_naive() - ChronoDuration::days(keep);
+        let cutoff_day = cutoff_date.format("%Y-%m-%d").to_string();
+        let cutoff_hour = format!("{cutoff_day} 00:00");
+        let conn = self.conn.lock();
+        let d1 = conn.execute(
+            "DELETE FROM proxy_traffic_daily WHERE day < ?1",
+            params![cutoff_day],
+        )?;
+        let d2 = conn.execute(
+            "DELETE FROM proxy_traffic_hourly WHERE hour_key < ?1",
+            params![cutoff_hour],
+        )?;
+        Ok(d1 + d2)
+    }
+
+    pub fn clear_proxy_traffic_history(&self) -> AppResult<()> {
+        let conn = self.conn.lock();
+        conn.execute_batch(
+            "DELETE FROM proxy_traffic_daily; DELETE FROM proxy_traffic_hourly;",
+        )?;
+        Ok(())
+    }
 }
 
 fn row_to_audit(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEntry> {
@@ -584,5 +1042,132 @@ mod tests {
         store.mark_snapshot_restored(&snap.id).unwrap();
         assert!(store.get_audit(&audit.id).unwrap().unwrap().rolled_back);
         assert!(store.get_snapshot(&snap.id).unwrap().unwrap().restored_at.is_some());
+    }
+
+    #[test]
+    fn proxy_traffic_record_query_prune_and_clear() {
+        let store = Store::open_in_memory().unwrap();
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let hour = format!("{today} 14:00");
+        let old_day = (Local::now().date_naive() - ChronoDuration::days(120))
+            .format("%Y-%m-%d")
+            .to_string();
+        let old_hour = format!("{old_day} 10:00");
+
+        store
+            .record_proxy_traffic_deltas(
+                &[
+                    ProxyTrafficAppDelta {
+                        day: today.clone(),
+                        app_key: "chrome.exe".into(),
+                        app_name: "chrome.exe".into(),
+                        app_path: r"C:\Program Files\Google\Chrome\chrome.exe".into(),
+                        proxy_rx: 10_000,
+                        proxy_tx: 2_000,
+                        direct_rx: 500,
+                        direct_tx: 100,
+                        lan_rx: 0,
+                        lan_tx: 0,
+                        last_seen_at: "2026-12-11T14:00:00".into(),
+                    },
+                    ProxyTrafficAppDelta {
+                        day: today.clone(),
+                        app_key: "wechat.exe".into(),
+                        app_name: "WeChat.exe".into(),
+                        app_path: String::new(),
+                        proxy_rx: 0,
+                        proxy_tx: 0,
+                        direct_rx: 80_000,
+                        direct_tx: 5_000,
+                        lan_rx: 0,
+                        lan_tx: 0,
+                        last_seen_at: "2026-12-11T14:01:00".into(),
+                    },
+                    ProxyTrafficAppDelta {
+                        day: old_day.clone(),
+                        app_key: "old.exe".into(),
+                        app_name: "old.exe".into(),
+                        app_path: String::new(),
+                        proxy_rx: 999,
+                        proxy_tx: 1,
+                        direct_rx: 0,
+                        direct_tx: 0,
+                        lan_rx: 0,
+                        lan_tx: 0,
+                        last_seen_at: "2026-08-01T10:00:00".into(),
+                    },
+                ],
+                &[
+                    ProxyTrafficHourlyDelta {
+                        hour_key: hour.clone(),
+                        proxy_rx: 10_000,
+                        proxy_tx: 2_000,
+                        direct_rx: 80_500,
+                        direct_tx: 5_100,
+                        core_rx: 11_000,
+                        core_tx: 2_200,
+                    },
+                    ProxyTrafficHourlyDelta {
+                        hour_key: old_hour,
+                        proxy_rx: 999,
+                        proxy_tx: 1,
+                        direct_rx: 0,
+                        direct_tx: 0,
+                        core_rx: 0,
+                        core_tx: 0,
+                    },
+                ],
+            )
+            .unwrap();
+
+        // Upsert increments cleanly without wiping app_path
+        store
+            .record_proxy_traffic_deltas(
+                &[ProxyTrafficAppDelta {
+                    day: today.clone(),
+                    app_key: "chrome.exe".into(),
+                    app_name: "chrome.exe".into(),
+                    app_path: String::new(),
+                    proxy_rx: 5_000,
+                    proxy_tx: 1_000,
+                    direct_rx: 0,
+                    direct_tx: 0,
+                    lan_rx: 0,
+                    lan_tx: 0,
+                    last_seen_at: "2026-12-11T14:05:00".into(),
+                }],
+                &[ProxyTrafficHourlyDelta {
+                    hour_key: hour,
+                    proxy_rx: 5_000,
+                    proxy_tx: 1_000,
+                    direct_rx: 0,
+                    direct_tx: 0,
+                    core_rx: 5_200,
+                    core_tx: 1_100,
+                }],
+            )
+            .unwrap();
+
+        let rep = store.query_proxy_traffic_report("today").unwrap();
+        assert_eq!(rep.summary.proxy_rx, 15_000);
+        assert_eq!(rep.summary.proxy_tx, 3_000);
+        assert_eq!(rep.summary.core_rx, 16_200);
+        assert_eq!(rep.apps.len(), 2);
+        assert_eq!(rep.apps[0].app_key, "chrome.exe");
+        assert_eq!(rep.apps[0].proxy_rx, 15_000);
+        assert!(!rep.apps[0].app_path.is_empty());
+        assert_eq!(rep.series.len(), 24);
+        assert_eq!(rep.series[14].proxy_rx, 15_000);
+
+        // Pruning 90 days deletes 120-day-old row but keeps today
+        let pruned = store.prune_proxy_traffic_older_than(90).unwrap();
+        assert!(pruned >= 2);
+        let all_rep = store.query_proxy_traffic_report("all").unwrap();
+        assert_eq!(all_rep.apps.len(), 2);
+
+        store.clear_proxy_traffic_history().unwrap();
+        let cleared = store.query_proxy_traffic_report("all").unwrap();
+        assert_eq!(cleared.summary.proxy_rx, 0);
+        assert!(cleared.apps.is_empty());
     }
 }

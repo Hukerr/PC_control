@@ -4,6 +4,7 @@
     ArrowLeft,
     ArrowRight,
     ArrowUpRight,
+    BarChart3,
     BatteryCharging,
     BatteryFull,
     BatteryLow,
@@ -67,6 +68,7 @@
     DashboardWidgetSize,
     ExternalToolEntry,
     InstantPowerAction,
+    ProxyTrafficStatus,
     RouteId,
   } from '../../lib/types';
 
@@ -89,6 +91,7 @@
   let extTools = $derived(appStore.externalTools);
 
   let hasBatteryWidget = $derived(widgets.some((w) => w.kind === 'peripheral_battery'));
+  let hasProxyTrafficWidget = $derived(widgets.some((w) => w.kind === 'proxy_traffic'));
   let hasCursorWidget = $derived(widgets.some((w) => w.kind === 'cursor_guard'));
 
   // Lazy peripheral battery state (only polled when widget is actually pinned)
@@ -96,6 +99,11 @@
   let btLoading = $state(false);
   let btLoadedOnce = $state(false);
   let btHotplugActive = $state(false);
+
+  // Lazy proxy traffic widget state (only queried when pinned)
+  let proxyTrafficStatus = $state<ProxyTrafficStatus | null>(null);
+  let proxyTrafficBusy = $state(false);
+  let proxyTrafficLoadedOnce = $state(false);
 
   // Lazy cursor guard state (only queried when widget is actually pinned)
   let cursorStatus = $state<CursorGuardStatus | null>(null);
@@ -150,6 +158,34 @@
     }
   });
 
+  // Sync proxy traffic widget lazily
+  $effect(() => {
+    if (!hasProxyTrafficWidget) {
+      proxyTrafficLoadedOnce = false;
+      return;
+    }
+    if (appStore.inTauri && !proxyTrafficLoadedOnce) {
+      void loadProxyTrafficStatus();
+    }
+  });
+
+  $effect(() => {
+    const tk = appStore.proxyTrafficTick;
+    if (hasProxyTrafficWidget && tk && proxyTrafficStatus) {
+      proxyTrafficStatus = {
+        ...proxyTrafficStatus,
+        running: tk.running,
+        captureMode: tk.captureMode,
+        liveProxyRxBps: tk.liveProxyRxBps,
+        liveProxyTxBps: tk.liveProxyTxBps,
+        today: tk.today,
+        month: tk.month,
+        topLiveApps: tk.topLiveApps,
+        quotaAlert: tk.quotaAlert,
+      };
+    }
+  });
+
   // Sync cursor guard widget lazily
   $effect(() => {
     if (!hasCursorWidget) {
@@ -195,6 +231,37 @@
       if (manual) appStore.pushToast('warn', formatApiError(err));
     } finally {
       btLoading = false;
+    }
+  }
+
+  async function loadProxyTrafficStatus() {
+    if (!appStore.inTauri) return;
+    try {
+      proxyTrafficStatus = await api.getProxyTrafficStatus();
+      proxyTrafficLoadedOnce = true;
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  async function toggleProxyTrafficWidget() {
+    if (!appStore.inTauri || proxyTrafficBusy) return;
+    proxyTrafficBusy = true;
+    try {
+      const cur = proxyTrafficStatus ?? (await api.getProxyTrafficStatus());
+      const res = await api.saveProxyTrafficConfig({
+        ...cur.config,
+        enabled: !cur.config.enabled,
+      });
+      proxyTrafficStatus = res;
+      appStore.pushToast(
+        'info',
+        res.config.enabled ? '梯子流量后台监控已开启' : '梯子流量监控已暂停',
+      );
+    } catch (err) {
+      appStore.pushToast('warn', formatApiError(err));
+    } finally {
+      proxyTrafficBusy = false;
     }
   }
 
@@ -334,6 +401,8 @@
         return resolveNativeTool(w.target)?.label ?? '系统工具';
       case 'peripheral_battery':
         return '无线外设电量';
+      case 'proxy_traffic':
+        return '梯子流量统计';
       case 'cursor_guard':
         return '鼠标锁定守护';
       case 'quick_tools':
@@ -1071,6 +1140,98 @@
               {/if}
 
             <!-- ==================== 5. Live Peripheral Battery (BT + 2.4G) ==================== -->
+            {:else if w.kind === 'proxy_traffic'}
+              {@const pt = proxyTrafficStatus}
+              {@const ptRunning = pt?.running ?? false}
+              {@const todayTot = (pt?.today.proxyRx ?? 0) + (pt?.today.proxyTx ?? 0)}
+              {@const monthTot = (pt?.month.proxyRx ?? 0) + (pt?.month.proxyTx ?? 0)}
+              {@const liveRate = (pt?.liveProxyRxBps ?? 0) + (pt?.liveProxyTxBps ?? 0)}
+              {@const maxApps = w.size === 'lg' ? 4 : w.size === 'md' ? 3 : 2}
+              {@const topApps = (pt?.topLiveApps ?? []).slice(0, maxApps)}
+              {@const pal = paletteFor(w, 'proxy_traffic')}
+              <div class="flex flex-1 flex-col justify-between gap-2.5 p-3.5 sm:px-4">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex min-w-0 items-center gap-2">
+                    <span
+                      class="wd-mac-badge flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px]"
+                      style="background:{pal.grad};color:{pal.ink};"
+                    >
+                      <BarChart3 size={13} />
+                    </span>
+                    <span class="truncate text-[13px] font-semibold text-ink">{title}</span>
+                    <span
+                      class="shrink-0 rounded-full px-1.5 py-[1px] text-[9.5px] font-medium {ptRunning
+                        ? 'bg-ok/15 text-ok'
+                        : 'bg-surface text-ink-subtle'}"
+                    >
+                      {ptRunning ? '记录中' : '已暂停'}
+                    </span>
+                  </div>
+                  {#if !editing}
+                    <div class="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onclick={() => void toggleProxyTrafficWidget()}
+                        disabled={proxyTrafficBusy || !appStore.inTauri}
+                        class="rounded-md border border-border bg-panel px-2 py-0.5 text-[10.5px] font-medium text-ink-muted hover:border-accent hover:text-accent cursor-pointer"
+                      >
+                        {ptRunning ? '暂停' : '开启'}
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => appStore.navigate('network', 'traffic', '梯子流量统计')}
+                        class="text-[11px] font-medium text-accent hover:underline cursor-pointer"
+                      >
+                        排行 →
+                      </button>
+                    </div>
+                  {/if}
+                </div>
+
+                <div class="grid grid-cols-3 gap-2">
+                  <div class="wd-sub-tile rounded-[10px] px-2.5 py-1.5">
+                    <div class="text-[10px] text-ink-subtle">实时梯子</div>
+                    <div class="mt-0.5 truncate font-mono text-[12.5px] font-semibold text-accent tabular-nums">
+                      {formatBytes(liveRate)}/s
+                    </div>
+                  </div>
+                  <div class="wd-sub-tile rounded-[10px] px-2.5 py-1.5">
+                    <div class="text-[10px] text-ink-subtle">今日消耗</div>
+                    <div class="mt-0.5 truncate font-mono text-[12.5px] font-semibold text-ink tabular-nums">
+                      {formatBytes(todayTot)}
+                    </div>
+                  </div>
+                  <div class="wd-sub-tile rounded-[10px] px-2.5 py-1.5">
+                    <div class="text-[10px] text-ink-subtle">本月累计</div>
+                    <div class="mt-0.5 truncate font-mono text-[12.5px] font-semibold text-ink-muted tabular-nums">
+                      {formatBytes(monthTot)}
+                    </div>
+                  </div>
+                </div>
+
+                {#if topApps.length > 0}
+                  <div class="space-y-1">
+                    {#each topApps as app (app.appKey)}
+                      {@const appTot = app.proxyRx + app.proxyTx}
+                      {@const pct = todayTot > 0 ? Math.min(100, Math.round((appTot / todayTot) * 100)) : 0}
+                      <div class="flex items-center gap-2 text-[11px]">
+                        <span class="min-w-0 flex-1 truncate font-medium text-ink">{app.appName}</span>
+                        <div class="h-1.5 w-16 overflow-hidden rounded-full bg-surface">
+                          <div class="h-full rounded-full bg-accent" style="width:{Math.max(4, pct)}%"></div>
+                        </div>
+                        <span class="w-16 shrink-0 text-right font-mono text-[10.5px] text-ink-muted tabular-nums">
+                          {formatBytes(appTot)}
+                        </span>
+                      </div>
+                    {/each}
+                  </div>
+                {:else}
+                  <div class="text-[11px] text-ink-subtle">
+                    {ptRunning ? '正在监听代理流量，软件消耗将自动排行' : '点击右上角「开启」开始统计各软件梯子消耗'}
+                  </div>
+                {/if}
+              </div>
+
             {:else if w.kind === 'peripheral_battery'}
               {@const maxItems = w.size === 'lg' ? 6 : w.size === 'md' ? 4 : 2}
               {@const shown = sortedBatteryDevices(maxItems)}

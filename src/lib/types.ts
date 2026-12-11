@@ -1233,6 +1233,7 @@ export type DashboardWidgetKind =
   | 'sub_tool'
   | 'native_tool'
   | 'peripheral_battery'
+  | 'proxy_traffic'
   | 'cursor_guard'
   | 'quick_tools'
   | 'all_disks'
@@ -2242,4 +2243,146 @@ export interface ClipboardActionResult {
   ok: boolean;
   message: string;
   charCount: number;
+}
+
+// ==================== Proxy / VPN Per-App Traffic Monitor & History ====================
+
+export type ProxyTrafficMode = 'split' | 'global' | 'controller';
+export type ProxyTrafficRange = 'today' | 'yesterday' | '7d' | '30d' | 'month' | 'all';
+
+export interface ProxyTrafficConfig {
+  enabled: boolean;
+  mode: ProxyTrafficMode | string;
+  controllerUrl: string;
+  controllerSecret: string;
+  pinnedTunAdapter: string;
+  customProxyPorts: number[];
+  customProxyProcesses: string[];
+  dailyQuotaGb: number;
+  monthlyQuotaGb: number;
+  retentionDays: number;
+  notifyOnQuota: boolean;
+}
+
+export interface ProxyTrafficTopology {
+  tunAdapter: string | null;
+  tunIps: string[];
+  systemProxyEnabled: boolean;
+  systemProxyServer: string;
+  detectedProxyProcesses: string[];
+  detectedProxyPorts: number[];
+  availableTunAdapters: string[];
+  isElevated: boolean;
+  etwCapable: boolean;
+}
+
+export interface ProxyTrafficRatePoint {
+  tsMs: number;
+  proxyRxBps: number;
+  proxyTxBps: number;
+  directRxBps: number;
+  directTxBps: number;
+}
+
+export interface ProxyTrafficAppStat {
+  appKey: string;
+  appName: string;
+  appPath: string;
+  proxyRx: number;
+  proxyTx: number;
+  directRx: number;
+  directTx: number;
+  lanRx: number;
+  lanTx: number;
+  liveProxyRxBps: number;
+  liveProxyTxBps: number;
+  liveDirectRxBps: number;
+  liveDirectTxBps: number;
+  activeConns: number;
+  topNodes: string[];
+  lastSeenAt: string;
+}
+
+export interface ProxyTrafficNodeStat {
+  name: string;
+  rx: number;
+  tx: number;
+}
+
+export interface ProxyTrafficBucket {
+  label: string;
+  key: string;
+  proxyRx: number;
+  proxyTx: number;
+  directRx: number;
+  directTx: number;
+  coreRx: number;
+  coreTx: number;
+}
+
+export interface ProxyTrafficSummary {
+  proxyRx: number;
+  proxyTx: number;
+  directRx: number;
+  directTx: number;
+  coreRx: number;
+  coreTx: number;
+  appCount: number;
+}
+
+export interface ProxyTrafficReport {
+  range: ProxyTrafficRange | string;
+  fromDay: string;
+  toDay: string;
+  summary: ProxyTrafficSummary;
+  apps: ProxyTrafficAppStat[];
+  series: ProxyTrafficBucket[];
+}
+
+export interface ProxyTrafficStatus {
+  config: ProxyTrafficConfig;
+  running: boolean;
+  captureMode: 'idle' | 'etw_split' | 'etw_global' | 'controller_api' | 'fallback_nic' | string;
+  statusNote: string;
+  lastError: string | null;
+  topology: ProxyTrafficTopology;
+  liveProxyRxBps: number;
+  liveProxyTxBps: number;
+  liveDirectRxBps: number;
+  liveDirectTxBps: number;
+  liveCoreRxBps: number;
+  liveCoreTxBps: number;
+  today: ProxyTrafficSummary;
+  month: ProxyTrafficSummary;
+  history: ProxyTrafficRatePoint[];
+  topLiveApps: ProxyTrafficAppStat[];
+  topNodes: ProxyTrafficNodeStat[];
+  quotaAlert: string | null;
+}
+
+export interface ProxyTrafficTick {
+  running: boolean;
+  captureMode: 'idle' | 'etw_split' | 'etw_global' | 'controller_api' | 'fallback_nic' | string;
+  statusNote: string;
+  lastError: string | null;
+  topology: ProxyTrafficTopology;
+  liveProxyRxBps: number;
+  liveProxyTxBps: number;
+  liveDirectRxBps: number;
+  liveDirectTxBps: number;
+  liveCoreRxBps: number;
+  liveCoreTxBps: number;
+  today: ProxyTrafficSummary;
+  month: ProxyTrafficSummary;
+  point: ProxyTrafficRatePoint;
+  topLiveApps: ProxyTrafficAppStat[];
+  topNodes: ProxyTrafficNodeStat[];
+  quotaAlert: string | null;
+}
+
+export interface ProxyControllerTestResult {
+  ok: boolean;
+  version: string;
+  activeConnections: number;
+  message: string;
 }

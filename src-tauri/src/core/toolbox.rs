@@ -1094,6 +1094,7 @@ const VALID_DASHBOARD_WIDGET_KINDS: &[&str] = &[
     "sub_tool",
     "native_tool",
     "peripheral_battery",
+    "proxy_traffic",
     "cursor_guard",
     "quick_tools",
     "all_disks",

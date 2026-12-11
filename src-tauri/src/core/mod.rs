@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod bluetooth;
+pub mod cn_ip;
 pub mod cpu_guard;
 pub mod cursor_guard;
 pub mod display;
@@ -16,6 +17,7 @@ pub mod network_extra;
 pub mod ping_trace;
 pub mod power;
 pub mod profiles;
+pub mod proxy_traffic;
 pub mod quick_tools;
 pub mod schedule;
 pub mod security;

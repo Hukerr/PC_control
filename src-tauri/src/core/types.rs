@@ -3656,3 +3656,234 @@ pub struct ClipboardActionResult {
     pub message: String,
     pub char_count: usize,
 }
+
+// ==================== Proxy / VPN Per-App Traffic Monitor & History ====================
+
+fn default_proxy_traffic_mode() -> String {
+    "split".into()
+}
+
+fn default_proxy_retention_days() -> u32 {
+    90
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficConfig {
+    /// Strictly opt-in (`false` by default): zero ETW session / background wakeups when off.
+    #[serde(default)]
+    pub enabled: bool,
+    /// "split" (TUN overseas/Fake-IP + local proxy ports; excludes CN direct IPs)
+    /// | "global" (all non-LAN TUN + local proxy port traffic counts as proxy)
+    /// | "controller" (reads local 127.0.0.1 Clash/Mihomo/sing-box /connections API)
+    #[serde(default = "default_proxy_traffic_mode")]
+    pub mode: String,
+    /// Optional loopback-only Clash/Mihomo/sing-box External Controller URL (e.g. "http://127.0.0.1:9090").
+    #[serde(default)]
+    pub controller_url: String,
+    /// Optional controller Bearer secret (stored locally in SQLite).
+    #[serde(default)]
+    pub controller_secret: String,
+    /// Optional manual TUN adapter alias override (empty = auto-detect).
+    #[serde(default)]
+    pub pinned_tun_adapter: String,
+    /// Extra local proxy listening ports to treat as proxy traffic.
+    #[serde(default)]
+    pub custom_proxy_ports: Vec<u16>,
+    /// Extra proxy kernel exe names to exclude from app double-counting & track as core upstream.
+    #[serde(default)]
+    pub custom_proxy_processes: Vec<String>,
+    /// Optional daily proxy quota threshold in GB (0 = disabled).
+    #[serde(default)]
+    pub daily_quota_gb: f64,
+    /// Optional monthly proxy quota threshold in GB (0 = disabled).
+    #[serde(default)]
+    pub monthly_quota_gb: f64,
+    /// History retention window in days (7..=365, default 90).
+    #[serde(default = "default_proxy_retention_days")]
+    pub retention_days: u32,
+    #[serde(default = "default_true")]
+    pub notify_on_quota: bool,
+}
+
+impl Default for ProxyTrafficConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: default_proxy_traffic_mode(),
+            controller_url: String::new(),
+            controller_secret: String::new(),
+            pinned_tun_adapter: String::new(),
+            custom_proxy_ports: Vec::new(),
+            custom_proxy_processes: Vec::new(),
+            daily_quota_gb: 0.0,
+            monthly_quota_gb: 0.0,
+            retention_days: default_proxy_retention_days(),
+            notify_on_quota: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficTopology {
+    #[serde(default)]
+    pub tun_adapter: Option<String>,
+    #[serde(default)]
+    pub tun_ips: Vec<String>,
+    #[serde(default)]
+    pub system_proxy_enabled: bool,
+    #[serde(default)]
+    pub system_proxy_server: String,
+    #[serde(default)]
+    pub detected_proxy_processes: Vec<String>,
+    #[serde(default)]
+    pub detected_proxy_ports: Vec<u16>,
+    #[serde(default)]
+    pub available_tun_adapters: Vec<String>,
+    #[serde(default)]
+    pub is_elevated: bool,
+    #[serde(default)]
+    pub etw_capable: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficRatePoint {
+    pub ts_ms: u64,
+    pub proxy_rx_bps: u64,
+    pub proxy_tx_bps: u64,
+    pub direct_rx_bps: u64,
+    pub direct_tx_bps: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficAppStat {
+    pub app_key: String,
+    pub app_name: String,
+    #[serde(default)]
+    pub app_path: String,
+    pub proxy_rx: u64,
+    pub proxy_tx: u64,
+    pub direct_rx: u64,
+    pub direct_tx: u64,
+    #[serde(default)]
+    pub lan_rx: u64,
+    #[serde(default)]
+    pub lan_tx: u64,
+    #[serde(default)]
+    pub live_proxy_rx_bps: u64,
+    #[serde(default)]
+    pub live_proxy_tx_bps: u64,
+    #[serde(default)]
+    pub live_direct_rx_bps: u64,
+    #[serde(default)]
+    pub live_direct_tx_bps: u64,
+    #[serde(default)]
+    pub active_conns: u32,
+    #[serde(default)]
+    pub top_nodes: Vec<String>,
+    #[serde(default)]
+    pub last_seen_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficNodeStat {
+    pub name: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficBucket {
+    pub label: String,
+    pub key: String,
+    pub proxy_rx: u64,
+    pub proxy_tx: u64,
+    pub direct_rx: u64,
+    pub direct_tx: u64,
+    pub core_rx: u64,
+    pub core_tx: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficSummary {
+    pub proxy_rx: u64,
+    pub proxy_tx: u64,
+    pub direct_rx: u64,
+    pub direct_tx: u64,
+    pub core_rx: u64,
+    pub core_tx: u64,
+    pub app_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficReport {
+    /// "today" | "yesterday" | "7d" | "30d" | "month" | "all"
+    pub range: String,
+    pub from_day: String,
+    pub to_day: String,
+    pub summary: ProxyTrafficSummary,
+    pub apps: Vec<ProxyTrafficAppStat>,
+    pub series: Vec<ProxyTrafficBucket>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficStatus {
+    pub config: ProxyTrafficConfig,
+    pub running: bool,
+    /// "idle" | "etw_split" | "etw_global" | "controller_api" | "fallback_nic"
+    pub capture_mode: String,
+    pub status_note: String,
+    pub last_error: Option<String>,
+    pub topology: ProxyTrafficTopology,
+    pub live_proxy_rx_bps: u64,
+    pub live_proxy_tx_bps: u64,
+    pub live_direct_rx_bps: u64,
+    pub live_direct_tx_bps: u64,
+    pub live_core_rx_bps: u64,
+    pub live_core_tx_bps: u64,
+    pub today: ProxyTrafficSummary,
+    pub month: ProxyTrafficSummary,
+    pub history: Vec<ProxyTrafficRatePoint>,
+    pub top_live_apps: Vec<ProxyTrafficAppStat>,
+    pub top_nodes: Vec<ProxyTrafficNodeStat>,
+    pub quota_alert: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTrafficTick {
+    pub running: bool,
+    pub capture_mode: String,
+    pub status_note: String,
+    pub last_error: Option<String>,
+    pub topology: ProxyTrafficTopology,
+    pub live_proxy_rx_bps: u64,
+    pub live_proxy_tx_bps: u64,
+    pub live_direct_rx_bps: u64,
+    pub live_direct_tx_bps: u64,
+    pub live_core_rx_bps: u64,
+    pub live_core_tx_bps: u64,
+    pub today: ProxyTrafficSummary,
+    pub month: ProxyTrafficSummary,
+    pub point: ProxyTrafficRatePoint,
+    pub top_live_apps: Vec<ProxyTrafficAppStat>,
+    pub top_nodes: Vec<ProxyTrafficNodeStat>,
+    pub quota_alert: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyControllerTestResult {
+    pub ok: bool,
+    pub version: String,
+    pub active_connections: usize,
+    pub message: String,
+}
