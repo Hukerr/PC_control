@@ -78,7 +78,7 @@
       <text x="132" y="61" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="58" font-weight="700" letter-spacing="8" fill="#0f172a">WINDECK</text>
       <g transform="translate(134 73)">
         <rect x="0" y="0" width="74" height="22" rx="11" fill="#0071e3" fill-opacity="0.10" stroke="#0071e3" stroke-opacity="0.32" stroke-width="1"/>
-        <text x="37" y="15" text-anchor="middle" font-family="'Cascadia Code', Consolas, monospace" font-size="11.5" font-weight="600" fill="#005ec4">v0.1.17</text>
+        <text x="37" y="15" text-anchor="middle" font-family="'Cascadia Code', Consolas, monospace" font-size="11.5" font-weight="600" fill="#005ec4">v0.1.18</text>
         <text x="86" y="15" font-family="'Segoe UI', -apple-system, sans-serif" font-size="12.5" font-weight="600" letter-spacing="2.4" fill="#475569">LIQUID GLASS EDITION</text>
       </g>
     </g>
@@ -87,8 +87,8 @@
     <text x="600" y="216" text-anchor="middle" font-family="'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif" font-size="22" font-weight="600" fill="#0f172a" letter-spacing="0.8">
       Windows 11 一体化本地系统控制中心
     </text>
-    <text x="600" y="246" text-anchor="middle" font-family="'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif" font-size="14" fill="#475569" letter-spacing="0.5">
-      原生 Win32 / COM / NT 热路径 · 液态玻璃透底 · CPU / 内存 / 双通道 IP 实时守护 · SQLite WAL 全量可回滚审计
+    <text x="600" y="246" text-anchor="middle" font-family="'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif" font-size="14" fill="#475569" letter-spacing="0.4">
+      原生 Win32 / ETW / COM 热路径 · 液态玻璃透底 · 梯子流量 / CPU 防卡顿 / 外设电量守护 · SQLite WAL 全量可回滚
     </text>
 
     <!-- 4 Frosted Telemetry Capsules -->

@@ -90,6 +90,9 @@
       case 'ui_mode_toggle':
         await appStore.setUiMode(appStore.settings.uiMode === 'simple' ? 'expert' : 'simple');
         break;
+      case 'lang_toggle':
+        await appStore.setLanguage(appStore.settings.language === 'en-US' ? 'zh-CN' : 'en-US');
+        break;
     }
   }
 

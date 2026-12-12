@@ -127,6 +127,10 @@ fn default_update_check_interval_hours() -> u32 {
     24
 }
 
+fn default_language() -> String {
+    "zh-CN".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -141,6 +145,9 @@ pub struct AppSettings {
     /// "simple" | "expert" — controls beginner-friendly vs full technical UI across modules.
     #[serde(default = "default_ui_mode")]
     pub ui_mode: String,
+    /// "zh-CN" | "en-US" — UI and system tray display language (default "zh-CN").
+    #[serde(default = "default_language")]
+    pub language: String,
     /// When closing the main window, keep running in system tray.
     pub close_to_tray: bool,
     /// Destroy the WebView2 instance when closing to tray so only ~10 MB Rust remains resident.
@@ -170,6 +177,7 @@ impl Default for AppSettings {
             glass_tint: "dusk".to_string(),
             window_backdrop: "acrylic".to_string(),
             ui_mode: "simple".to_string(),
+            language: "zh-CN".to_string(),
             close_to_tray: true,
             destroy_webview_on_close: true,
             elevation_mode: ElevationMode::Window,

@@ -303,10 +303,10 @@ export const MODULES: ModuleMeta[] = [
     group: 'base',
     code: '⚙',
     label: '软件设置',
-    shortDesc: '托盘销毁 WebView2 策略、UAC 短时授权窗、主题与数据库信息',
+    shortDesc: '语言切换、托盘销毁 WebView2 策略、UAC 短时授权窗、主题与数据库信息',
     phase: 'Phase 0',
     ready: true,
-    keywords: ['设置', '偏好', '托盘', 'webview', '内存', '主题', '深色', '浅色', '液态玻璃', '透底', '悬浮球', 'uac', '授权窗', '局域网', '更新', '自动更新', '预下载', '提醒', 'update', 'settings'],
+    keywords: ['设置', '偏好', '语言', '中英', '中文', '英文', 'language', 'english', 'i18n', '托盘', 'webview', '内存', '主题', '深色', '浅色', '液态玻璃', '透底', '悬浮球', 'uac', '授权窗', '局域网', '更新', '自动更新', '预下载', '提醒', 'update', 'settings'],
     scatteredEntries: [],
     plannedFeatures: [],
     nativeTools: [],
@@ -328,7 +328,7 @@ export interface PaletteItem {
   tab?: string;
   externalToolId?: string;
   nativeTool?: NativeToolId;
-  action?: 'awake_off' | 'awake_sys' | 'awake_disp' | 'unlock_uac' | 'lock_uac' | 'ping_uac' | 'unlock_cursor' | 'tray_only' | 'theme_toggle' | 'ui_mode_toggle';
+  action?: 'awake_off' | 'awake_sys' | 'awake_disp' | 'unlock_uac' | 'lock_uac' | 'ping_uac' | 'unlock_cursor' | 'tray_only' | 'theme_toggle' | 'ui_mode_toggle' | 'lang_toggle';
 }
 
 export interface SubToolShortcut {
@@ -484,6 +484,15 @@ export const PALETTE_ITEMS: PaletteItem[] = [
     subtitle: '循环切换跟随系统、浅色与深色外观',
     keywords: ['主题', '深色', '浅色', 'dark', 'light', 'theme'],
     action: 'theme_toggle',
+  },
+  {
+    id: 'act:lang_toggle',
+    category: '快捷操作',
+    title: '切换界面语言（简体中文 / English）',
+    subtitle: '即时切换全站与系统托盘语言（无需重启）',
+    keywords: ['语言', '中文', '英文', '英语', '中英', 'language', 'english', 'chinese', 'i18n', 'locale'],
+    badge: '中/EN',
+    action: 'lang_toggle',
   },
   // High-frequency native tools
   { id: 'tool:power', category: '系统原生工具', title: '打开旧版电源选项', subtitle: 'powercfg.cpl', keywords: ['电源', 'powercfg', '休眠', '睡眠'], nativeTool: 'power_options' },

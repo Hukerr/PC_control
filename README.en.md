@@ -1,0 +1,387 @@
+<div align="center">
+
+<a href="https://github.com/Hukerr/windeck/releases/latest">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.svg" />
+    <img src="./docs/assets/hero-dark.svg" alt="WinDeck — The Native Command Deck for Windows 11" width="100%" />
+  </picture>
+</a>
+
+<br /><br />
+
+<p>
+  <a href="https://github.com/Hukerr/windeck/releases/latest"><img src="https://img.shields.io/github/v/release/Hukerr/windeck?style=flat-square&label=RELEASE&color=0071e3&labelColor=0f1624" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/WIN11-x64-16a34a?style=flat-square&labelColor=0f1624" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/RUST-TAURI%20v2-d97706?style=flat-square&labelColor=0f1624" alt="Tauri v2 + Rust" />
+  <img src="https://img.shields.io/badge/UI-SVELTE%205-6d5dfc?style=flat-square&labelColor=0f1624" alt="Svelte 5" />
+  <img src="https://img.shields.io/badge/TRAY-~0.95%20MB-0ea5e9?style=flat-square&labelColor=0f1624" alt="Tray ~0.95 MB" />
+  <img src="https://img.shields.io/badge/TESTS-128%20PASSED-22c55e?style=flat-square&labelColor=0f1624" alt="128 Unit Tests Passed" />
+  <a href="https://github.com/Hukerr/windeck/releases"><img src="https://img.shields.io/github/downloads/Hukerr/windeck/total?style=flat-square&label=DOWNLOADS&color=475569&labelColor=0f1624" alt="Total Downloads" /></a>
+</p>
+
+<p>
+  <strong>🌐 Language / 语言：</strong>
+  <a href="./README.md">简体中文</a>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <strong>English</strong>
+</p>
+
+<p>
+  <strong>
+    <a href="#download-and-quick-start">Download</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#visual-tour">Visual Tour</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#core-highlights">Highlights</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#measured-benchmarks">Benchmarks</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#14-modules-overview">14 Modules</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#security-architecture">Security</a>
+    &nbsp;&nbsp;·&nbsp;&nbsp;
+    <a href="#build-from-source">Build</a>
+  </strong>
+</p>
+
+</div>
+
+<br />
+
+> **Bring order back to Windows 11.**  
+> Consolidates high-frequency controls scattered across Settings, legacy Control Panel, Task Manager, Services, Task Scheduler, Registry, Device Manager, and CLI tools into one **native Win32-powered, Liquid Glass, `~0.95 MB` tray-resident, locally auditable & rollback-capable** command deck — with instant **Chinese / English** switching built into Settings and the system tray.
+
+<br />
+
+<div align="center">
+  <a href="#visual-tour">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/overview-en-dark.png" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/screenshots/overview-en-light.png" />
+      <img src="./docs/assets/screenshots/overview-en-dark.png" alt="WinDeck Overview & Scenes — 12-Column Liquid Glass Bento Dashboard" width="100%" />
+    </picture>
+  </a>
+  <p><sub><strong>Overview &amp; Scenes · 12-Column Liquid Glass Bento Dashboard</strong> — Automatically adapts to GitHub dark/light theme. Features 3 dark ambient tints (<code>Dusk</code> · <code>Titanium</code> · <code>Warm</code>), native DWM <code>Acrylic / Mica</code> backdrop, customizable widgets, portable tool launcher, 4 live background guards, and one-click scene profiles.</sub></p>
+</div>
+
+---
+
+## Visual Tour
+
+### Per-App Proxy / VPN Traffic Monitor & SQLite History
+
+Stop guessing which background app quietly burned through tens of gigabytes of proxy bandwidth. Attaches natively to **Windows Kernel-Network ETW** paired with an embedded **offline APNIC CN IPv4/IPv6 table** (plus optional loopback **Clash / Mihomo / sing-box Controller API** for per-node attribution), excludes proxy core PIDs to prevent double counting, and persists hourly/daily/monthly stats locally in SQLite with quota alerts & CSV export.
+
+<div align="center">
+  <img src="./docs/assets/screenshots/proxy-traffic.png" alt="WinDeck Per-App Proxy and VPN Traffic Monitor" width="100%" />
+</div>
+
+<br />
+
+### Smart CPU Anti-Stutter Guard (ProBalance) & Stutter Diagnosis
+
+Mouse freezing during all-core Rust / C++ builds or video encodes? The pure-Rust guard tracks processes **grouped by executable name** (catching clusters like `24× rustc.exe`), automatically lowers priority / enables `EcoQoS`, and **reserves the lowest N fast P-cores for desktop & cursor input**, cleanly restoring original affinity and priority on cooldown or exit (with `create_time` PID-reuse verification). Also runs single-syscall `NtQuerySystemInformation(5)` diagnosis to expose PPL-protected `MsMpEng.exe` and `Memory Compression` without UAC or PowerShell.
+
+<div align="center">
+  <img src="./docs/assets/screenshots/cpu-guard.png" alt="WinDeck Smart CPU Anti-Stutter Guard and ProBalance Curve" width="100%" />
+</div>
+
+<br />
+
+### Everyday System Control Scenarios
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="./docs/assets/screenshots/wireless-battery.png">
+        <img src="./docs/assets/screenshots/wireless-battery.png" alt="Bluetooth and 2.4G Wireless Peripheral Battery Hub" width="100%" />
+      </a>
+      <p><strong>🔋 Bluetooth &amp; 2.4G Wireless Peripheral Battery</strong><br />
+      <sub>Zero vendor bloatware or kernel drivers: reads live battery via native CfgMgr32 + 14 read-only HID protocols (Logitech HID++, Razer, ASUS ROG OMNI, SteelSeries, HyperX, Corsair, CompX, MCHOSE, Xbox XInput, Switch &amp; BLE) with hotplug auto-refresh, low-battery alerts &amp; sleep cache.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="./docs/assets/screenshots/display-layout.png">
+        <img src="./docs/assets/screenshots/display-layout.png" alt="Multi-Monitor CCD Topology and Layout Presets" width="100%" />
+      </a>
+      <p><strong>🖥️ Multi-Monitor CCD Presets &amp; Per-App Audio Routing</strong><br />
+      <sub>Proportional 2D monitor map + native oversized screen-number overlays; save and switch exact hardware-path layouts with a <strong>15-second anti-black-screen auto-revert</strong>, alongside parallel DDC/CI hardware brightness and WASAPI per-app audio output routing.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="./docs/assets/screenshots/memory-floatball.png">
+        <img src="./docs/assets/screenshots/memory-floatball.png" alt="Continuous Memory Guard and Pure-Rust Desktop Floating Ball" width="100%" />
+      </a>
+      <p><strong>🧠 Continuous Memory Guard &amp; Pure-Rust Floating Ball</strong><br />
+      <sub>Live RAM curve with debounced cooldown silent release and high-commit swap warnings. Includes a <code>PER_MONITOR_AWARE_V2</code> native Win32 layered glass capsule/orb overlay that stays resident even after WebView2 is completely destroyed.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="./docs/assets/screenshots/ping-monitor.png">
+        <img src="./docs/assets/screenshots/ping-monitor.png" alt="Native ICMP Continuous Ping and Traceroute Jitter Chart" width="100%" />
+      </a>
+      <p><strong>📈 Native ICMP Continuous Ping &amp; Traceroute Map</strong><br />
+      <sub>Zero-subprocess <code>IcmpSendEcho</code> polling draws live RTT/jitter curves with average line and red packet-loss bars; run hop-by-hop Traceroute to pinpoint whether spikes occur at your router, ISP backbone, or international hop.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="./docs/assets/screenshots/tweaks-26h2.png">
+        <img src="./docs/assets/screenshots/tweaks-26h2.png" alt="Windows 11 26H2 Dual-Engine Classic Context Menu and Tweaks" width="100%" />
+      </a>
+      <p><strong>🖱️ Win11 26H2 Classic Context Menu &amp; System Repair</strong><br />
+      <sub>Full Win11 21H2–26H2 (Build 26300+) dual-engine classic context menu restoration, reversible HKCU "Open in Windows Terminal" pinning, native 26H2 modern menu tweaks, DISM/SFC repair, and safe non-elevated Explorer refresh.</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="./docs/assets/screenshots/cursor-guard.png">
+        <img src="./docs/assets/screenshots/cursor-guard.png" alt="ClipCursor Trap Detector and Global Hotkey Unlocker" width="100%" />
+      </a>
+      <p><strong>🎯 Cursor Trap Detector &amp; Global Hotkey Unlocker</strong><br />
+      <sub>Catches rogue windows trapping your mouse inside an invisible <code>ClipCursor</code> box, replays exact clip bounds across your multi-monitor layout, and frees your cursor automatically or via global hotkey <code>Ctrl+Alt+Shift+U</code>.</sub></p>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>🎨 Compare Side-by-Side: Liquid Glass Dark (Dusk) vs Frosted Light</strong></summary>
+
+<br />
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/assets/screenshots/overview-en-dark.png" alt="WinDeck Dark Liquid Glass Dusk Mode" width="100%" />
+      <sub><strong>Dark · Dusk</strong> · Also includes <code>Titanium</code> &amp; <code>Warm</code> dark tints</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/assets/screenshots/overview-en-light.png" alt="WinDeck Frosted Light Mode" width="100%" />
+      <sub><strong>Light · Frosted Glass</strong> · Follows Windows system theme automatically</sub>
+    </td>
+  </tr>
+</table>
+
+</details>
+
+---
+
+## Core Highlights
+
+<table>
+  <tr>
+    <td width="33.3%" valign="top">
+      <h4>🪶 Ultra-Light Tray Residency</h4>
+      <p>Closing the window <strong>destroys WebView2</strong> and shrinks SQLite page caches, leaving pure Rust at <code>~0.95 MB WS</code>; disabled guards park on a <code>Condvar</code> with zero polling.</p>
+    </td>
+    <td width="33.3%" valign="top">
+      <h4>⚡ Zero-PowerShell Fast Paths</h4>
+      <p>Health checks migrated completely to native Win32 / COM / NT APIs — cutting child RAM by <strong><code>-99.6%</code></strong> and speeding up the first 5 checks by <strong><code>11.3×</code></strong> across an 8-task background hub.</p>
+    </td>
+    <td width="33.3%" valign="top">
+      <h4>🧩 Customizable Bento Deck</h4>
+      <p>13 pin-able widget cards (Proxy Traffic, Wireless Battery, Portable Tools, Cursor Guard, Disks, Notes, etc.), drag-and-drop layout, Simple/Expert toggle, <strong>Chinese/English switch</strong>, and <code>Ctrl+K</code> palette.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33.3%" valign="top">
+      <h4>🌐 Isolated Dual-Channel IP Monitor</h4>
+      <p>Strictly separates CN direct and Global/Proxy exit probes with <strong>zero cross-region fallback</strong>; natively detects physical Ethernet/Wi-Fi vs <code>TUN</code> overlays and syncs to the Floating Ball.</p>
+    </td>
+    <td width="33.3%" valign="top">
+      <h4>🔁 Full Audit &amp; One-Click Rollback</h4>
+      <p>Every system modification flows through a typed <code>read → diff → snapshot → apply → audit</code> pipeline stored in local SQLite WAL, supporting one-click rollback with zero opaque tweaks.</p>
+    </td>
+    <td width="33.3%" valign="top">
+      <h4>🔄 Quiet Self-Updater</h4>
+      <p>Cooldown-gated (24h–7d) checks against official GitHub Releases with optional silent pre-download; verified via WinHTTP allowlist, constant-time SHA-256, and PE <code>MZ</code> header validation.</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Measured Benchmarks
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/benchmark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/benchmark-light.svg" />
+    <img src="./docs/assets/benchmark-dark.svg" alt="WinDeck Native Win32/COM Measured Benchmark" width="100%" />
+  </picture>
+</div>
+
+<details>
+<summary><strong>View Measured Breakdown (Win11 Pro 26300 · Core Ultra 9 285K)</strong></summary>
+
+| Metric | Legacy PowerShell Fan-Out | WinDeck Native Win32 / COM | Delta |
+| --- | ---: | ---: | ---: |
+| Concurrent Health-Check Subprocesses | `6` (`5× powershell.exe` + `pnputil`) | **`1`** (`pnputil.exe` only) | `-83.3%` |
+| Peak Subprocess Working Set (`WorkingSet`) | `364.8 MB` | **`5.4 MB`** | **`-98.5%`** |
+| Peak Subprocess Private RAM (`PrivateRAM`) | `306.4 MB` | **`1.2 MB`** | **`-99.6%`** |
+| Total Host + Child Peak RAM | `364.8 MB WS / 306.4 MB Priv` | **`27.3 MB WS / 6.3 MB Priv`** | **`-92.5% / -97.9%`** |
+| First 5 Uncached Health Checks | `2,519 ms` | **`223 ms`** | **`~11.3×`** |
+| Warm-Snapshot 6-Step Health Check | — | **`282–293 ms`** | Restore `0ms` · Disk `1ms` · Drivers `75ms` · Crash `75ms` |
+| Active Driver Registry Enumeration | `44` items (`1,625–1,986 ms`) | **`45` items (`~1–2 ms`)** | `OnlyWmi(0)` conservative parity |
+| Pure-Rust Tray Resident (Window Closed) | — | **`~0.95 MB WS / ~2.46 MB Priv`** | `0` child processes · `0 Hz` default idle |
+
+> Measured on unoptimized Debug builds; cold-NTFS first-pass app cache traversal is bounded by physical disk I/O (`~5.2–6.8 s`), while the first 5 checks still stream into the UI within `0–263 ms`.
+
+</details>
+
+---
+
+## 14 Modules Overview
+
+Organized into **14 lazily-loaded routes (70+ real capabilities)** — press `Ctrl + K` anywhere to fuzzy-search in English or Chinese.
+
+| Group | Module | Key Capabilities |
+| --- | --- | --- |
+| **Core Control** | **Overview & Scenes** | 12-column Bento telemetry, **13 customizable widgets & portable app launcher**, 4 guard toggles, scene profiles, one-click health check |
+| | **Startup Apps** | Aggregates 7 sources (Registry / Startup folders / Task Scheduler / MSIX & UWP), `StartupApproved` sync, soft-disable rollback, delayed/admin startup |
+| | **Power & Sleep** | Power plans & Ultimate Performance unlock, AC timeouts / Hibernate / Fast Startup, per-device wake control, Keep Awake, Win11 **EcoQoS** |
+| | **Schedules & Wake** | Countdown power actions, reboot straight to UEFI BIOS, managed recurring tasks (process-whitelist deferral), S3/S4 timed wake, **NTP sync & probe** |
+| **System Management** | **Services & Tasks** | Native SCM enumeration, hard-locked Microsoft core protection, start-mode snapshots & rollback, 3rd-party background task manager |
+| | **Network & Remote** | **Per-app Proxy/VPN traffic monitor & SQLite history**, **dual-channel IP monitor**, **4-stream speed test**, **ICMP Ping / Traceroute**, DNS bench, Hosts groups, Wi-Fi passwords, port inspector, RDP & WOL |
+| | **Display & Audio** | 2D multi-monitor map, native screen ID badges, **CCD presets (15s auto-revert)**, DDC/CI brightness, WASAPI **per-app mixer & output routing**, **BT/2.4G wireless battery**, pixel/keyboard tests |
+| | **Software & Drivers** | WinGet batch upgrade / search / JSON migration, **tiered Win11 UWP debloat**, DriverStore cleanup & backup, runtime checker |
+| **Advanced Tuning** | **Hardware & Cleanup** | **CPU Anti-Stutter Guard & stutter diagnosis**, **Cargo build jobs**, **Memory Guard & Floating Ball**, unprivileged NVMe SMART IOCTL & TRIM, space analyzer, cache cleanup |
+| | **Toolbox** | File Locksmith, Window Manager (pin/opacity/borderless/click-through), **Cursor Lock Guard (`ClipCursor` + global hotkey)**, **color picker / font preview / clipboard rescue**, external portable tool launcher |
+| | **Tweaks & Repair** | **Classic Win10 context menu (Win11 21H2–26H2 dual-engine) & 26H2 modern tweaks**, pinned Windows Terminal menu, **DISM / SFC / WinSxS repair**, Env Vars & PATH dedupe, WSL2 `.wslconfig` |
+| | **Security & Updates** | UAC levels, update pause & anti-reboot, **Defender dev-directory exclusions**, AI / Copilot / Recall / ad cleanup, rogue certificate blocker |
+| **Security & Core** | **Audit & BSOD** | SQLite WAL full operation audit & **one-click rollback**, System Restore Points, **BSOD Minidump & Event Log stop-code analyzer** |
+| | **Settings** | **Instant Chinese / English switch (default Chinese, synced to tray)**, Liquid Glass themes & DWM backdrop, WebView2 disposal policy, UAC timed window (60–1800s), quiet auto-updates & JSON backup |
+
+---
+
+## Security Architecture
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.svg" />
+    <img src="./docs/assets/architecture-dark.svg" alt="WinDeck 4-Layer Security and Rollback Architecture" width="100%" />
+  </picture>
+</div>
+
+<br />
+
+- **Zero Listening Ports & Explicit Network Boundaries**: No embedded background HTTP server; background guards (`ip_guard`, `proxy_traffic`, `cpu_guard`, etc.) default to `off` with `Condvar` zero-polling; update checks are strictly cooldown-gated against official GitHub Releases HTTPS-443 allowlists, and Clash/sing-box controller queries are locked to loopback (`127.0.0.1` / `localhost` / `::1`).
+- **Zero Arbitrary Shell Passthrough**: All mutations route through `130` strongly typed IPC commands, `91` allowlisted `ActionHandler`s, and `39` `ElevatedCommand`s persisted to SQLite WAL.
+- **On-Demand Short-Lived UAC Elevation**: Headless `--elevated-worker` communicates over a local named pipe hardened with SDDL ACLs, parent PID verification, one-time burn tokens, and constant-time comparison (`subtle`). Background guards **never trigger surprise UAC prompts**.
+- **Multi-Layer Read-Only & Hard-Lock Guards**: Protects critical kernel processes, core Microsoft services, active drivers, core UWP packages, WeChat/QQ chat logs, Ollama/LM Studio weights, WSL `.vhdx` disks, and drive-root Defender exclusions.
+
+<details>
+<summary><strong>Restraint List — What WinDeck Deliberately Refuses to Include</strong></summary>
+
+- ❌ No vulnerable `WinRing0` kernel drivers
+- ❌ No fake "registry junk cleaner" or anxiety-inducing health scores
+- ❌ No Explorer shell hook injection, adware, or telemetry
+- ❌ No unrelated bloat: local AI playgrounds, media transcoders, FPS overlays, cloud leaderboards, VPN tunnels, hardware spoofers, or ISO builders
+
+</details>
+
+---
+
+## Download and Quick Start
+
+Grab the latest release (**`v0.1.18`**, requires **Windows 11 x64**, reuses built-in WebView2) from [**GitHub Releases (Latest)**](https://github.com/Hukerr/windeck/releases/latest):
+
+| Artifact | Description | Size (`v0.1.18`) | Best For |
+| --- | --- | ---: | --- |
+| **`WinDeck-0.1.18-x64-setup.exe`** | Standard NSIS installer (with shortcuts & uninstaller) | `3.21 MB` | Standard desktop installation |
+| **`WinDeck-0.1.18-x64-portable.exe`** | Single-file portable binary (with verified in-place self-updater) | `9.42 MB` | Portable / pinned taskbar users |
+| **`SHA256SUMS.txt`** | SHA-256 verification manifest for all release artifacts | `193 B` | Integrity verification |
+
+### CLI Launch & Deep Links
+
+```powershell
+# Start directly into the pure-Rust system tray (zero WebView2 window created)
+windeck.exe --minimized
+
+# Jump directly to any module or tab (desktop shortcuts can also be generated in Toolbox)
+windeck.exe --open network:traffic   # Per-app proxy / VPN traffic monitor
+windeck.exe --open hardware:cpu      # CPU Anti-Stutter Guard & stutter diagnosis
+windeck.exe --open hardware:memory   # Continuous Memory Guard & Floating Ball
+windeck.exe --open display:bluetooth # Bluetooth & 2.4G wireless peripheral battery
+windeck.exe --open network:ping      # Continuous ICMP Ping & Traceroute
+windeck.exe --open toolbox:cursor    # ClipCursor trap detector & unlocker
+windeck.exe --open toolbox:utils     # Color picker, font preview & clipboard rescue
+windeck.exe --open security:defender # Defender developer exclusion whitelist
+```
+
+> Local data is stored at `%LOCALAPPDATA%\WinDeck\windeck.db` (SQLite WAL; automatically migrates legacy `%LOCALAPPDATA%\PCControl\pc_control.db` losslessly on first launch).
+
+---
+
+## Build from Source
+
+**Requirements**: Windows 11 x64 · Node.js 20+ & `pnpm` · Rust `1.82+` (MSVC toolchain, tested on `1.93.1`) · WebView2 Runtime (built into Win11)
+
+```bash
+# 1. Install frontend dependencies
+pnpm install
+
+# 2. Run hot-reload desktop dev mode
+pnpm tauri dev
+
+# 3. Quality gates (typecheck + frontend build + 128 Rust unit tests)
+pnpm check
+pnpm build
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# 4. Build Release portable binary / NSIS installer
+pnpm tauri build --no-bundle
+pnpm tauri build --bundles nsis
+```
+
+> 💡 **Multi-Core Build Tip**: Set `[build] jobs = <cores - 4>` in `%USERPROFILE%\.cargo\config.toml` (or configure it in one click inside WinDeck's `CPU Anti-Stutter` tab) to reserve fast cores for smooth desktop responsiveness while compiling.
+
+<details>
+<summary><strong>Tech Stack & Repository Layout</strong></summary>
+
+- **Desktop Shell & Native Core**: Tauri v2 · Rust (Edition 2021) · `windows = "0.58"` · `rusqlite = "0.32"` (bundled WAL) · `parking_lot` · `subtle`
+- **Frontend UI**: Svelte 5 (`Runes`) · TypeScript `5.8` · Vite 8 · Tailwind CSS v4 · `lucide-svelte`
+
+```text
+src/                              # Svelte 5 frontend (route-level dynamic import() chunks)
+├── App.svelte                    # Lazy shell, cross-tab background task bar, Ctrl+K listener
+├── app.css                       # Liquid Glass (Dark/Light/3 dark tints) styling system
+├── components/                   # WinDeckLogo / Topbar / Sidebar / CommandPalette / ToastHost
+│   └── panels/                   # ProxyTraffic / CpuGuard / Bluetooth / Ping / Cursor / FloatBall …
+├── lib/                          # types.ts / api.ts / i18n.ts / i18n-en.ts (lazy) / catalog.ts / stores/
+└── views/                        # 14 lazily-loaded main views
+src-tauri/src/
+├── main.rs                       # Intercepts --elevated-worker before WebView2 initialization
+├── lib.rs                        # Tauri entry, single-instance deep links, 130 IPCs & 15 events
+├── tray.rs                       # Pure-Rust bilingual tray menu, WebView2 disposal & cleanup
+├── elevation/                    # On-demand UAC pipe (SDDL + parent PID + burn token + subtle)
+└── core/                         # Pure-Rust core layer (zero tauri::* dependencies)
+    ├── engine.rs / store.rs      # Unified ActionEngine & SQLite WAL snapshots/audits/traffic DB
+    ├── actions/                  # 91 allowlisted ActionHandlers
+    ├── proxy_traffic.rs / cn_ip.rs # Kernel-Network ETW + offline APNIC tables + Clash API
+    ├── cpu_guard.rs              # ProBalance CPU guard, NtQuerySystemInformation(5), Cargo jobs
+    ├── cursor_guard.rs           # ClipCursor trap detector, RegisterHotKey & window matcher
+    ├── bluetooth.rs              # CfgMgr32 BT/BLE battery, WM_DEVICECHANGE hotplug & alerts
+    ├── wireless_hid.rs / _vendors.rs # 14 read-only 2.4G/USB wireless battery protocol engines
+    ├── ping_trace.rs             # iphlpapi native ICMP continuous Ping & Traceroute
+    ├── quick_tools.rs            # PMv2 pixel color picker, GDI font preview & clipboard rescue
+    ├── mem_guard.rs / float_ball.rs # Continuous memory guard + pure-Rust layered Floating Ball
+    ├── ip_guard.rs               # Isolated dual-channel public IP monitor (zero cross-fallback)
+    ├── display_ccd.rs            # CCD multi-monitor topology engine & 15s auto-revert
+    ├── specs.rs                  # Single-flight HealthCheckRunner + 45s warm cache + WMI COM
+    └── hardware.rs / software.rs / startup.rs / power.rs / tweaks.rs / sys_repair.rs / security.rs …
+docs/assets/                      # Dark/light adaptive SVG banners, charts & UI screenshots
+```
+
+</details>
+
+---
+
+<div align="center">
+
+<br />
+
+<img src="./docs/assets/logo.svg" alt="WinDeck" width="42" height="42" />
+
+<p><sub><strong>WINDECK</strong> — Engineered with Rust, native Win32 &amp; restraint.<br />If WinDeck makes your Windows 11 cleaner and smoother, consider leaving a ⭐ Star.</sub></p>
+
+</div>

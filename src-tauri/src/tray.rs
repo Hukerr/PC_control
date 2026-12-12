@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 use tauri::image::Image;
@@ -63,18 +63,40 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "windeck-tray";
 
 pub struct TrayHandles {
+    open_item: MenuItem<Wry>,
     update_item: MenuItem<Wry>,
+    release_item: MenuItem<Wry>,
     awake_off: CheckMenuItem<Wry>,
     awake_sys: CheckMenuItem<Wry>,
     awake_disp: CheckMenuItem<Wry>,
+    scene_daily: MenuItem<Wry>,
+    scene_gaming: MenuItem<Wry>,
+    scene_remote: MenuItem<Wry>,
+    scene_download: MenuItem<Wry>,
+    open_memory: MenuItem<Wry>,
+    open_cpu: MenuItem<Wry>,
+    open_cursor: MenuItem<Wry>,
+    open_ip: MenuItem<Wry>,
+    open_proxy_traffic: MenuItem<Wry>,
     mem_monitor: CheckMenuItem<Wry>,
+    mem_trim_now: MenuItem<Wry>,
     cpu_guard: CheckMenuItem<Wry>,
     cursor_guard: CheckMenuItem<Wry>,
+    cursor_unlock_now: MenuItem<Wry>,
     ip_monitor: CheckMenuItem<Wry>,
+    ip_check_now: MenuItem<Wry>,
     proxy_traffic: CheckMenuItem<Wry>,
     float_ball: CheckMenuItem<Wry>,
+    float_ball_reset: MenuItem<Wry>,
+    lock_item: MenuItem<Wry>,
+    quit_item: MenuItem<Wry>,
+    lang_is_en: AtomicBool,
     last_tooltip: parking_lot::Mutex<String>,
     last_update_label: parking_lot::Mutex<String>,
+}
+
+fn tr<'a>(is_en: bool, zh: &'a str, en: &'a str) -> &'a str {
+    if is_en { en } else { zh }
 }
 
 impl TrayHandles {
@@ -111,7 +133,8 @@ impl TrayHandles {
     }
 
     pub fn sync_update_status(&self, status: &crate::core::types::UpdateOverviewStatus) {
-        let label = format_tray_update_label(status);
+        let is_en = self.lang_is_en.load(Ordering::Relaxed);
+        let label = format_tray_update_label(status, is_en);
         let mut last = self.last_update_label.lock();
         if last.as_str() == label.as_str() {
             return;
@@ -120,30 +143,121 @@ impl TrayHandles {
         drop(last);
         let _ = self.update_item.set_text(&label);
     }
+
+    pub fn sync_language(
+        &self,
+        is_en: bool,
+        update_status: &crate::core::types::UpdateOverviewStatus,
+    ) {
+        let prev = self.lang_is_en.swap(is_en, Ordering::SeqCst);
+        if prev == is_en {
+            return;
+        }
+        let _ = self.open_item.set_text(tr(is_en, "打开控制中心", "Open WinDeck"));
+        let _ = self.release_item.set_text(tr(
+            is_en,
+            "转入纯托盘（释放窗口内存）",
+            "Minimize to Tray Only (Free WebView2)",
+        ));
+        let _ = self.awake_off.set_text(tr(is_en, "防休眠：关闭", "Keep Awake: Off"));
+        let _ = self.awake_sys.set_text(tr(
+            is_en,
+            "防休眠：保持系统唤醒（允许熄屏）",
+            "Keep Awake: System Only (Display May Sleep)",
+        ));
+        let _ = self.awake_disp.set_text(tr(
+            is_en,
+            "防休眠：保持系统与屏幕常亮",
+            "Keep Awake: System & Display On",
+        ));
+        let _ = self.scene_daily.set_text(tr(is_en, "场景：日常办公", "Scene: Daily Office"));
+        let _ = self.scene_gaming.set_text(tr(is_en, "场景：游戏全力", "Scene: Gaming Max"));
+        let _ = self.scene_remote.set_text(tr(is_en, "场景：远程无人值守", "Scene: Remote Unattended"));
+        let _ = self.scene_download.set_text(tr(is_en, "场景：夜间挂机下载", "Scene: Overnight Download"));
+        let _ = self.open_memory.set_text(tr(is_en, "打开内存实时监控", "Open Memory Monitor"));
+        let _ = self.open_cpu.set_text(tr(is_en, "打开 CPU 防卡顿与诊断", "Open CPU Anti-Stutter & Diagnosis"));
+        let _ = self.open_cursor.set_text(tr(is_en, "打开鼠标锁定抓凶与解锁", "Open Cursor Lock Guard"));
+        let _ = self.open_ip.set_text(tr(is_en, "打开 IP 变更监控", "Open IP Change Monitor"));
+        let _ = self.open_proxy_traffic.set_text(tr(is_en, "打开梯子流量统计", "Open Proxy Traffic Monitor"));
+        let _ = self.mem_monitor.set_text(tr(is_en, "后台持续监控内存", "Background Memory Guard"));
+        let _ = self.mem_trim_now.set_text(tr(is_en, "立即整理内存（温和）", "Trim Memory Now (Gentle)"));
+        let _ = self.cpu_guard.set_text(tr(is_en, "后台 CPU 防卡顿守护", "Background CPU Anti-Stutter Guard"));
+        let _ = self.cursor_guard.set_text(tr(is_en, "后台监控鼠标锁定 (ClipCursor)", "Background Cursor Lock Guard"));
+        let _ = self.cursor_unlock_now.set_text(tr(is_en, "立即解除鼠标锁定", "Unlock Cursor Now"));
+        let _ = self.ip_monitor.set_text(tr(is_en, "后台持续监控 IP 变更", "Background IP Monitor"));
+        let _ = self.ip_check_now.set_text(tr(is_en, "立即检测公网 IP", "Check Public IP Now"));
+        let _ = self.proxy_traffic.set_text(tr(is_en, "后台统计梯子流量", "Background Proxy Traffic Stats"));
+        let _ = self.float_ball.set_text(tr(is_en, "显示桌面状态悬浮球", "Show Desktop Floating Ball"));
+        let _ = self.float_ball_reset.set_text(tr(
+            is_en,
+            "重置悬浮球位置 / 解除穿透",
+            "Reset Floating Ball / Un-Click-Through",
+        ));
+        let _ = self.lock_item.set_text(tr(is_en, "立即锁定管理员授权", "Lock Elevation Now"));
+        let _ = self.quit_item.set_text(tr(is_en, "完全退出 WinDeck", "Quit WinDeck"));
+        self.sync_update_status(update_status);
+    }
 }
 
-fn format_tray_update_label(status: &crate::core::types::UpdateOverviewStatus) -> String {
+fn format_tray_update_label(
+    status: &crate::core::types::UpdateOverviewStatus,
+    is_en: bool,
+) -> String {
     if !status.has_available_update {
-        return "检查 WinDeck 更新".to_string();
+        return tr(is_en, "检查 WinDeck 更新", "Check for WinDeck Updates").to_string();
     }
     let tag = status
         .latest
         .as_ref()
         .map(|l| l.latest_tag.as_str())
-        .unwrap_or("新版");
+        .unwrap_or(if is_en { "New" } else { "新版" });
     if status.is_staged_ready {
         if status.download.apply_mode.as_deref() == Some("nsis") {
-            return format!("★ 安装已就绪更新 {tag}");
+            return if is_en {
+                format!("★ Install Ready Update {tag}")
+            } else {
+                format!("★ 安装已就绪更新 {tag}")
+            };
         }
-        return format!("★ 重启更新到 {tag}（已就绪）");
+        return if is_en {
+            format!("★ Restart & Update to {tag} (Ready)")
+        } else {
+            format!("★ 重启更新到 {tag}（已就绪）")
+        };
     }
     if matches!(
         status.download.phase.as_str(),
         "fetching_checksum" | "downloading" | "verifying"
     ) {
-        return format!("正在后台预下载 {tag}…");
+        return if is_en {
+            format!("Pre-downloading {tag}…")
+        } else {
+            format!("正在后台预下载 {tag}…")
+        };
     }
-    format!("发现新版本 {tag}（点击更新）")
+    if is_en {
+        format!("Update Available {tag} (Click to Update)")
+    } else {
+        format!("发现新版本 {tag}（点击更新）")
+    }
+}
+
+pub fn sync_tray_language(app: &AppHandle, language: &str) {
+    let is_en = language == "en-US";
+    let state = app.state::<AppState>();
+    let update_status = state.engine.get_update_overview();
+    {
+        let guard = state.tray.lock();
+        if let Some(handles) = guard.as_ref() {
+            handles.sync_language(is_en, &update_status);
+        }
+    }
+    let default_tip = tr(
+        is_en,
+        "WinDeck — 系统控制中心（低占用托盘常驻）",
+        "WinDeck — System Control Center (Low-Footprint Tray)",
+    );
+    update_tray_tooltip(app, default_tip);
 }
 
 pub fn sync_tray_update_status(
@@ -177,10 +291,21 @@ pub fn update_tray_tooltip(app: &AppHandle, text: &str) {
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
+    let is_en = app
+        .state::<AppState>()
+        .engine
+        .get_settings()
+        .map(|s| s.language == "en-US")
+        .unwrap_or(false);
     let initial_update = app.state::<AppState>().engine.get_update_overview();
-    let initial_update_label = format_tray_update_label(&initial_update);
+    let initial_update_label = format_tray_update_label(&initial_update, is_en);
+    let initial_tooltip = tr(
+        is_en,
+        "WinDeck — 系统控制中心（低占用托盘常驻）",
+        "WinDeck — System Control Center (Low-Footprint Tray)",
+    );
 
-    let open_item = MenuItem::with_id(app, "open", "打开控制中心", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", tr(is_en, "打开控制中心", "Open WinDeck"), true, None::<&str>)?;
     let update_item = MenuItem::with_id(
         app,
         "update_action",
@@ -191,7 +316,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let release_item = MenuItem::with_id(
         app,
         "release_window",
-        "转入纯托盘（释放窗口内存）",
+        tr(is_en, "转入纯托盘（释放窗口内存）", "Minimize to Tray Only (Free WebView2)"),
         true,
         None::<&str>,
     )?;
@@ -200,7 +325,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let awake_off = CheckMenuItem::with_id(
         app,
         "awake_off",
-        "防休眠：关闭",
+        tr(is_en, "防休眠：关闭", "Keep Awake: Off"),
         true,
         true,
         None::<&str>,
@@ -208,7 +333,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let awake_sys = CheckMenuItem::with_id(
         app,
         "awake_sys",
-        "防休眠：保持系统唤醒（允许熄屏）",
+        tr(is_en, "防休眠：保持系统唤醒（允许熄屏）", "Keep Awake: System Only (Display May Sleep)"),
         true,
         false,
         None::<&str>,
@@ -216,29 +341,29 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let awake_disp = CheckMenuItem::with_id(
         app,
         "awake_disp",
-        "防休眠：保持系统与屏幕常亮",
+        tr(is_en, "防休眠：保持系统与屏幕常亮", "Keep Awake: System & Display On"),
         true,
         false,
         None::<&str>,
     )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let scene_daily = MenuItem::with_id(app, "scene_daily", "场景：日常办公", true, None::<&str>)?;
-    let scene_gaming = MenuItem::with_id(app, "scene_gaming", "场景：游戏全力", true, None::<&str>)?;
-    let scene_remote = MenuItem::with_id(app, "scene_remote", "场景：远程无人值守", true, None::<&str>)?;
-    let scene_download = MenuItem::with_id(app, "scene_download", "场景：夜间挂机下载", true, None::<&str>)?;
+    let scene_daily = MenuItem::with_id(app, "scene_daily", tr(is_en, "场景：日常办公", "Scene: Daily Office"), true, None::<&str>)?;
+    let scene_gaming = MenuItem::with_id(app, "scene_gaming", tr(is_en, "场景：游戏全力", "Scene: Gaming Max"), true, None::<&str>)?;
+    let scene_remote = MenuItem::with_id(app, "scene_remote", tr(is_en, "场景：远程无人值守", "Scene: Remote Unattended"), true, None::<&str>)?;
+    let scene_download = MenuItem::with_id(app, "scene_download", tr(is_en, "场景：夜间挂机下载", "Scene: Overnight Download"), true, None::<&str>)?;
     let sep_scene = PredefinedMenuItem::separator(app)?;
 
-    let open_memory = MenuItem::with_id(app, "open_memory", "打开内存实时监控", true, None::<&str>)?;
-    let open_cpu = MenuItem::with_id(app, "open_cpu", "打开 CPU 防卡顿与诊断", true, None::<&str>)?;
-    let open_cursor = MenuItem::with_id(app, "open_cursor", "打开鼠标锁定抓凶与解锁", true, None::<&str>)?;
-    let open_ip = MenuItem::with_id(app, "open_ip", "打开 IP 变更监控", true, None::<&str>)?;
+    let open_memory = MenuItem::with_id(app, "open_memory", tr(is_en, "打开内存实时监控", "Open Memory Monitor"), true, None::<&str>)?;
+    let open_cpu = MenuItem::with_id(app, "open_cpu", tr(is_en, "打开 CPU 防卡顿与诊断", "Open CPU Anti-Stutter & Diagnosis"), true, None::<&str>)?;
+    let open_cursor = MenuItem::with_id(app, "open_cursor", tr(is_en, "打开鼠标锁定抓凶与解锁", "Open Cursor Lock Guard"), true, None::<&str>)?;
+    let open_ip = MenuItem::with_id(app, "open_ip", tr(is_en, "打开 IP 变更监控", "Open IP Change Monitor"), true, None::<&str>)?;
     let open_proxy_traffic =
-        MenuItem::with_id(app, "open_proxy_traffic", "打开梯子流量统计", true, None::<&str>)?;
+        MenuItem::with_id(app, "open_proxy_traffic", tr(is_en, "打开梯子流量统计", "Open Proxy Traffic Monitor"), true, None::<&str>)?;
     let mem_monitor_enabled = app.state::<AppState>().mem_guard.status().config.monitor_enabled;
     let mem_monitor = CheckMenuItem::with_id(
         app,
         "mem_monitor_toggle",
-        "后台持续监控内存",
+        tr(is_en, "后台持续监控内存", "Background Memory Guard"),
         true,
         mem_monitor_enabled,
         None::<&str>,
@@ -247,7 +372,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let cpu_guard = CheckMenuItem::with_id(
         app,
         "cpu_guard_toggle",
-        "后台 CPU 防卡顿守护",
+        tr(is_en, "后台 CPU 防卡顿守护", "Background CPU Anti-Stutter Guard"),
         true,
         cpu_guard_enabled,
         None::<&str>,
@@ -256,7 +381,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let cursor_guard = CheckMenuItem::with_id(
         app,
         "cursor_guard_toggle",
-        "后台监控鼠标锁定 (ClipCursor)",
+        tr(is_en, "后台监控鼠标锁定 (ClipCursor)", "Background Cursor Lock Guard"),
         true,
         cursor_guard_enabled,
         None::<&str>,
@@ -264,14 +389,14 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let cursor_unlock_now = MenuItem::with_id(
         app,
         "cursor_unlock_now",
-        "立即解除鼠标锁定",
+        tr(is_en, "立即解除鼠标锁定", "Unlock Cursor Now"),
         true,
         None::<&str>,
     )?;
     let mem_trim_now = MenuItem::with_id(
         app,
         "mem_trim_now",
-        "立即整理内存（温和）",
+        tr(is_en, "立即整理内存（温和）", "Trim Memory Now (Gentle)"),
         true,
         None::<&str>,
     )?;
@@ -279,7 +404,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let ip_monitor = CheckMenuItem::with_id(
         app,
         "ip_monitor_toggle",
-        "后台持续监控 IP 变更",
+        tr(is_en, "后台持续监控 IP 变更", "Background IP Monitor"),
         true,
         ip_monitor_enabled,
         None::<&str>,
@@ -287,7 +412,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let ip_check_now = MenuItem::with_id(
         app,
         "ip_check_now",
-        "立即检测公网 IP",
+        tr(is_en, "立即检测公网 IP", "Check Public IP Now"),
         true,
         None::<&str>,
     )?;
@@ -295,7 +420,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let proxy_traffic = CheckMenuItem::with_id(
         app,
         "proxy_traffic_toggle",
-        "后台统计梯子流量",
+        tr(is_en, "后台统计梯子流量", "Background Proxy Traffic Stats"),
         true,
         proxy_traffic_enabled,
         None::<&str>,
@@ -304,7 +429,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let float_ball = CheckMenuItem::with_id(
         app,
         "float_ball_toggle",
-        "显示桌面状态悬浮球",
+        tr(is_en, "显示桌面状态悬浮球", "Show Desktop Floating Ball"),
         true,
         fb_enabled,
         None::<&str>,
@@ -312,7 +437,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let float_ball_reset = MenuItem::with_id(
         app,
         "float_ball_reset",
-        "重置悬浮球位置 / 解除穿透",
+        tr(is_en, "重置悬浮球位置 / 解除穿透", "Reset Floating Ball / Un-Click-Through"),
         true,
         None::<&str>,
     )?;
@@ -321,12 +446,12 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
     let lock_item = MenuItem::with_id(
         app,
         "lock_elevation",
-        "立即锁定管理员授权",
+        tr(is_en, "立即锁定管理员授权", "Lock Elevation Now"),
         true,
         None::<&str>,
     )?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "完全退出 WinDeck", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", tr(is_en, "完全退出 WinDeck", "Quit WinDeck"), true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -370,7 +495,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .tooltip("WinDeck — 系统控制中心（低占用托盘常驻）")
+        .tooltip(initial_tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -574,19 +699,35 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
         .build(app)?;
 
     Ok(TrayHandles {
+        open_item,
         update_item,
+        release_item,
         awake_off,
         awake_sys,
         awake_disp,
+        scene_daily,
+        scene_gaming,
+        scene_remote,
+        scene_download,
+        open_memory,
+        open_cpu,
+        open_cursor,
+        open_ip,
+        open_proxy_traffic,
         mem_monitor,
+        mem_trim_now,
         cpu_guard,
         cursor_guard,
+        cursor_unlock_now,
         ip_monitor,
+        ip_check_now,
         proxy_traffic,
         float_ball,
-        last_tooltip: parking_lot::Mutex::new(
-            "WinDeck — 系统控制中心（低占用托盘常驻）".to_string(),
-        ),
+        float_ball_reset,
+        lock_item,
+        quit_item,
+        lang_is_en: AtomicBool::new(is_en),
+        last_tooltip: parking_lot::Mutex::new(initial_tooltip.to_string()),
         last_update_label: parking_lot::Mutex::new(initial_update_label),
     })
 }

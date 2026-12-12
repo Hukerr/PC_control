@@ -1,12 +1,14 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { api, formatApiError, isTauriRuntime } from '../api';
 import { getModuleMeta, MODULES } from '../catalog';
+import { applyAppLanguage, destroyI18n, normalizeLanguage } from '../i18n';
 import {
   createDefaultDashboardLayout,
   DEFAULT_DASHBOARD_SECTION_ORDER,
 } from '../widgets';
 import type {
   ActionSpec,
+  AppLanguage,
   AppSettings,
   AuditEntry,
   BluetoothGuardTick,
@@ -50,6 +52,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   glassTint: 'dusk',
   windowBackdrop: 'acrylic',
   uiMode: 'simple',
+  language: 'zh-CN',
   closeToTray: true,
   destroyWebviewOnClose: true,
   elevationMode: 'window',
@@ -536,6 +539,7 @@ class AppStore {
       this.settings = {
         ...DEFAULT_SETTINGS,
         ...settings,
+        language: normalizeLanguage(settings.language),
       };
       this.nativeBackdropActive = Boolean(nativeBg);
       this.applyTheme(
@@ -543,6 +547,7 @@ class AppStore {
         this.settings.glassTint,
         this.settings.windowBackdrop,
       );
+      void applyAppLanguage(this.settings.language);
       this.overview = overview;
       this.elevation = elevation;
       this.favorites = favorites;
@@ -897,25 +902,45 @@ class AppStore {
   }
 
   async saveSettings(next: AppSettings, silent = false) {
-    const normalized: AppSettings = { ...DEFAULT_SETTINGS, ...next };
+    const normalized: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      ...next,
+      language: normalizeLanguage(next.language),
+    };
     this.settings = normalized;
     this.applyTheme(normalized.theme, normalized.glassTint, normalized.windowBackdrop);
+    void applyAppLanguage(normalized.language);
     if (!this.inTauri) return;
     try {
       const saved = await api.saveSettings(normalized);
       const nativeBg = await api.getNativeBackdropActive().catch(() => this.nativeBackdropActive);
-      this.settings = { ...DEFAULT_SETTINGS, ...saved };
+      this.settings = {
+        ...DEFAULT_SETTINGS,
+        ...saved,
+        language: normalizeLanguage(saved.language),
+      };
       this.nativeBackdropActive = Boolean(nativeBg);
       this.applyTheme(
         this.settings.theme,
         this.settings.glassTint,
         this.settings.windowBackdrop,
       );
+      void applyAppLanguage(this.settings.language);
       await this.refreshElevation();
       if (!silent) this.pushToast('ok', '设置已保存');
     } catch (err) {
       this.pushToast('error', `保存设置失败：${formatApiError(err)}`);
     }
+  }
+
+  async setLanguage(language: AppLanguage) {
+    const normalized = normalizeLanguage(language);
+    if (this.settings.language === normalized) return;
+    await this.saveSettings({ ...this.settings, language: normalized }, true);
+    this.pushToast(
+      'ok',
+      normalized === 'en-US' ? 'Language switched to English' : '界面语言已切换为简体中文',
+    );
   }
 
   async setGlassTint(glassTint: GlassTint) {
@@ -1139,6 +1164,7 @@ class AppStore {
       clearTimeout(this.autoUpdateTimer);
       this.autoUpdateTimer = null;
     }
+    destroyI18n();
   }
 }
 

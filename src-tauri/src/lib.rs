@@ -228,6 +228,7 @@ fn save_settings(
     let saved = state.engine.save_settings(settings)?;
     state.float_ball.sync_app_theme(&saved.theme);
     tray::sync_main_window_backdrop(&app, &saved.theme, &saved.window_backdrop);
+    tray::sync_tray_language(&app, &saved.language);
     Ok(saved)
 }
 

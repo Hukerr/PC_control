@@ -56,7 +56,7 @@
   let lastNotifiedPhase = '';
 
   let currentVersion = $derived(
-    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.17',
+    appStore.lastUpdateCheck?.currentVersion ?? appStore.overview?.appVersion ?? '0.1.18',
   );
   let installMode = $derived(
     appStore.lastUpdateCheck?.installMode ?? appStore.overview?.appInstallMode ?? 'portable',
@@ -944,6 +944,58 @@
         {/if}
       </div>
     {/if}
+  </section>
+
+  <!-- Language Switcher (Default zh-CN / Instant English) -->
+  <section class="rounded-xl border border-border bg-panel p-5 space-y-3.5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <Globe size={16} class="text-accent" />
+        <h3 class="text-[14.5px] font-semibold text-ink">界面语言 / Language</h3>
+      </div>
+      <span
+        data-no-i18n
+        class="rounded-full bg-surface px-2.5 py-0.5 font-mono text-[11px] text-ink-muted ring-1 ring-border"
+      >
+        {appStore.settings.language === 'en-US' ? 'English (en-US)' : '简体中文 (zh-CN)'}
+      </span>
+    </div>
+    <div class="grid grid-cols-1 gap-2.5 border-t border-border pt-3.5 sm:grid-cols-2">
+      <button
+        type="button"
+        onclick={() => void appStore.setLanguage('zh-CN')}
+        class="rounded-xl border p-3.5 text-left transition-colors cursor-pointer {appStore.settings.language !== 'en-US'
+          ? 'border-accent bg-accent-soft ring-1 ring-accent/25'
+          : 'border-border bg-panel-alt hover:border-border-strong'}"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span data-no-i18n class="text-[13.5px] font-semibold text-ink">简体中文</span>
+          <span class="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-muted ring-1 ring-border">
+            默认
+          </span>
+        </div>
+        <p class="mt-1 text-[12px] text-ink-subtle leading-relaxed">
+          全站界面与系统托盘默认使用简体中文显示
+        </p>
+      </button>
+      <button
+        type="button"
+        onclick={() => void appStore.setLanguage('en-US')}
+        class="rounded-xl border p-3.5 text-left transition-colors cursor-pointer {appStore.settings.language === 'en-US'
+          ? 'border-accent bg-accent-soft ring-1 ring-accent/25'
+          : 'border-border bg-panel-alt hover:border-border-strong'}"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span data-no-i18n class="text-[13.5px] font-semibold text-ink">English</span>
+          <span class="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent">
+            即时切换
+          </span>
+        </div>
+        <p data-no-i18n class="mt-1 text-[12px] text-ink-subtle leading-relaxed">
+          Switch UI and system tray to English immediately (saved locally, no restart needed)
+        </p>
+      </button>
+    </div>
   </section>
 
   <!-- Appearance & UI Mode -->

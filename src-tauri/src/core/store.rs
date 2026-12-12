@@ -219,6 +219,9 @@ impl Store {
                 "system".to_string()
             };
         }
+        if !matches!(settings.language.as_str(), "zh-CN" | "en-US") {
+            settings.language = "zh-CN".to_string();
+        }
         Ok(settings)
     }
 
@@ -235,6 +238,9 @@ impl Store {
         }
         if !matches!(settings.ui_mode.as_str(), "simple" | "expert") {
             settings.ui_mode = "simple".to_string();
+        }
+        if !matches!(settings.language.as_str(), "zh-CN" | "en-US") {
+            settings.language = "zh-CN".to_string();
         }
         // Phase 0 intentionally keeps LAN Web API disabled until explicit opt-in phase.
         settings.lan_api_enabled = false;
@@ -997,9 +1003,20 @@ mod tests {
         assert_eq!(parsed.glass_tint, "dusk");
         assert_eq!(parsed.window_backdrop, "acrylic");
         assert_eq!(parsed.ui_mode, "expert");
+        assert_eq!(parsed.language, "zh-CN");
         assert!(!parsed.auto_check_updates);
         assert!(parsed.auto_predownload_updates);
         assert_eq!(parsed.update_check_interval_hours, 24);
+
+        // Language roundtrip and invalid fallback.
+        let mut s_lang = store.get_settings().unwrap();
+        assert_eq!(s_lang.language, "zh-CN");
+        s_lang.language = "en-US".to_string();
+        assert_eq!(store.save_settings(s_lang).unwrap().language, "en-US");
+        assert_eq!(store.get_settings().unwrap().language, "en-US");
+        let mut s_bad = store.get_settings().unwrap();
+        s_bad.language = "fr-FR".to_string();
+        assert_eq!(store.save_settings(s_bad).unwrap().language, "zh-CN");
 
         // Removed legacy theme falls back safely to dark on read.
         store
