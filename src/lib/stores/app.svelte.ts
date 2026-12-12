@@ -3,6 +3,11 @@ import { api, formatApiError, isTauriRuntime } from '../api';
 import { getModuleMeta, MODULES } from '../catalog';
 import { applyAppLanguage, destroyI18n, normalizeLanguage } from '../i18n';
 import {
+  resolveFeatureLocation,
+  type FeatureResolution,
+  type PrimaryHubId,
+} from '../navigation';
+import {
   createDefaultDashboardLayout,
   DEFAULT_DASHBOARD_SECTION_ORDER,
 } from '../widgets';
@@ -79,6 +84,10 @@ class AppStore {
 
   activeRoute = $state<RouteId>('overview');
   activeTab = $state<string | null>(null);
+  resolvedTab = $state<string | null>(null);
+  activeHub = $state<PrimaryHubId | null>(null);
+  lastHubId = $state<PrimaryHubId | null>(null);
+  advancedExpanded = $state(false);
   tabRequestNonce = $state(0);
   paletteOpen = $state(false);
   loading = $state(false);
@@ -135,17 +144,56 @@ class AppStore {
   private lastProxyQuotaAlert = '';
   private ipNotifyToast = true;
 
-  navigate(route: RouteId, tab: string | null = null, labelOverride?: string) {
+  get currentLocation(): FeatureResolution {
+    if (this.activeHub) {
+      return { hub: null, feature: null, advanced: null };
+    }
+    return resolveFeatureLocation(this.activeRoute, this.resolvedTab, this.lastHubId);
+  }
+
+  get isFocusedDetail(): boolean {
+    if (this.activeHub !== null) return false;
+    if (this.activeRoute === 'overview' || this.activeRoute === 'settings') return false;
+    const loc = this.currentLocation;
+    return loc.hub !== null || Boolean(loc.advanced?.focusedSingleTab);
+  }
+
+  openHub(hubId: PrimaryHubId) {
+    this.activeHub = hubId;
+    this.lastHubId = hubId;
+    this.paletteOpen = false;
+  }
+
+  navigate(
+    route: RouteId,
+    tab: string | null = null,
+    labelOverride?: string,
+    fromHub: PrimaryHubId | null = null,
+  ) {
+    this.activeHub = null;
     this.activeRoute = route;
     this.activeTab = tab;
+    this.resolvedTab = tab;
+    if (fromHub !== null) {
+      this.lastHubId = fromHub;
+    } else if (route === 'overview' || route === 'settings') {
+      this.lastHubId = null;
+    } else {
+      const resolved = resolveFeatureLocation(route, tab, null);
+      this.lastHubId = resolved.hub?.id ?? null;
+      if (resolved.advanced) {
+        this.advancedExpanded = true;
+      }
+    }
     if (tab !== null) {
       this.tabRequestNonce += 1;
     }
     this.paletteOpen = false;
     if (this.inTauri) {
       if (route !== 'overview' || tab) {
+        const loc = resolveFeatureLocation(route, tab, this.lastHubId);
         const meta = getModuleMeta(route);
-        const lbl = labelOverride || meta.label;
+        const lbl = labelOverride || loc.feature?.title || loc.advanced?.label || meta.label;
         void api
           .recordHistory(route, tab, lbl)
           .then((h) => (this.history = h))
@@ -157,6 +205,27 @@ class AppStore {
         void this.refreshOverview();
       }
     }
+  }
+
+  syncCurrentTab(route: RouteId, tab: string | null) {
+    if (this.activeRoute === route && this.activeHub === null) {
+      this.resolvedTab = tab;
+    }
+  }
+
+  returnToParentHub(): boolean {
+    if (this.activeHub !== null) return false;
+    if (this.activeRoute === 'overview' || this.activeRoute === 'settings') return false;
+    const loc = this.currentLocation;
+    if (loc.hub) {
+      this.openHub(loc.hub.id);
+      return true;
+    }
+    if (loc.advanced) {
+      this.navigate('overview');
+      return true;
+    }
+    return false;
   }
 
   applyDeepLink(raw: string) {
@@ -541,6 +610,7 @@ class AppStore {
         ...settings,
         language: normalizeLanguage(settings.language),
       };
+      this.advancedExpanded = this.settings.uiMode === 'expert';
       this.nativeBackdropActive = Boolean(nativeBg);
       this.applyTheme(
         this.settings.theme,
@@ -968,6 +1038,11 @@ class AppStore {
   async setUiMode(mode: UiMode) {
     if (this.settings.uiMode === mode) return;
     await this.saveSettings({ ...this.settings, uiMode: mode }, true);
+    if (mode === 'expert') {
+      this.advancedExpanded = true;
+    } else if (!this.currentLocation.advanced) {
+      this.advancedExpanded = false;
+    }
     this.pushToast('info', mode === 'simple' ? '已切换为「简单模式」（只看大白话与常用开关）' : '已切换为「专业模式」（显示完整路径与高级参数）');
   }
 

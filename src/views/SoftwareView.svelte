@@ -406,7 +406,8 @@
 </script>
 
 <div class="mx-auto {isSimple ? 'max-w-5xl space-y-4' : 'max-w-6xl space-y-5'}">
-  <!-- Header -->
+  <!-- Header & Sub-tabs (hidden in focused Hub drill-down mode) -->
+  {#if !appStore.isFocusedDetail}
   <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel p-4">
     <div>
       <h2 class="text-[16px] font-semibold text-ink">
@@ -465,6 +466,7 @@
       </button>
     {/each}
   </div>
+  {/if}
 
   <!-- TAB 1: WinGet Software Manager -->
   {#if tab === 'apps'}

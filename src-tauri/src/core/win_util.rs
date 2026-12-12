@@ -1056,6 +1056,18 @@ pub fn broadcast_setting_change(area: &str) {
     }
 }
 
+/// Notifies Windows Explorer that shell file associations, `ShellNew` templates,
+/// or context menu verbs changed so menus refresh immediately.
+pub fn notify_shell_assoc_changed() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+        unsafe {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        }
+    }
+}
+
 /// Converts a Windows path into UTF-16 code units (without trailing NUL), using `\\?\` when long.
 #[cfg(windows)]
 pub(crate) fn path_to_wide_no_nul(path: &Path) -> Vec<u16> {
@@ -1661,9 +1673,10 @@ pub mod reg {
     };
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW,
-        RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-        HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY,
-        REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+        RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegRenameKey, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY,
+        KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ,
+        REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
     };
 
     use super::to_wide;
@@ -2103,6 +2116,109 @@ pub mod reg {
             )
         };
         err == ERROR_SUCCESS
+    }
+
+    pub fn read_multi_sz(
+        hive: RegHive,
+        subkey: &str,
+        value_name: &str,
+        wow64_32: bool,
+    ) -> Vec<String> {
+        let Some(guard) = open_read(hive, subkey, wow64_32) else {
+            return Vec::new();
+        };
+        let name = to_wide(value_name);
+        let mut rtype = REG_VALUE_TYPE::default();
+        let mut size = 0u32;
+        let err = unsafe {
+            RegQueryValueExW(
+                guard.0,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut rtype),
+                None,
+                Some(&mut size),
+            )
+        };
+        if err != ERROR_SUCCESS || size == 0 || rtype != REG_MULTI_SZ {
+            return Vec::new();
+        }
+        let mut bytes = vec![0u8; size as usize];
+        let err = unsafe {
+            RegQueryValueExW(
+                guard.0,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut rtype),
+                Some(bytes.as_mut_ptr()),
+                Some(&mut size),
+            )
+        };
+        if err != ERROR_SUCCESS {
+            return Vec::new();
+        }
+        let u16s: Vec<u16> = bytes[..(size as usize)]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        u16s.split(|&c| c == 0)
+            .filter(|s| !s.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect()
+    }
+
+    pub fn rename_subkey(
+        hive: RegHive,
+        parent_subkey: &str,
+        old_name: &str,
+        new_name: &str,
+        wow64_32: bool,
+    ) -> AppResult<()> {
+        let parent_w = to_wide(parent_subkey);
+        let mut hparent = HKEY::default();
+        let open_err = unsafe {
+            RegOpenKeyExW(
+                hive_to_hkey(hive),
+                PCWSTR(parent_w.as_ptr()),
+                0,
+                KEY_WRITE | REG_SAM_FLAGS(0x0001_0000) | view_flag(wow64_32),
+                &mut hparent,
+            )
+        };
+        if open_err == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if open_err == ERROR_ACCESS_DENIED {
+            return Err(AppError::ElevationRequired(format!(
+                "修改注册表键 {parent_subkey}\\{old_name} 需要管理员权限"
+            )));
+        }
+        if open_err != ERROR_SUCCESS {
+            return Err(AppError::System(format!(
+                "打开父注册表键失败 ({parent_subkey}): {open_err:?}"
+            )));
+        }
+        let guard = KeyGuard(hparent);
+        let old_w = to_wide(old_name);
+        let new_w = to_wide(new_name);
+        let err = unsafe {
+            RegRenameKey(
+                guard.0,
+                PCWSTR(old_w.as_ptr()),
+                PCWSTR(new_w.as_ptr()),
+            )
+        };
+        if err == ERROR_SUCCESS || err == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else if err == ERROR_ACCESS_DENIED {
+            Err(AppError::ElevationRequired(format!(
+                "重命名注册表键 {parent_subkey}\\{old_name} 需要管理员权限"
+            )))
+        } else {
+            Err(AppError::System(format!(
+                "重命名注册表键失败 ({old_name} -> {new_name}): {err:?}"
+            )))
+        }
     }
 
     pub fn delete_tree(hive: RegHive, subkey: &str) -> AppResult<()> {

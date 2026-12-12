@@ -248,6 +248,7 @@
 </script>
 
 <div class="mx-auto {isSimple ? 'max-w-5xl space-y-4' : 'max-w-6xl space-y-5'}">
+  {#if !appStore.isFocusedDetail}
   <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel p-4">
     <div>
       <h2 class="text-[16px] font-semibold text-ink">
@@ -309,6 +310,7 @@
       </button>
     {/each}
   </div>
+  {/if}
 
   {#if tab === 'specs'}
     <HardwareSpecsPanel />

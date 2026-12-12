@@ -379,46 +379,61 @@
 </script>
 
 <div class="mx-auto {isSimple ? 'max-w-5xl space-y-4' : 'max-w-6xl space-y-5'}">
-  <!-- Header -->
-  <section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-5 py-4">
-    <div class="space-y-0.5">
-      {#if isSimple}
-        <h2 class="text-[16px] font-semibold text-ink">
-          网络与远程连接 · 改 DNS、清缓存、远程开机一页搞定
-        </h2>
-        <p class="text-[12.5px] text-ink-subtle">
-          网页打不开时点一下「刷新网络缓存」或换个公共 DNS 往往就能解决；修改 Hosts 与 DNS 前都会自动备份可撤销。
-        </p>
-      {:else}
-        <h2 class="text-[15.5px] font-semibold text-ink">网络与远程连接 · 专业模式（NIC / DNS / Hosts / 端口 / 防火墙 / WOL）</h2>
-        <p class="text-[12px] text-ink-subtle">
-          显示全部物理/虚拟网卡、MAC、网关、ifIndex、Hosts 原文编辑、全量监听端口 PID 与网卡高级 WOL 属性。
-        </p>
-      {/if}
-    </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <ModeToggle />
-      <button
-        type="button"
-        onclick={() => void flushDns()}
-        disabled={!appStore.inTauri || !!appStore.busyLabel}
-        class="rounded-lg border border-border bg-panel-alt px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent/50 hover:text-accent cursor-pointer"
-      >
-        {isSimple ? '刷新网络缓存' : 'Flush DNS'}
-      </button>
-      <button
-        type="button"
-        onclick={() => { api.invalidateCache('network:'); void refresh(); }}
-        disabled={loading || !appStore.inTauri}
-        class="flex items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-2.5 py-1.5 text-[12px] font-medium text-ink-muted hover:text-ink cursor-pointer"
-      >
-        <RefreshCw size={13.5} class={loading ? 'animate-spin' : ''} />
-        <span>刷新</span>
-      </button>
-    </div>
-  </section>
+  <!-- Header (hidden on self-contained focused panels to eliminate redundant chrome) -->
+  {#if !appStore.isFocusedDetail || activeTab === 'basic' || activeTab === 'remote' || activeTab === 'hosts' || activeTab === 'ports'}
+    <section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-5 py-3.5">
+      <div class="space-y-0.5">
+        {#if appStore.isFocusedDetail}
+          <h2 class="text-[14.5px] font-semibold text-ink">
+            {#if activeTab === 'basic'}网卡、DNS 与系统代理
+            {:else if activeTab === 'remote'}远程桌面与局域网唤醒 (RDP / WOL)
+            {:else if activeTab === 'hosts'}网址跳转 (Hosts 分组编辑)
+            {:else}端口占用排查（{netData?.ports.length ?? 0} 个监听端口）{/if}
+          </h2>
+          <p class="text-[12px] text-ink-subtle">
+            修改 Hosts、DNS 与代理前均自动生成备份快照，可随时在「审计与回滚」一键撤销。
+          </p>
+        {:else if isSimple}
+          <h2 class="text-[16px] font-semibold text-ink">
+            网络与远程连接 · 改 DNS、清缓存、远程开机一页搞定
+          </h2>
+          <p class="text-[12.5px] text-ink-subtle">
+            网页打不开时点一下「刷新网络缓存」或换个公共 DNS 往往就能解决；修改 Hosts 与 DNS 前都会自动备份可撤销。
+          </p>
+        {:else}
+          <h2 class="text-[15.5px] font-semibold text-ink">网络与远程连接 · 专业模式（NIC / DNS / Hosts / 端口 / 防火墙 / WOL）</h2>
+          <p class="text-[12px] text-ink-subtle">
+            显示全部物理/虚拟网卡、MAC、网关、ifIndex、Hosts 原文编辑、全量监听端口 PID 与网卡高级 WOL 属性。
+          </p>
+        {/if}
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        {#if !appStore.isFocusedDetail}
+          <ModeToggle />
+        {/if}
+        <button
+          type="button"
+          onclick={() => void flushDns()}
+          disabled={!appStore.inTauri || !!appStore.busyLabel}
+          class="rounded-lg border border-border bg-panel-alt px-3 py-1.5 text-[12px] font-medium text-ink hover:border-accent/50 hover:text-accent cursor-pointer"
+        >
+          {isSimple ? '刷新网络缓存' : 'Flush DNS'}
+        </button>
+        <button
+          type="button"
+          onclick={() => { api.invalidateCache('network:'); void refresh(); }}
+          disabled={loading || !appStore.inTauri}
+          class="flex items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-2.5 py-1.5 text-[12px] font-medium text-ink-muted hover:text-ink cursor-pointer"
+        >
+          <RefreshCw size={13.5} class={loading ? 'animate-spin' : ''} />
+          <span>刷新</span>
+        </button>
+      </div>
+    </section>
+  {/if}
 
-  <!-- Sub-tabs -->
+  <!-- Sub-tabs (hidden in focused Hub drill-down mode) -->
+  {#if !appStore.isFocusedDetail}
   <section class="flex flex-wrap gap-2">
     {#each [
       { id: 'basic', label: isSimple ? '网卡、DNS 与代理' : '网卡 / DNS / 代理', icon: 'wifi' },
@@ -458,6 +473,7 @@
       </button>
     {/each}
   </section>
+  {/if}
 
   {#if activeTab === 'ip'}
     <IpMonitorPanel {isSimple} />

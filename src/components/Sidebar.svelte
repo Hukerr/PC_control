@@ -1,30 +1,34 @@
 <script lang="ts">
-  import { Minimize2, Power } from 'lucide-svelte';
-  import { MODULE_GROUPS, MODULES } from '../lib/catalog';
+  import { ChevronDown, ChevronRight, LayoutDashboard, Minimize2, Power, Settings } from 'lucide-svelte';
   import { formatBytes } from '../lib/format';
+  import { ADVANCED_NAV_ITEMS, PRIMARY_HUBS, type PrimaryHubId } from '../lib/navigation';
   import { prefetchView } from '../lib/routes';
   import { appStore } from '../lib/stores/app.svelte';
-  import type { RouteId } from '../lib/types';
-  import ModuleIcon from './ModuleIcon.svelte';
+  import FeatureIcon from './FeatureIcon.svelte';
   import WinDeckLogo from './WinDeckLogo.svelte';
 
-  /** Subtle Apple-style squircle icon badge gradients for Liquid Glass mode */
-  const BADGE_GRADIENT: Record<RouteId, string> = {
-    overview: 'linear-gradient(180deg, #3b9eff 0%, #0071e3 100%)',
-    startup: 'linear-gradient(180deg, #5ac8fa 0%, #0a84ff 100%)',
-    power: 'linear-gradient(180deg, #ffd426 0%, #f59e0b 100%)',
-    schedule: 'linear-gradient(180deg, #ff9f40 0%, #ff6b2b 100%)',
-    services: 'linear-gradient(180deg, #8e8e93 0%, #636366 100%)',
-    network: 'linear-gradient(180deg, #4cd964 0%, #249b41 100%)',
-    display: 'linear-gradient(180deg, #64d2ff 0%, #2563eb 100%)',
-    software: 'linear-gradient(180deg, #a78bfa 0%, #6d5dfc 100%)',
-    hardware: 'linear-gradient(180deg, #5e8aff 0%, #4361ee 100%)',
-    toolbox: 'linear-gradient(180deg, #7c8594 0%, #4b5563 100%)',
-    system: 'linear-gradient(180deg, #8b93a7 0%, #525b70 100%)',
-    security: 'linear-gradient(180deg, #ff6b6b 0%, #e11d48 100%)',
-    audit: 'linear-gradient(180deg, #38bdf8 0%, #0284c7 100%)',
-    settings: 'linear-gradient(180deg, #9ca3af 0%, #6b7280 100%)',
-  };
+  let currentLoc = $derived(appStore.currentLocation);
+  let isHomeActive = $derived(appStore.activeHub === null && appStore.activeRoute === 'overview');
+  let isSettingsActive = $derived(appStore.activeHub === null && appStore.activeRoute === 'settings');
+  let hasUnreadIp = $derived((appStore.ipTick?.snapshot.unreadChanges ?? 0) > 0);
+  let hasLowBattery = $derived(
+    (appStore.btTick?.devices ?? []).some(
+      (d) => d.batteryPercent !== null && d.batteryPercent <= 20,
+    ),
+  );
+
+  function isHubActive(hubId: PrimaryHubId): boolean {
+    if (appStore.activeHub === hubId) return true;
+    return appStore.activeHub === null && currentLoc.hub?.id === hubId;
+  }
+
+  function prefetchHub(hubId: PrimaryHubId) {
+    const hub = PRIMARY_HUBS.find((h) => h.id === hubId);
+    if (!hub) return;
+    for (const r of hub.prefetchRoutes) {
+      prefetchView(r);
+    }
+  }
 </script>
 
 <aside class="wd-sidebar-glass flex h-full w-[224px] shrink-0 flex-col overflow-hidden rounded-[15px] select-none">
@@ -34,63 +38,153 @@
     <div class="flex min-w-0 items-baseline gap-1.5 pointer-events-none">
       <span class="truncate text-[13.5px] font-semibold tracking-tight text-ink">WinDeck</span>
       <span class="font-mono text-[11px] text-ink-subtle">
-        v{appStore.overview?.appVersion ?? '0.1.18'}
+        v{appStore.overview?.appVersion ?? '0.1.19'}
       </span>
     </div>
   </div>
 
-  <!-- Navigation Groups (hover/focus chunk prefetching preserved) -->
-  <nav class="flex-1 space-y-3 overflow-y-auto px-2 pb-2" aria-label="主导航">
-    {#each MODULE_GROUPS as group}
-      <div>
-        <div class="px-2.5 pb-1 text-[11px] font-medium tracking-[0.015em] text-ink-subtle/85">
-          {group.label}
-        </div>
-        <div class="space-y-0.5">
-          {#each MODULES.filter((m) => m.group === group.id) as mod}
-            {@const active = appStore.activeRoute === mod.id}
+  <!-- 7 Clean Intent-Based Primary Destinations + Collapsible Advanced Drawer -->
+  <nav class="flex-1 overflow-y-auto px-2 pb-2" aria-label="主导航">
+    <div class="space-y-1">
+      <!-- 1. Home Workbench -->
+      <button
+        type="button"
+        onmouseenter={() => prefetchView('overview')}
+        onfocus={() => prefetchView('overview')}
+        onclick={() => appStore.navigate('overview')}
+        class="group relative flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-[7px] text-left text-[13px] cursor-pointer {isHomeActive
+          ? 'wd-sidebar-item-active font-semibold text-ink'
+          : 'wd-sidebar-item font-normal text-ink-muted hover:text-ink'}"
+      >
+        <span
+          class="wd-mac-badge flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] text-white"
+          style="background: linear-gradient(180deg, #3b9eff 0%, #0071e3 100%);"
+          aria-hidden="true"
+        >
+          <LayoutDashboard size={12.5} />
+        </span>
+        <span class="flex-1 truncate">首页工作台</span>
+      </button>
+
+      <!-- 2–7. Six Clean Category Hubs -->
+      {#each PRIMARY_HUBS as hub (hub.id)}
+        {@const active = isHubActive(hub.id)}
+        <button
+          type="button"
+          onmouseenter={() => prefetchHub(hub.id)}
+          onfocus={() => prefetchHub(hub.id)}
+          onclick={() => appStore.openHub(hub.id)}
+          class="group relative flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-[7px] text-left text-[13px] cursor-pointer {active
+            ? 'wd-sidebar-item-active font-semibold text-ink'
+            : 'wd-sidebar-item font-normal text-ink-muted hover:text-ink'}"
+        >
+          <span
+            class="wd-mac-badge flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px] text-white"
+            style="background: {hub.gradient};"
+            aria-hidden="true"
+          >
+            <FeatureIcon name={hub.icon} size={12.5} />
+          </span>
+          <span class="flex-1 truncate">{hub.label}</span>
+
+          {#if hub.id === 'net' && hasUnreadIp}
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+              title="有未查看的 IP 变更记录"
+            ></span>
+          {:else if hub.id === 'devices' && hasLowBattery}
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full bg-warn"
+              title="有无线外设电量偏低"
+            ></span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+
+    <!-- Collapsible Advanced & Maintenance Drawer (Collapsed by default in Simple Mode) -->
+    <div class="mt-4 border-t border-border/60 pt-2.5">
+      <button
+        type="button"
+        onclick={() => (appStore.advancedExpanded = !appStore.advancedExpanded)}
+        aria-expanded={appStore.advancedExpanded}
+        class="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-[11.5px] font-medium text-ink-subtle transition-colors hover:bg-panel-alt/60 hover:text-ink cursor-pointer"
+      >
+        <span class="flex items-center gap-1.5">
+          {#if appStore.advancedExpanded}
+            <ChevronDown size={13} class="shrink-0" />
+          {:else}
+            <ChevronRight size={13} class="shrink-0" />
+          {/if}
+          <span>高级与系统维护</span>
+        </span>
+        <span class="rounded-full bg-panel-alt px-1.5 py-0.5 font-mono text-[10px] leading-none text-ink-subtle">
+          {ADVANCED_NAV_ITEMS.length}
+        </span>
+      </button>
+
+      {#if appStore.advancedExpanded}
+        <div class="mt-1 space-y-0.5">
+          {#each ADVANCED_NAV_ITEMS as adv (adv.id)}
+            {@const active = appStore.activeHub === null && currentLoc.advanced?.id === adv.id}
             <button
               type="button"
-              onmouseenter={() => prefetchView(mod.id)}
-              onfocus={() => prefetchView(mod.id)}
-              onclick={() => appStore.navigate(mod.id)}
-              class="group relative flex w-full items-center gap-2.5 rounded-[9px] px-2 py-[5.5px] text-left text-[12.5px] cursor-pointer {active
+              onmouseenter={() => prefetchView(adv.route)}
+              onfocus={() => prefetchView(adv.route)}
+              onclick={() => appStore.navigate(adv.route, adv.tab, adv.label)}
+              class="group relative flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-[5.5px] text-left text-[12px] cursor-pointer {active
                 ? 'wd-sidebar-item-active font-semibold text-ink'
                 : 'wd-sidebar-item font-normal text-ink-muted hover:text-ink'}"
             >
               <span
-                class="wd-mac-badge flex h-[21px] w-[21px] shrink-0 items-center justify-center rounded-[6px] text-white"
-                style="background: {BADGE_GRADIENT[mod.id]};"
+                class="wd-mac-badge flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-[5px] text-white"
+                style="background: {adv.iconBg};"
                 aria-hidden="true"
               >
-                <ModuleIcon route={mod.id} size={11.5} />
+                <FeatureIcon name={adv.icon} size={11} />
               </span>
-
-              <span class="flex-1 truncate">{mod.label}</span>
-
-              {#if mod.id === 'settings' && appStore.updateStatus?.isStagedReady}
-                <span
-                  title="新版本已预下载并通过校验，点击进入设置即可秒重启更新"
-                  class="rounded-full bg-ok px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
-                >
-                  就绪
-                </span>
-              {:else if mod.id === 'settings' && (appStore.updateStatus?.hasAvailableUpdate ?? appStore.lastUpdateCheck?.hasUpdate)}
-                <span class="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent-ink">
-                  新版
-                </span>
-              {:else if mod.id === 'network' && (appStore.ipTick?.snapshot.unreadChanges ?? 0) > 0}
-                <span
-                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
-                  title="有未查看的 IP 变更记录"
-                ></span>
-              {/if}
+              <span class="flex-1 truncate">{adv.label}</span>
             </button>
           {/each}
         </div>
-      </div>
-    {/each}
+      {/if}
+    </div>
   </nav>
+
+  <!-- Pinned Software Settings -->
+  <div class="shrink-0 border-t border-border/60 px-2 py-1.5">
+    <button
+      type="button"
+      onmouseenter={() => prefetchView('settings')}
+      onfocus={() => prefetchView('settings')}
+      onclick={() => appStore.navigate('settings')}
+      class="group relative flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-[6px] text-left text-[12.5px] cursor-pointer {isSettingsActive
+        ? 'wd-sidebar-item-active font-semibold text-ink'
+        : 'wd-sidebar-item font-normal text-ink-muted hover:text-ink'}"
+    >
+      <span
+        class="wd-mac-badge flex h-[21px] w-[21px] shrink-0 items-center justify-center rounded-[6px] text-white"
+        style="background: linear-gradient(180deg, #9ca3af 0%, #6b7280 100%);"
+        aria-hidden="true"
+      >
+        <Settings size={11.5} />
+      </span>
+      <span class="flex-1 truncate">软件设置</span>
+
+      {#if appStore.updateStatus?.isStagedReady}
+        <span
+          title="新版本已预下载并通过校验，点击进入设置即可秒重启更新"
+          class="rounded-full bg-ok px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
+        >
+          就绪
+        </span>
+      {:else if appStore.updateStatus?.hasAvailableUpdate ?? appStore.lastUpdateCheck?.hasUpdate}
+        <span class="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent-ink">
+          新版
+        </span>
+      {/if}
+    </button>
+  </div>
 
   <!-- Quiet single-line footer -->
   <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-t border-border px-3 text-[11.5px] text-ink-muted">

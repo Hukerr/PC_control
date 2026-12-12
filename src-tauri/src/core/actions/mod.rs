@@ -5,6 +5,7 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use serde_json::Value;
 
+use crate::core::context_menu;
 use crate::core::cpu_guard;
 use crate::core::display;
 use crate::core::ecoqos;
@@ -152,10 +153,13 @@ pub fn build_registry() -> Vec<Arc<dyn ActionHandler>> {
         Arc::new(timesync::NtpRepairAction),
         // Module E+: Network Repair
         Arc::new(network_extra::NetRepairAction),
-        // Module H+: Full Env Vars & Context Menu Manager
+        // Module H+: Full Env Vars & Context Menu Studio
         Arc::new(tweaks_extra::EnvVarSetAction),
         Arc::new(tweaks_extra::EnvVarDeleteAction),
-        Arc::new(tweaks_extra::ContextMenuToggleAction),
+        Arc::new(context_menu::ContextMenuToggleAction),
+        Arc::new(context_menu::ContextMenuCustomAddAction),
+        Arc::new(context_menu::ContextMenuCustomDeleteAction),
+        Arc::new(context_menu::ContextMenuBatchPresetAction),
         // Module G+: Untrusted Certificate Blocker
         Arc::new(security_extra::CertBlockAction),
         Arc::new(security_extra::CertUnblockAction),

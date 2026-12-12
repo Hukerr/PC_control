@@ -19,6 +19,7 @@
     Wrench,
   } from 'lucide-svelte';
   import ModeToggle from '../components/ModeToggle.svelte';
+  import ContextMenuPanel from '../components/panels/ContextMenuPanel.svelte';
   import SystemRepairPanel from '../components/panels/SystemRepairPanel.svelte';
   import TweaksExtraPanels from '../components/panels/TweaksExtraPanels.svelte';
   import { api, formatApiError } from '../lib/api';
@@ -364,31 +365,54 @@
 
 <div class="mx-auto {isSimple ? 'max-w-5xl space-y-4' : 'max-w-6xl space-y-5'}">
   <!-- Header -->
-  <section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-5 py-4">
-    <div class="space-y-0.5">
-      {#if isSimple}
-        <h2 class="text-[16px] font-semibold text-ink">
-          系统偏好、垃圾清理与 WSL2 内存释放
-        </h2>
-        <p class="text-[12.5px] text-ink-subtle">
-          一键找回 Win10 经典右键菜单、切换深浅色、清理临时缓存文件；如果你平时用 WSL2 写代码，还能一键回收它占用的内存。
-        </p>
-      {:else}
-        <h2 class="text-[15.5px] font-semibold text-ink">系统偏好与 WSL2 · 专业模式（外观 / 清理 / .wslconfig / PATH）</h2>
-        <p class="text-[12px] text-ink-subtle">
-          可视化管理 User/System PATH 环境变量（去重/标红失效路径）、Win11 注册表外观项、缓存目录与 <code class="font-mono">.wslconfig</code> 原文。
-        </p>
-      {/if}
-    </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <ModeToggle />
-      <button type="button" onclick={() => { api.invalidateCache('tweaks:'); void refresh(); }} disabled={loading || !appStore.inTauri} class="flex items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-2.5 py-1.5 text-[12px] font-medium text-ink-muted hover:text-ink cursor-pointer">
-        <RefreshCw size={13.5} class={loading ? 'animate-spin' : ''} /><span>刷新</span>
-      </button>
-    </div>
-  </section>
+  {#if !appStore.isFocusedDetail || (activeTab !== 'repair' && activeTab !== 'context')}
+    <section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-5 py-3.5">
+      <div class="space-y-0.5">
+        {#if appStore.isFocusedDetail}
+          <h2 class="text-[14.5px] font-semibold text-ink">
+            {#if activeTab === 'appearance'}Win11 顺手设置与外观
+            {:else if activeTab === 'storage'}系统临时文件与快捷存储清理（{formatBytes(cleanableTotal)} 可清理）
+            {:else if activeTab === 'wsl'}WSL2 内存回收与配置
+            {:else}环境变量与 PATH 管理{/if}
+          </h2>
+          <p class="text-[12px] text-ink-subtle">
+            {#if activeTab === 'appearance'}
+              所有系统外观与交互修改均自动记录备份快照，不顺手随时一键撤销。
+            {:else if activeTab === 'storage'}
+              只清理临时目录、系统更新缓存与回收站，绝不误删个人文档。
+            {:else if activeTab === 'wsl'}
+              查看运行中的 WSL2 发行版、一键释放内存并编辑 <code class="font-mono">.wslconfig</code>。
+            {:else}
+              可视化编辑用户 / 系统 PATH 与全量环境变量，自动去重并标红无效路径。
+            {/if}
+          </p>
+        {:else if isSimple}
+          <h2 class="text-[16px] font-semibold text-ink">
+            系统偏好、垃圾清理与 WSL2 内存释放
+          </h2>
+          <p class="text-[12.5px] text-ink-subtle">
+            一键找回 Win10 经典右键菜单、切换深浅色、清理临时缓存文件；如果你平时用 WSL2 写代码，还能一键回收它占用的内存。
+          </p>
+        {:else}
+          <h2 class="text-[15.5px] font-semibold text-ink">系统偏好与 WSL2 · 专业模式（外观 / 清理 / .wslconfig / PATH）</h2>
+          <p class="text-[12px] text-ink-subtle">
+            可视化管理 User/System PATH 环境变量（去重/标红失效路径）、Win11 注册表外观项、缓存目录与 <code class="font-mono">.wslconfig</code> 原文。
+          </p>
+        {/if}
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        {#if !appStore.isFocusedDetail}
+          <ModeToggle />
+        {/if}
+        <button type="button" onclick={() => { api.invalidateCache('tweaks:'); void refresh(); }} disabled={loading || !appStore.inTauri} class="flex items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-2.5 py-1.5 text-[12px] font-medium text-ink-muted hover:text-ink cursor-pointer">
+          <RefreshCw size={13.5} class={loading ? 'animate-spin' : ''} /><span>刷新</span>
+        </button>
+      </div>
+    </section>
+  {/if}
 
-  <!-- Sub-tabs -->
+  <!-- Sub-tabs (hidden in focused Hub drill-down mode) -->
+  {#if !appStore.isFocusedDetail}
   <section class="flex flex-wrap gap-2">
     {#each [
       { id: 'appearance', label: isSimple ? 'Win11 顺手设置' : '外观与游戏微调', icon: 'pal' },
@@ -415,11 +439,12 @@
       </button>
     {/each}
   </section>
+  {/if}
 
   {#if activeTab === 'repair'}
     <SystemRepairPanel />
   {:else if activeTab === 'context'}
-    <TweaksExtraPanels mode="context" />
+    <ContextMenuPanel />
   {:else if !twData}
     <div class="rounded-xl border border-border bg-panel py-14 text-center text-[13px] text-ink-subtle">正在扫描系统偏好与存储空间…</div>
 
@@ -511,6 +536,18 @@
                   {/if}
                 </div>
                 <p class="text-[12px] text-ink-muted">{it.desc}</p>
+                {#if it.key === 'classicContextMenu'}
+                  <div class="pt-1">
+                    <button
+                      type="button"
+                      onclick={() => appStore.navigate('system', 'context', '右键菜单管理', 'desktop')}
+                      class="inline-flex items-center gap-1 rounded-full border border-accent/35 bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent hover:opacity-85 cursor-pointer"
+                    >
+                      <MousePointer2 size={11} />
+                      <span>嫌右键项太多？去管理与精简右键菜单 →</span>
+                    </button>
+                  </div>
+                {/if}
                 {#if it.key === 'classicTerminalMenu' && twData.appearance.windowsTerminalInstalled === false}
                   <p class="text-[11px] text-warn">未在本机检测到 Windows 终端 (wt.exe)，请先在 Microsoft Store 安装 Windows Terminal。</p>
                 {/if}

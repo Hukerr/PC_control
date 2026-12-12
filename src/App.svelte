@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount, type Component } from 'svelte';
   import { ArrowUpRight, Loader2, TriangleAlert, X } from 'lucide-svelte';
+  import CategoryHubView from './components/CategoryHubView.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
+  import DetailBreadcrumb from './components/DetailBreadcrumb.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import SkeletonPanel from './components/SkeletonPanel.svelte';
   import ToastHost from './components/ToastHost.svelte';
@@ -43,6 +45,11 @@
       });
   });
 
+  $effect(() => {
+    void appStore.activeHub;
+    if (mainEl) mainEl.scrollTop = 0;
+  });
+
   onMount(() => {
     void appStore.init();
     void taskStore.init();
@@ -63,13 +70,27 @@
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         appStore.paletteOpen = !appStore.paletteOpen;
+      } else if (e.altKey && e.key === 'ArrowLeft' && !appStore.paletteOpen) {
+        if (appStore.returnToParentHub()) {
+          e.preventDefault();
+        }
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      // Mouse side Back button (XButton1) returns from detail view to its parent Hub
+      if (e.button === 3 && !appStore.paletteOpen) {
+        if (appStore.returnToParentHub()) {
+          e.preventDefault();
+        }
       }
     };
     window.addEventListener('keydown', onKeydown);
+    window.addEventListener('mouseup', onMouseUp);
 
     return () => {
       mq.removeEventListener('change', onSystemTheme);
       window.removeEventListener('keydown', onKeydown);
+      window.removeEventListener('mouseup', onMouseUp);
       taskStore.destroy();
       appStore.destroy();
     };
@@ -146,7 +167,13 @@
         bind:this={mainEl}
         class="app-canvas flex-1 overflow-y-auto px-6 py-5"
       >
-        {#if loadError}
+        {#if appStore.activeHub}
+          {#key appStore.activeHub}
+            <div class="view-enter">
+              <CategoryHubView hubId={appStore.activeHub} />
+            </div>
+          {/key}
+        {:else if loadError}
           <div class="mx-auto max-w-xl rounded-2xl border border-danger/40 bg-panel p-6 text-center space-y-2">
             <div class="text-[14px] font-semibold text-danger">模块加载失败</div>
             <div class="text-[12px] text-ink-subtle font-mono">{loadError}</div>
@@ -155,6 +182,7 @@
           {@const ActiveView = activeComponent}
           {#key renderedRoute}
             <div class="view-enter">
+              <DetailBreadcrumb />
               <ActiveView />
             </div>
           {/key}

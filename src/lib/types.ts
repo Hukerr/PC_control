@@ -922,18 +922,29 @@ export interface EnvVarEntry {
   overridesSystem: boolean;
 }
 
+export type ContextMenuMode = 'visible' | 'shift' | 'hidden';
+
 export interface ContextMenuItem {
   id: string;
   group: string;
   groupLabel: string;
+  kind: 'shell' | 'shellex' | 'shellnew' | 'sendto' | 'winx' | string;
   label: string;
   friendlyDesc: string;
   enabled: boolean;
+  mode: ContextMenuMode | string;
+  supportsShift: boolean;
+  contexts: string[];
+  publisher: string;
+  clsid: string;
   command: string;
   location: string;
   scope: string;
   requiresElevation: boolean;
   isSystemBuiltin: boolean;
+  recommendedHide: boolean;
+  isCustom: boolean;
+  locked: boolean;
 }
 
 // ==================== Module G+: Cert Blocker ====================

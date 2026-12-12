@@ -31,6 +31,7 @@
     X,
     Zap,
   } from 'lucide-svelte';
+  import FeatureIcon from '../components/FeatureIcon.svelte';
   import ModuleIcon from '../components/ModuleIcon.svelte';
   import DashboardWidgetModal from '../components/panels/DashboardWidgetModal.svelte';
   import DashboardWidgetsSection, {
@@ -38,8 +39,8 @@
   } from '../components/panels/DashboardWidgetsSection.svelte';
   import HealthCheckPanel from '../components/panels/HealthCheckPanel.svelte';
   import { api, formatApiError } from '../lib/api';
-  import { MODULES } from '../lib/catalog';
   import { formatBytes, formatUptime } from '../lib/format';
+  import { getHubAllFeatures, PRIMARY_HUBS } from '../lib/navigation';
   import { appStore } from '../lib/stores/app.svelte';
   import { taskStore } from '../lib/stores/tasks.svelte';
   import { normalizeDriveLabel, portal } from '../lib/widgets';
@@ -132,7 +133,6 @@
   let isDark = $derived(appStore.resolvedTheme === 'dark');
   let isWarm = $derived(isDark && appStore.settings.glassTint === 'warm');
   let ov = $derived(appStore.overview);
-  let allModules = $derived(MODULES.filter((m) => m.id !== 'overview' && m.id !== 'settings'));
   let dashLayout = $derived(appStore.dashboardLayout);
   let visibleSections = $derived(
     dashLayout.sectionOrder.filter((id) => !dashLayout.hiddenSections.includes(id)),
@@ -1401,7 +1401,7 @@
     </div>
   {/if}
 
-  <!-- Collapsible All-Module Index (keeps Overview serene above the fold) -->
+  <!-- Collapsible 6-Hub Directory (keeps Overview serene above the fold) -->
   <div class="pt-0.5">
     <button
       type="button"
@@ -1410,33 +1410,38 @@
     >
       {#if modulesExpanded}
         <ChevronDown size={13} />
-        <span>收起全部模块说明</span>
+        <span>收起功能分类索引</span>
       {:else}
         <ChevronRight size={13} />
-        <span>展开全部 {allModules.length} 个功能模块说明</span>
+        <span>展开全部 {PRIMARY_HUBS.length} 大功能分类索引</span>
       {/if}
     </button>
 
     {#if modulesExpanded}
       <div class="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-        {#each allModules as mod}
+        {#each PRIMARY_HUBS as hub (hub.id)}
           <button
             type="button"
-            onclick={() => appStore.navigate(mod.id)}
+            onclick={() => appStore.openHub(hub.id)}
             class="wd-glass-card group flex items-start gap-3 rounded-xl p-3.5 text-left hover:border-border-strong cursor-pointer"
           >
-            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-              <ModuleIcon route={mod.id} size={15} />
+            <span
+              class="wd-mac-badge flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white"
+              style="background: {hub.gradient};"
+            >
+              <FeatureIcon name={hub.icon} size={15} />
             </span>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-2">
-                <span class="truncate text-[13px] font-semibold text-ink">{mod.label}</span>
-                {#if !isSimple}
-                  <span class="font-mono text-[10px] text-ink-subtle">{mod.code}</span>
-                {/if}
+                <span class="truncate text-[13px] font-semibold text-ink group-hover:text-accent transition-colors">
+                  {hub.label}
+                </span>
+                <span class="font-mono text-[10.5px] text-ink-subtle">
+                  {getHubAllFeatures(hub).length} 项
+                </span>
               </div>
               <p class="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-ink-muted">
-                {mod.shortDesc}
+                {hub.shortDesc}
               </p>
             </div>
           </button>

@@ -441,35 +441,40 @@
 
 <div class="mx-auto {isSimple ? 'max-w-5xl space-y-4' : 'max-w-6xl space-y-5'}">
   <!-- Header -->
-  <section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-5 py-4">
+  {#if !appStore.isFocusedDetail || activeTab === 'main'}
+  <section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-panel px-5 py-3.5">
     <div class="space-y-0.5">
       {#if isSimple}
-        <h2 class="text-[16px] font-semibold text-ink">
+        <h2 class="text-[15.5px] font-semibold text-ink">
           {#if dispData}
             当前亮屏 <span class="font-mono text-accent">{activeMonitorsCount}</span> 块{#if disabledMonitorsCount > 0}（另有 <span class="font-mono text-warn">{disabledMonitorsCount}</span> 块已关闭）{/if} · <span class="font-mono text-accent">{dispData.audioOutputs.length}</span> 个播放设备
           {:else}
             正在检测显示器与声音设备…
           {/if}
         </h2>
-        <p class="text-[12.5px] text-ink-subtle">
+        <p class="text-[12px] text-ink-subtle">
           一键弹出屏幕编号「标识」、把多屏开关和相对位置存成存档随时切换（如游戏单屏 / 日常全屏），还能调亮度与单软件音量。
         </p>
       {:else}
-        <h2 class="text-[15.5px] font-semibold text-ink">显示与音频 · 专业模式（CCD / GDI / DDC-CI / WASAPI）</h2>
+        <h2 class="text-[15px] font-semibold text-ink">显示与音频 · 专业模式（CCD / GDI / DDC-CI / WASAPI）</h2>
         <p class="text-[12px] text-ink-subtle">
           显示 CCD 硬件路径、EDID 型号、输出接口、Source/Target ID、坐标偏移、DDC/CI 对比度与 WASAPI 端点 ID。
         </p>
       {/if}
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      <ModeToggle />
+      {#if !appStore.isFocusedDetail}
+        <ModeToggle />
+      {/if}
       <button type="button" onclick={() => { api.invalidateCache('display:'); void refresh(); }} disabled={loading || !appStore.inTauri} class="flex items-center gap-1.5 rounded-lg border border-border bg-panel-alt px-2.5 py-1.5 text-[12px] font-medium text-ink-muted hover:text-ink cursor-pointer">
         <RefreshCw size={13.5} class={loading ? 'animate-spin' : ''} /><span>刷新</span>
       </button>
     </div>
   </section>
+  {/if}
 
-  <!-- Sub-tabs -->
+  <!-- Sub-tabs (hidden in focused Hub drill-down mode) -->
+  {#if !appStore.isFocusedDetail}
   <section class="flex flex-wrap gap-2">
     {#each [
       { id: 'main', label: isSimple ? '屏幕与声音控制' : '显示 / DDC / WASAPI' },
@@ -491,6 +496,7 @@
       </button>
     {/each}
   </section>
+  {/if}
 
   {#if activeTab === 'bluetooth'}
     <BluetoothPanel {isSimple} />

@@ -215,8 +215,18 @@ pub fn dispatch_elevated_command(cmd: ElevatedCommand) -> AppResult<Value> {
             is_expand_sz,
         ),
 
-        ElevatedCommand::ContextMenuOp { subkey, enabled } => {
-            crate::core::tweaks_extra::set_hklm_context_menu_direct(&subkey, enabled)
+        ElevatedCommand::ContextMenuOp {
+            subkey,
+            enabled,
+            extended,
+        } => crate::core::context_menu::set_hklm_context_menu_direct(&subkey, enabled, extended),
+
+        ElevatedCommand::ContextMenuBlockClsid { clsid, blocked } => {
+            crate::core::context_menu::set_hklm_clsid_blocked_direct(&clsid, blocked)
+        }
+
+        ElevatedCommand::ContextMenuShellNewOp { subkey, enabled } => {
+            crate::core::context_menu::set_hklm_shellnew_direct(&subkey, enabled)
         }
 
         ElevatedCommand::SetProcessEcoQos { pid, enabled } => {

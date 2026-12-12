@@ -730,8 +730,20 @@ pub enum ElevatedCommand {
         value: Option<String>,
         is_expand_sz: bool,
     },
-    /// Module H: Soft-disable (`LegacyDisable`) or re-enable a validated HKLM Explorer context menu key.
+    /// Module H: Set mode (`visible` / `shift` / `hidden`) on a validated HKLM Explorer context menu key.
     ContextMenuOp {
+        subkey: String,
+        enabled: bool,
+        #[serde(default)]
+        extended: Option<bool>,
+    },
+    /// Module H+: Block or unblock a validated COM shell extension CLSID via official `Shell Extensions\Blocked`.
+    ContextMenuBlockClsid {
+        clsid: String,
+        blocked: bool,
+    },
+    /// Module H+: Atomically rename `ShellNew` <-> `ShellNew.WinDeckOff` under a validated HKLM extension key.
+    ContextMenuShellNewOp {
         subkey: String,
         enabled: bool,
     },
@@ -1572,17 +1584,37 @@ pub struct EnvVarEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ContextMenuItem {
     pub id: String,
-    /// "file" | "folder" | "background" | "drive" | "desktop" | "sendto" | "shellnew" | "winx"
+    /// "file" | "folder" | "background" | "drive" | "desktop" | "shellex" | "shellnew" | "sendto" | "winx"
     pub group: String,
     pub group_label: String,
+    /// "shell" | "shellex" | "shellnew" | "sendto" | "winx"
+    #[serde(default)]
+    pub kind: String,
     pub label: String,
     pub friendly_desc: String,
     pub enabled: bool,
+    /// "visible" | "shift" | "hidden"
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub supports_shift: bool,
+    #[serde(default)]
+    pub contexts: Vec<String>,
+    #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub clsid: String,
     pub command: String,
     pub location: String,
     pub scope: String,
     pub requires_elevation: bool,
     pub is_system_builtin: bool,
+    #[serde(default)]
+    pub recommended_hide: bool,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default)]
+    pub locked: bool,
 }
 
 // ==================== Module G+: Untrusted Cert Blocker ====================

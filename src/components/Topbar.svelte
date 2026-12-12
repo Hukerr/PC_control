@@ -21,6 +21,7 @@
   import { api } from '../lib/api';
   import { getModuleMeta } from '../lib/catalog';
   import { formatBytes, formatCountdown } from '../lib/format';
+  import { getHubById } from '../lib/navigation';
   import { appStore } from '../lib/stores/app.svelte';
   import type { GlassTint } from '../lib/types';
 
@@ -29,7 +30,29 @@
 
   let isGlassDark = $derived(appStore.resolvedTheme === 'dark');
   let currentMod = $derived(getModuleMeta(appStore.activeRoute));
-  let isFav = $derived(appStore.isFavorite(appStore.activeRoute, null));
+  let activeHubObj = $derived(appStore.activeHub ? getHubById(appStore.activeHub) : null);
+  let currentLoc = $derived(appStore.currentLocation);
+  let activeFavRoute = $derived(currentLoc.feature?.route ?? currentLoc.advanced?.route ?? currentMod.id);
+  let activeFavTab = $derived(
+    currentLoc.feature
+      ? currentLoc.feature.tab
+      : currentLoc.advanced
+        ? currentLoc.advanced.tab
+        : appStore.resolvedTab,
+  );
+  let activeTitle = $derived(
+    activeHubObj
+      ? activeHubObj.label
+      : appStore.activeRoute === 'overview'
+        ? '首页工作台'
+        : currentLoc.feature?.title ?? currentLoc.advanced?.label ?? currentMod.label,
+  );
+  let activeDesc = $derived(
+    activeHubObj
+      ? activeHubObj.shortDesc
+      : currentLoc.feature?.desc ?? currentLoc.advanced?.desc ?? currentMod.shortDesc,
+  );
+  let isFav = $derived(appStore.isFavorite(activeFavRoute, activeFavTab));
   let awakeActive = $derived(
     appStore.overview ? appStore.overview.keepAwakeMode !== 'off' : false,
   );
@@ -140,22 +163,33 @@
 >
   <!-- Left: Breadcrumb + favorite/pin + dark Liquid Glass 3-tint quick dots -->
   <div data-tauri-drag-region class="flex min-w-0 items-center gap-1.5">
-    <div class="pointer-events-none flex min-w-0 items-center gap-1.5 text-[12.5px]">
-      <span class="hidden text-ink-subtle sm:inline">WinDeck</span>
-      <span class="hidden text-ink-subtle/40 sm:inline">/</span>
-      <h1 class="truncate font-semibold tracking-tight text-ink">{currentMod.label}</h1>
+    <div class="flex min-w-0 items-center gap-1.5 text-[12.5px]">
+      <span class="pointer-events-none hidden text-ink-subtle sm:inline">WinDeck</span>
+      <span class="pointer-events-none hidden text-ink-subtle/40 sm:inline">/</span>
+      {#if !activeHubObj && currentLoc.hub}
+        <button
+          type="button"
+          onclick={() => appStore.openHub(currentLoc.hub!.id)}
+          class="hidden shrink-0 text-ink-muted hover:text-ink cursor-pointer md:inline"
+        >
+          {currentLoc.hub.label}
+        </button>
+        <span class="pointer-events-none hidden text-ink-subtle/40 md:inline">/</span>
+      {/if}
+      <h1 class="pointer-events-none truncate font-semibold tracking-tight text-ink">{activeTitle}</h1>
     </div>
 
-    {#if appStore.activeRoute !== 'overview'}
+    {#if !activeHubObj && appStore.activeRoute !== 'overview' && appStore.activeRoute !== 'settings'}
       <button
         type="button"
         onclick={() =>
           void appStore.toggleFavorite({
-            route: currentMod.id,
-            label: currentMod.label,
-            desc: currentMod.shortDesc,
+            route: activeFavRoute,
+            tab: activeFavTab,
+            label: activeTitle,
+            desc: activeDesc,
           })}
-        title={isFav ? '取消收藏该页面' : '收藏到首页「我的常用」'}
+        title={isFav ? '取消收藏该功能' : '收藏到首页「我的常用」'}
         class="rounded-md p-1 hover:bg-panel-alt cursor-pointer {isFav
           ? 'text-warn'
           : 'text-ink-subtle hover:text-ink'}"
@@ -164,9 +198,9 @@
       </button>
       <button
         type="button"
-        onclick={() => void appStore.createDesktopShortcut(currentMod.id)}
+        onclick={() => void appStore.createDesktopShortcut(activeFavRoute, activeFavTab, activeTitle)}
         disabled={!appStore.inTauri}
-        title="在桌面创建直达此页面的快捷方式（--open）"
+        title="在桌面创建直达此功能的快捷方式（--open）"
         class="rounded-md p-1 text-ink-subtle hover:bg-panel-alt hover:text-ink disabled:opacity-40 cursor-pointer"
       >
         <Pin size={13} />
@@ -202,11 +236,11 @@
   <button
     type="button"
     onclick={() => (appStore.paletteOpen = true)}
-    class="group flex h-[30px] w-68 max-w-[34vw] items-center justify-between gap-2 rounded-[9px] border border-border bg-panel-alt px-2.5 text-[12px] text-ink-subtle hover:border-border-strong hover:text-ink-muted cursor-pointer"
+    class="group flex h-[30px] w-76 max-w-[34vw] items-center justify-between gap-2 rounded-[9px] border border-border bg-panel-alt px-2.5 text-[12px] text-ink-subtle hover:border-border-strong hover:text-ink-muted cursor-pointer"
   >
     <span class="flex items-center gap-2 truncate">
       <Search size={13} class="shrink-0 group-hover:text-ink" />
-      <span class="truncate">搜索设置、标识屏幕、测速…</span>
+      <span class="truncate">搜索功能、设置或工具…</span>
     </span>
     <kbd class="hidden shrink-0 rounded-[5px] border border-border bg-panel/70 px-1.5 py-0.5 font-mono text-[10px] text-ink-subtle sm:inline">
       Ctrl K

@@ -11,8 +11,249 @@
 const CJK_RE = /[\u4e00-\u9fff]/;
 
 const EXACT: Record<string, string> = {
-  // ---- Brand, Navigation Groups & 14 Modules ----
+  // ---- Brand, 7-Category Hub Navigation & Advanced Drawer ----
   '主导航': 'Main Navigation',
+  '首页工作台': 'Home',
+  '桌面与操控': 'Desktop & Control',
+  '网络与流量': 'Network & Traffic',
+  '显示与外设': 'Display & Devices',
+  '性能与清理': 'Performance & Cleanup',
+  '应用与隐私': 'Apps & Privacy',
+  '工具与电源': 'Tools & Power',
+  '高级与系统维护': 'Advanced & Maintenance',
+  '切换同组功能': 'Switch Feature',
+  '返回分类目录（快捷键 Alt + ←）': 'Back to category hub (Alt + ←)',
+  '返回首页工作台': 'Back to Home',
+  '搜索功能、设置或工具…': 'Search features, settings or tools…',
+  '搜索功能、设置或工具：右键菜单、梯子流量、外设电量、C盘清理…':
+    'Search features, settings or tools: context menu, proxy traffic, battery, cleanup…',
+  '全局功能搜索': 'Global Feature Search',
+  '常用直达': 'Quick Access',
+  '管理与精简右键菜单': 'Manage & trim right-click items',
+  '分软件实时流量与排行': 'Live per-app proxy bandwidth',
+  '磁盘空间分析': 'Disk Space Analyzer',
+  '大文件扫描与目录占用': 'Large files & folder breakdown',
+  '鼠标锁定解锁': 'Cursor Lock Unlock',
+  'ClipCursor 抓凶与急救': 'ClipCursor monitor & unlock',
+  '查看占用进程并解锁': 'Find locking process & unlock',
+  '蓝牙与 2.4G 设备电量': 'Bluetooth & 2.4G device battery',
+  '功能分类': 'Categories',
+  '功能直达': 'Features',
+  '右键与系统顺手设置': 'Context Menu & Windows Tweaks',
+  '鼠标、窗口与桌面悬浮': 'Cursor, Windows & Overlay',
+  '流量统计与实时监控': 'Traffic & Live Monitors',
+  '测速、Wi-Fi 与网络诊断': 'Speed Test, Wi-Fi & Diagnostics',
+  '进阶网络工具': 'Advanced Network Tools',
+  '屏幕显示与声音路由': 'Displays & Audio Routing',
+  '无线外设与硬件自检': 'Wireless Peripherals & Hardware Tests',
+  '流畅度与开机加速': 'Responsiveness & Startup',
+  '空间清理与硬盘健康': 'Storage Cleanup & Disk Health',
+  '软件、预装与驱动管理': 'Apps, Debloat & Drivers',
+  '系统更新、隐私去噪与修复': 'Updates, Privacy & Repair',
+  '日常效率小工具': 'Everyday Utilities',
+  '电源、省电与定时计划': 'Power, Efficiency & Schedules',
+  'Win11 顺手设置与外观': 'Win11 Tweaks & Appearance',
+  '鼠标锁定抓凶与解锁': 'Cursor Lock Guard & Unlock',
+  '窗口置顶与透明管理': 'Window Pin & Transparency',
+  '桌面悬浮球与实时监测': 'Floating Status Ball',
+  '梯子分软件流量统计': 'Per-App Proxy Traffic Monitor',
+  '双通道公网 IP 监控': 'Dual-Channel IP Monitor',
+  '宽带 / DNS 测速与断网修复': 'Speed Test, DNS & Network Repair',
+  '连续 Ping 与路由抖动图': 'Continuous Ping & Route Jitter',
+  '网卡、DNS 与系统代理': 'Adapters, DNS & System Proxy',
+  '已存 Wi-Fi 密码查看': 'Saved Wi-Fi Passwords',
+  '网址跳转 (Hosts 分组编辑)': 'Hosts File Groups',
+  '端口占用排查与结束': 'Listening Ports Inspector',
+  '远程桌面与远程开机 (RDP / WOL)': 'Remote Desktop & Wake-on-LAN',
+  '多屏显示、亮度与声音切换': 'Multi-Monitor, Brightness & Audio Routing',
+  '无线外设电量（蓝牙 / 2.4G）': 'Wireless Battery (Bluetooth / 2.4G)',
+  '屏幕坏点与漏光检测': 'Dead Pixel & Backlight Test',
+  '键盘按键触发测试': 'Keyboard Key Test',
+  '开机自启动管理': 'Startup Apps Manager',
+  'CPU 防卡顿守护与真凶诊断': 'CPU Anti-Stutter & Diagnosis',
+  '内存占用排行与自动释放': 'Memory Monitor & Auto Release',
+  '空间占用与大文件分析': 'Disk Space & Large Files',
+  '应用、国产与 AI 缓存清理': 'App & AI Cache Cleaner',
+  '系统临时文件与快捷存储清理': 'System Temp & Quick Storage Cleanup',
+  '硬盘 SMART 健康与 TRIM': 'Disk SMART Health & TRIM',
+  '本机完整硬件配置单': 'Full Hardware Specs',
+  '软件升级与装机迁移 (WinGet)': 'WinGet Updates & Migration',
+  'Win11 预装应用精简 (UWP)': 'Win11 Preinstalled Debloat (UWP)',
+  '驱动备份与旧驱动清理': 'Driver Backup & Old Driver Cleanup',
+  'Windows 可选功能与运行库': 'Optional Features & Runtimes',
+  '暂停更新、反广告与隐私策略': 'Pause Updates, Ad-Free & Privacy',
+  'Defender 排除目录白名单': 'Defender Dev Exclusions',
+  '系统健康一键修复 (SFC / DISM)': 'System Health Repair (SFC / DISM)',
+  '我的外部绿色工具箱': 'Portable Tools Launcher',
+  '文件占用解除（删不掉解锁）': 'File Locksmith (Unlock Files)',
+  '屏幕取色器、字体预览与剪贴板': 'Color Picker, Font Preview & Clipboard',
+  '电源方案、休眠与唤醒控制': 'Power Plans, Sleep & Wake',
+  '后台自动节流（效率模式）': 'Background EcoQoS Throttling',
+  '定时开关机、进 BIOS 与时间同步': 'Schedules, UEFI BIOS & NTP Sync',
+  '流氓软件证书拦截': 'Untrusted Publisher Blocker',
+  '嫌右键项太多？去管理与精简右键菜单 →': 'Too many right-click items? Manage & trim context menu →',
+  '展开全部 6 大功能分类索引': 'Show all 6 feature categories',
+  '收起功能分类索引': 'Hide feature categories',
+  '展开 3 项进阶网络工具': 'Show 3 advanced network tools',
+  '（网址跳转 / 端口占用排查与结束 / 远程桌面与远程开机）': '(Hosts / Listening Ports / RDP & WOL)',
+  '右键菜单管理、Win11 顺手设置、鼠标防锁死、窗口置顶与桌面悬浮球':
+    'Context menu manager, Win11 tweaks, cursor lock guard, window pinning & floating overlay',
+  '梯子分软件流量排行、双通道 IP 监控、宽带测速、Ping 抖动、Wi-Fi 密码与断网修复':
+    'Per-app proxy traffic, dual-channel IP monitor, speed test, Ping jitter, Wi-Fi passwords & repair',
+  '多屏布局与亮度、单应用音频切换、蓝牙 / 2.4G 外设电量与屏幕键盘自检':
+    'Multi-monitor layout & brightness, per-app audio routing, wireless battery & display/keyboard tests',
+  '开机自启、CPU 防卡顿、内存自动释放、C 盘大文件与缓存清理、硬盘健康':
+    'Startup apps, CPU anti-stutter, auto memory trim, large file & cache cleanup, disk SMART health',
+  '软件更新卸载、Win11 预装精简、驱动备份、暂停系统更新、反广告与系统一键修复':
+    'WinGet updates, preinstalled app debloat, driver backup, pause updates, ad-free privacy & repair',
+  '我的绿色便携工具、删不掉文件解锁、取色与字体、电源方案与定时开关机':
+    'Portable tools launcher, file locksmith, color/font utilities, power plans & scheduled actions',
+  '恢复 Win10 经典右键、显示文件后缀与隐藏文件、任务栏对齐、深浅色与游戏模式':
+    'Restore Win10 classic context menu, file extensions, hidden files, taskbar alignment & Game Mode',
+  '查看并软禁用右键文件、文件夹、空白处、发送到与 Win+X 中的多余菜单项（随时恢复）':
+    'Inspect and softly disable extra right-click, SendTo and Win+X entries (reversible anytime)',
+  '完整右键菜单管家': 'Context Menu Studio',
+  '全面管住 COM 扩展插件、「新建」模板、常规命令与发送到，支持 Shift+右键收纳、一键精简与自定义添加':
+    'Manage COM shell extensions, New templates, shell verbs & SendTo with Shift+Right-Click & custom entries',
+  '全面接管第三方与系统 COM 扩展插件、「新建」文件模板、常规右键命令、发送到与 Win+X；所有隐藏均无损可逆，支持收进 Shift+右键与自定义添加。':
+    'Manage third-party & system COM shell extensions, New file templates, shell verbs, SendTo and Win+X. All changes are reversible, with Shift+Right-Click and custom entries.',
+  '自定义添加到右键': 'Add Custom Item',
+  '右键效果预览': 'Live Menu Preview',
+  '关闭右键预览': 'Hide Preview',
+  '刷新桌面生效': 'Refresh Explorer',
+  '扩展插件 (COM)': 'Shell Extensions (COM)',
+  '文件与文件夹': 'Files & Folders',
+  '空白处与桌面': 'Background & Desktop',
+  '新建菜单': 'New Submenu',
+  '我的自定义': 'My Custom',
+  '全部来源': 'All Sources',
+  '仅第三方软件': 'Third-Party Only',
+  '建议精简': 'Safe to Hide',
+  '搜索软件名或菜单名称…': 'Search app or menu label…',
+  '核心保护': 'Protected',
+  '显示': 'Show',
+  'Shift+右键': 'Shift+Click',
+  '隐藏': 'Hide',
+  '按住 Shift': 'Hold Shift',
+  '自定义添加到右键菜单': 'Add Custom Right-Click Item',
+  '写入当前用户配置，无需管理员权限、不破坏系统，随时可删除。':
+    'Saved under current user (HKCU) — no admin required, non-destructive and removable anytime.',
+  '常用快捷模板（一键添加）': 'Quick Templates (1-Click)',
+  '任意程序 / 绿色工具': 'Any App / Portable Tool',
+  '添加到右键菜单': 'Add to Context Menu',
+  '选择程序': 'Browse .exe',
+  '右键显示的菜单名称 *': 'Menu Display Name *',
+  '要启动的程序 (.exe) *': 'Target Program (.exe) *',
+  '出现在哪些右键场景 *': 'Show In Contexts *',
+  '仅按住 Shift + 右键才显示（保持平时菜单极简）': 'Show only on Shift + Right-Click (keeps normal menu clean)',
+  '自定义启动参数（可选，留空自动传入选中文件路径）': 'Custom arguments (optional, auto-passes selected path)',
+  '从我的绿色工具箱一键填入：': 'Fill from My Portable Tools:',
+  '复制文件路径': 'Copy File Path',
+  '用记事本打开': 'Open with Notepad',
+  '在此处打开 PowerShell': 'Open PowerShell Here',
+  '在此处打开命令提示符 (CMD)': 'Open Command Prompt Here',
+  '新建 Markdown 文档 (.md)': 'New Markdown Document (.md)',
+  '后台拦截把鼠标框在小范围的异常软件，支持全局急救热键与一键解除锁定':
+    'Catch apps trapping the cursor via ClipCursor with global hotkey and one-click emergency unlock',
+  '让任意窗口置顶、调半透明、居中改尺寸、无边框全屏或鼠标穿透':
+    'Pin any window on top, adjust opacity, center/resize, borderless fullscreen or click-through',
+  '桌面轻量悬浮显示内存、CPU、GPU 温度与双通道 IP，支持自由缩放与贴边':
+    'Lightweight desktop overlay showing RAM, CPU, GPU temp and dual-channel IPs with scaling & snap',
+  '实时追踪走代理 / TUN 消耗的流量与速率，按软件排行并保留日 / 周 / 月统计记录':
+    'Track live proxy/TUN bandwidth per app with daily, weekly and monthly SQLite usage history',
+  '国内直连与海外代理严格隔离探测，IP 或归属地变更自动记录并提醒':
+    'Strictly isolated domestic direct & overseas proxy IP probes with automatic change logging',
+  '一键并发宽带测速、对比公共 DNS 延迟，网页打不开时自动刷新缓存与重置网络':
+    'Multi-stream speed test, public DNS latency benchmark and one-click network stack repair',
+  '实时绘制延迟 / 丢包 / 抖动曲线与逐跳路由追踪，排查游戏跳 Ping 或节点卡顿':
+    'Live ICMP latency, jitter and packet-loss chart plus hop-by-hop Traceroute diagnostics',
+  '查看本机有线 / 无线网卡状态，一键切换常用公共 DNS 与开关系统代理':
+    'Inspect Ethernet/Wi-Fi adapters, switch public DNS presets and toggle system proxy',
+  '一键查看这台电脑连接过的全部 Wi-Fi 名称与明文密码，方便分享给手机':
+    'View saved Wi-Fi SSIDs and cleartext passwords stored on this PC for quick sharing',
+  '按分组启用或停用 Hosts 映射规则，修改前自动留快照随时可撤销':
+    'Enable or disable grouped Hosts entries with automatic rollback snapshots',
+  '秒查本地端口被哪个软件占着，支持一键定位或安全结束进程':
+    'Find which process owns any local TCP/UDP port and locate or terminate it safely',
+  '一键开启 Windows 远程桌面、放行防火墙端口及局域网魔术封包开机':
+    'Toggle Remote Desktop (RDP), firewall rules and Wake-on-LAN magic packets',
+  '保存/一键切换多屏方案（15 秒防黑屏）、调节外接屏亮度、单软件独立切换耳机或音箱':
+    'Save & switch multi-monitor presets (15s revert), DDC brightness and per-app audio outputs',
+  '插上自动识别：查看蓝牙与罗技 / 雷蛇 / ROG / 赛睿 / ATK / 手柄等 2.4G 外设电量与低电提醒':
+    'Auto-detect Bluetooth & 2.4G wireless mice, headsets and controllers across 14 vendor protocols',
+  '全屏纯色、灰阶与网格图案快速检验新显示器或排查亮点 / 暗点':
+    'Fullscreen solid colors, grayscale and grid patterns to check monitors for dead pixels or bleed',
+  '交互式按压检测每个按键与无冲表现，精准区分左右 Shift / Ctrl / Alt / Win':
+    'Interactive key trigger and rollover tester distinguishing left/right modifiers and numpad',
+  '聚合 7 大来源扫描全部开机项，用人话标注用途，一键关闭拖慢开机的程序':
+    'Aggregate 7 startup sources with plain-language hints to safely disable slow boot items',
+  '高负载自动为鼠标和前台留核防卡顿，450ms 快速按程序揪出是谁拖慢了电脑':
+    'Auto-reserve CPU cores under heavy load (ProBalance) and pinpoint stutter culprits in 450ms',
+  '一眼看清内存大户，支持按需释放内存、超过阈值自动守护与桌面悬浮球设置':
+    'Inspect top RAM consumers, trim working sets on demand and configure threshold auto-guard',
+  '快速扫描 C 盘或任意目录，找出吃掉硬盘的文件夹与 Top 40 超大文件':
+    'Fast folder-size breakdown and Top 40 largest files scanner for C: or any directory',
+  '安全清理浏览器 / IDE / Steam / NVIDIA 缓存，只读盘点微信 / QQ / Ollama 占用体积':
+    'Clean browser/IDE/Steam/NVIDIA caches and audit WeChat/QQ/Ollama/WSL storage usage',
+  '查看休眠文件与虚拟内存大小，一键清理系统临时目录、更新缓存与回收站':
+    'Inspect hibernation/pagefile sizes and safely clean temp folders, update cache and Recycle Bin',
+  '免管理员查看 NVMe 固态硬盘温度、剩余寿命与通电时长，支持一键执行 SSD TRIM':
+    'Read NVMe temperature, health and power-on hours without admin and trigger SSD TRIM',
+  '一键汇总 CPU、主板、内存条、显卡、硬盘与显示器型号，支持直接复制分享':
+    'Summarize CPU, motherboard, RAM sticks, GPU, drives and monitors with one-click copy',
+  '一键批量更新常用软件、搜索安装新软件，或导出/导入重装系统用的软件清单':
+    'Batch upgrade installed apps via WinGet, search/install packages and export migration lists',
+  '安全卸载用不到的微软预装应用（如资讯、天气、Copilot 等），核心组件自动加锁保护':
+    'Safely remove unused preinstalled Windows apps with core system packages hard-locked',
+  '一键备份电脑全部第三方驱动，顺手清掉显卡更新残留的几个 GB 旧驱动包':
+    'Back up all third-party drivers and clean gigabytes of superseded GPU driver packages',
+  '开关 WSL / Windows 沙盒 / Hyper-V，并检测游戏和软件常见的 VC++ / .NET 运行库缺失':
+    'Toggle WSL, Windows Sandbox & Hyper-V and check missing VC++ / .NET / DirectX runtimes',
+  '暂停烦人的 Windows 更新并防半夜自动重启，一键关闭系统推广广告、Bing 与遥测':
+    'Pause Windows Updates, block overnight auto-reboots and disable ads, Bing search & telemetry',
+  '把常用工作 / 编译目录加入 Windows 安全中心排除项，减轻杀毒实时扫盘引起的卡顿':
+    'Add dev/build folders to Microsoft Defender exclusions to cut real-time scan overhead',
+  '桌面图标变白纸、系统组件异常或更新卡死时，一键运行官方修复与重建图标缓存':
+    'Run official SFC/DISM repairs, rebuild broken white-paper icon cache and reset Windows Update',
+  '集中收纳本机绿色便携 exe（如 Everything / CPU-Z），支持一键启动并固定到首页卡片':
+    'Organize local portable executables and pin them as one-click cards on your Home workbench',
+  '删除文件或文件夹提示“已在另一程序中打开”时，秒查占用进程并一键解除':
+    'Instantly find which process locks a file or folder and release it so you can delete or move it',
+  '11×11 物理像素放大镜吸色、已装字体实时试打预览，以及剪贴板一键转纯文本 / 清空':
+    '11×11 zoomed color picker, installed font previewer and clipboard plain-text / clear utilities',
+  '切换平衡 / 高性能 / 卓越性能、调整息屏与睡眠时长、禁止半夜碰鼠标误唤醒':
+    'Switch power plans, configure screen/sleep timeouts and block accidental mouse wake-ups',
+  '自动把后台程序切入 Win11 EcoQoS 省电降温模式，前台正在用的窗口保持满血':
+    'Automatically shift background apps into Win11 EcoQoS efficiency mode while keeping focus snappy',
+  '设置倒计时关机、每天定时睡眠或唤醒、一键重启直进 UEFI BIOS 与 NTP 精准校时':
+    'Countdown shutdowns, daily wake/sleep schedules, reboot to UEFI BIOS and NTP clock sync',
+  '隔离微软核心服务，管理第三方后台服务与系统计划任务':
+    'Manage third-party services and scheduled tasks with core Microsoft services protected',
+  '可视化编辑用户/系统 PATH 与全量环境变量，自动备份可回滚':
+    'Visually edit User/System PATH and all environment variables with automatic rollback snapshots',
+  '一键关闭 WSL2 释放内存并可视化编辑 .wslconfig 限额':
+    'Run wsl --shutdown to reclaim RAM and visually configure .wslconfig memory/CPU limits',
+  '将指定软件厂商签名证书加入系统不受信任列表（可撤销）':
+    'Block unwanted publisher certificates in Windows Untrusted Certificates store (reversible)',
+  '后悔药中心：一键撤销历史修改、系统还原点与蓝屏崩溃解读':
+    'Undo any past change via snapshots, create restore points and decode BSOD crash dumps',
+  '今日走梯子流量': "Today's Proxy Traffic",
+  '双通道公网 IP': 'Dual-Channel Public IP',
+  '当前内存': 'Memory Usage',
+  '系统盘可用': 'System Drive Free',
+  '已识别无线外设实时电量': 'Detected Wireless Peripherals',
+  '按需查看': 'Show on demand',
+  '查看全部 →': 'View all →',
+  '待开启': 'Idle',
+  '统计中': 'Active',
+  '监控中': 'Active',
+  '守护中': 'Active',
+  '蹲守中': 'Active',
+  '显示中': 'Visible',
+  '已隐藏': 'Hidden',
+  '可钉首页': 'Pinnable',
+  '自动识别': 'Auto-detect',
+  '常用': 'Popular',
   '核心控制': 'Core Control',
   '系统管理': 'System Management',
   '进阶调优': 'Advanced Tuning',
